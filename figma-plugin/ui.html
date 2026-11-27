@@ -256,7 +256,7 @@
   var workspacePlugin = false, aepPort = 7366;
   var ws = null, connected = false, selCount = 0, imgAsm = null, exporting = false, blendNotice = '';
   var frameSelected = false;
-  var aepMode = false, aepBusy = false, psdBusy = false, aepPacket = null, aepResultId = null, openingFolder = false, openingPreview = false, exportFormat = 'aep';
+  var aepMode = false, aepBusy = false, aepPacket = null, aepResultId = null, openingFolder = false, openingPreview = false, exportFormat = 'aep';
   var imageFolder = '', folderBusy = false;
   var errorNodeId = null, locatingLayer = false;
   var imageTasks = Promise.resolve(), processingImages = false, imageProcessingFailed = false;
@@ -369,7 +369,7 @@
     if (state) readImageFolder().catch(function (error) { say(error.message, 'err'); });
   }
   function updateButton() {
-    var busy = locatingLayer || folderBusy || exporting || aepBusy || psdBusy || processingImages || mcpExecuting;
+    var busy = locatingLayer || folderBusy || exporting || aepBusy || processingImages || mcpExecuting;
     $('ship').disabled = busy || !(connected && selCount > 0);
     $('image-folder-choose').disabled = busy || !connected;
     $('locate-layer').disabled = busy;
@@ -421,11 +421,11 @@
     });
   }
   $('image-folder-choose').onclick = function () {
-    if (folderBusy || exporting || aepBusy || psdBusy) return;
+    if (folderBusy || exporting || aepBusy) return;
     folderBusy = true; updateButton();
     selectImageFolder().catch(function (error) { say(error.message, 'err'); }).then(function () { folderBusy = false; updateButton(); });
   };
-  window.onfocus = function () { if (connected && !folderBusy && !exporting && !aepBusy && !psdBusy) readImageFolder().catch(function (error) { say(error.message, 'err'); }); };
+  window.onfocus = function () { if (connected && !folderBusy && !exporting && !aepBusy) readImageFolder().catch(function (error) { say(error.message, 'err'); }); };
 
   function connect() {
     try { ws = new WebSocket('ws://127.0.0.1:' + PORT); } catch (e) { setConn(false); return retry(); }
@@ -462,12 +462,12 @@
   })(toolId);
   function exportSettings(direct, format) {
     var textMode = $('text-mode').value;
-    var target = format === 'web' ? 'web' : (direct ? 'aep' : 'ae');
+    var target = format === 'web' ? 'web' : (format === 'psd' ? 'psd' : (direct ? 'aep' : 'ae'));
     return { target: target, useNodes: true, organize: $('organize').checked,
-      precompLayers: $('precomp-layers').checked,
+      precompLayers: target !== 'psd' && $('precomp-layers').checked,
       rasterScale: Number($('raster-scale').value), nativeImageMasks: $('native-image-masks').value === 'separate',
-      preserveImageFilters: $('preserve-image-filters').checked,
-      preserveBackgroundBlur: target !== 'web' && $('preserve-background-blur').checked,
+      preserveImageFilters: target !== 'psd' && $('preserve-image-filters').checked,
+      preserveBackgroundBlur: target !== 'web' && target !== 'psd' && $('preserve-background-blur').checked,
       ignoreHidden: $('ignorehidden').checked, convertMasks: true,
       rasterize: {effects: $('raster-effects').checked, paints: $('raster-paints').checked, imageCrops: $('raster-image-crops').checked,
         masks: $('raster-masks').checked, booleans: $('raster-booleans').checked},
@@ -476,7 +476,7 @@
       rasterAllGroups: $('rasterallgroups').checked, rasterInstances: $('rasterinstances').checked, enableClip: $('enableclip').checked };
   }
   function beginAgentAep(message) {
-    if (exporting || aepBusy || psdBusy || folderBusy || processingImages || mcpExecuting || bridgePending || locatingLayer) {
+    if (exporting || aepBusy || folderBusy || processingImages || mcpExecuting || bridgePending || locatingLayer) {
       mcpSend({type:'result', id:message.id, error:'F2A 正在处理，请稍后重试。'});
       return false;
     }
@@ -508,7 +508,7 @@
     parent.postMessage({ pluginMessage: Object.assign({type:'ship-selection'}, settings) }, '*');
   }
   $('ship').onclick = function () {
-    if (folderBusy || exporting || aepBusy || psdBusy) return;
+    if (folderBusy || exporting || aepBusy) return;
     folderBusy = true; updateButton();
     readImageFolder(true).then(function (directory) { return directory || selectImageFolder(); }).then(function (directory) {
       folderBusy = false; updateButton();
@@ -563,7 +563,7 @@
     });
   }
   function startLocalExport(format) {
-    if (exporting || aepBusy || psdBusy || folderBusy) return;
+    if (exporting || aepBusy || folderBusy) return;
     aepBusy = true; aepResultId = null; $('open-aep-folder').hidden = true; $('open-web-preview').hidden = true; updateButton();
     say(format === 'web' ? '正在连接网页导出服务…' : '正在连接 AEP 导出服务…');
     ensureAepService(format).then(function () { beginExport(true, format); }).catch(function (err) {
@@ -573,26 +573,9 @@
   }
   $('export-aep').onclick = function () { startLocalExport('aep'); };
   $('export-psd').onclick = function () {
-    if (exporting || aepBusy || psdBusy || folderBusy || mcpExecuting || selCount === 0) return;
-    psdBusy = true;
-    aepResultId = null; $('open-aep-folder').hidden = true; $('open-web-preview').hidden = true;
-    updateButton();
-    say('正在导出 PSD 图层…');
-    var textMode = $('text-mode').value;
-    parent.postMessage({
-      pluginMessage: {
-        type: 'export-psd',
-        textMode: textMode,
-        includeFont: textMode === 'editable',
-        organize: $('organize').checked,
-        rasterVectorShapes: $('raster-vector-shapes').checked,
-        rasterizeGroup: $('rasterallgroups').checked,
-        rasterizeInstance: $('rasterinstances').checked,
-        autoDetach: false,
-        enableClip: $('enableclip').checked,
-        ignoreHidden: $('ignorehidden').checked
-      }
-    }, '*');
+    if (exporting || aepBusy || folderBusy || mcpExecuting || selCount === 0) return;
+    aepBusy = true;
+    beginExport(true, 'psd');
   };
   $('export-web').onclick = function () { startLocalExport('web'); };
   function aepRequest(route, body) {
@@ -604,14 +587,14 @@
     });
   }
   $('open-aep-folder').onclick = function () {
-    if (!aepResultId || openingFolder || exporting || aepBusy || psdBusy) return;
+    if (!aepResultId || openingFolder || exporting || aepBusy) return;
     openingFolder = true; updateButton();
     aepRequest('/open-directory', {exportId:aepResultId}).catch(function (error) {
       say('无法打开文件夹：' + error.message, 'err');
     }).then(function () { openingFolder = false; updateButton(); });
   };
   $('open-web-preview').onclick = function () {
-    if (!aepResultId || openingPreview || exporting || aepBusy || psdBusy) return;
+    if (!aepResultId || openingPreview || exporting || aepBusy) return;
     openingPreview = true; updateButton();
     aepRequest('/open-preview', {exportId:aepResultId}).catch(function (error) {
       say('无法打开网页预览：' + error.message, 'err');
@@ -3589,69 +3572,19 @@
     return PSD_BLEND_MAP[mode ? String(mode).toUpperCase() : ''] || 'normal';
   }
 
-  function decodePsdPng(base64) {
+  function decodePsdImage(base64, ext) {
     return new Promise(function (resolve, reject) {
       var settled = false;
       function done(fn, val) { if (settled) return; settled = true; fn(val); }
       var img = new Image();
       img.onload = function () { done(resolve, img); };
-      img.onerror = function () { done(reject, new Error('无法解码 PNG 图层图片')); };
-      img.src = 'data:image/png;base64,' + base64;
+      img.onerror = function () { done(reject, new Error('无法解码图层图片')); };
+      var mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : (ext === 'gif' ? 'image/gif' : 'image/png');
+      img.src = 'data:' + mime + ';base64,' + base64;
       if (typeof img.decode === 'function') {
         img.decode().then(function () { done(resolve, img); }, function () {});
       }
     });
-  }
-
-  async function buildPsdLayerMask(mi, left, top) {
-    var mw = Math.max(1, Math.round(mi.frameWidth || 1));
-    var mh = Math.max(1, Math.round(mi.frameHeight || 1));
-    var mc = document.createElement('canvas');
-    mc.width = mw;
-    mc.height = mh;
-    var mx = mc.getContext('2d');
-    var mg = await decodePsdPng(mi.imageData);
-    mx.drawImage(mg, Math.round(mi.left || 0), Math.round(mi.top || 0));
-    var mdata = mx.getImageData(0, 0, mw, mh);
-    for (var i = 0; i < mdata.data.length; i += 4) {
-      var v = mdata.data[i + 3];
-      mdata.data[i] = v;
-      mdata.data[i + 1] = v;
-      mdata.data[i + 2] = v;
-      mdata.data[i + 3] = 255;
-    }
-    mx.putImageData(mdata, 0, 0);
-    return { canvas: mc, top: top, left: left, right: left + mw, bottom: top + mh };
-  }
-
-  function buildPsdTextStyle(src) {
-    var fc = typeof src.fillA === 'number' ? Math.round(src.fillA * 255) : 255;
-    var style = {
-      font: { name: src.fontName },
-      fontSize: src.fontSize,
-      fillColor: { r: src.r || 0, g: src.g || 0, b: src.b || 0, a: fc }
-    };
-    if (src.fillFlag === false) style.fillFlag = false;
-    if (typeof src.tracking === 'number') style.tracking = src.tracking;
-    if (src.autoLeading === false && typeof src.leading === 'number') {
-      style.autoLeading = false;
-      style.leading = src.leading;
-    }
-    if (src.underline) style.underline = true;
-    if (src.strikethrough) style.strikethrough = true;
-    if (typeof src.fontCaps === 'number') style.fontCaps = src.fontCaps;
-    if (src.strokeInfo && src.strokeInfo.enabled) {
-      var sc = {
-        r: (src.strokeInfo.color && src.strokeInfo.color.r) || 0,
-        g: (src.strokeInfo.color && src.strokeInfo.color.g) || 0,
-        b: (src.strokeInfo.color && src.strokeInfo.color.b) || 0
-      };
-      if (typeof src.strokeInfo.opacity === 'number') sc.a = Math.round(src.strokeInfo.opacity * 255);
-      style.strokeColor = sc;
-      style.strokeFlag = true;
-      style.outlineWidth = src.strokeInfo.size || 1;
-    }
-    return style;
   }
 
   function psdArcToCubics(x1, y1, rx, ry, phiDeg, largeArc, sweep, x2, y2) {
@@ -3702,10 +3635,12 @@
 
     for (var pi = 0; pi < pathList.length; pi++) {
       var entry = pathList[pi];
-      if (!entry || !entry.data) continue;
-      var fillRule = entry.windingRule === 'EVENODD' ? 'even-odd' : 'non-zero';
-      var firstOp = entry.windingRule === 'EVENODD' ? 'exclude' : 'combine';
-      var tokens = entry.data.match(/[a-zA-Z]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/g);
+      var dStr = entry && (entry.d || entry.data);
+      if (!dStr) continue;
+      var evenOdd = entry.evenOdd === true || entry.windingRule === 'EVENODD';
+      var fillRule = evenOdd ? 'even-odd' : 'non-zero';
+      var firstOp = evenOdd ? 'exclude' : 'combine';
+      var tokens = dStr.match(/[a-zA-Z]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/g);
       if (!tokens || !tokens.length) continue;
 
       var ti = 0, cmd = '', cx = 0, cy = 0, sx = 0, sy = 0, prevC2x = 0, prevC2y = 0, prevQ1x = 0, prevQ1y = 0, prevCmd = '';
@@ -3869,206 +3804,605 @@
     return psdPaths.length ? { paths: psdPaths } : null;
   }
 
-  async function buildPsdLayer(node, parentPos) {
-    var pos = parentPos || { left: 0, top: 0 };
-    var blend = psdBlendMode(node.blendMode);
-    var left = (node.left || 0) + pos.left;
-    var top = (node.top || 0) + pos.top;
-    var opacity = typeof node.opacity === 'number' ? Math.max(0, Math.min(1, node.opacity)) : 1;
+  function psdRoundedRectPath(w, h, r, radii) {
+    if (!(w > 0 && h > 0)) return '';
+    var tl = radii ? (radii[0] || 0) : (r || 0);
+    var tr = radii ? (radii[1] || 0) : (r || 0);
+    var br = radii ? (radii[2] || 0) : (r || 0);
+    var bl = radii ? (radii[3] || 0) : (r || 0);
+    if (!tl && !tr && !br && !bl) return 'M0 0L' + w + ' 0L' + w + ' ' + h + 'L0 ' + h + 'Z';
+    var s = Math.min(1,
+      tl + tr > 0 ? w / (tl + tr) : 1,
+      bl + br > 0 ? w / (bl + br) : 1,
+      tl + bl > 0 ? h / (tl + bl) : 1,
+      tr + br > 0 ? h / (tr + br) : 1);
+    tl *= s; tr *= s; br *= s; bl *= s;
+    var k = 0.5522847498307936;
+    var d = 'M' + tl + ' 0L' + (w - tr) + ' 0';
+    if (tr > 0) d += 'C' + (w - tr + tr * k) + ' 0 ' + w + ' ' + (tr - tr * k) + ' ' + w + ' ' + tr;
+    d += 'L' + w + ' ' + (h - br);
+    if (br > 0) d += 'C' + w + ' ' + (h - br + br * k) + ' ' + (w - br + br * k) + ' ' + h + ' ' + (w - br) + ' ' + h;
+    d += 'L' + bl + ' ' + h;
+    if (bl > 0) d += 'C' + (bl - bl * k) + ' ' + h + ' 0 ' + (h - bl + bl * k) + ' 0 ' + (h - bl);
+    d += 'L0 ' + tl;
+    if (tl > 0) d += 'C0 ' + (tl - tl * k) + ' ' + (tl - tl * k) + ' 0 ' + tl + ' 0';
+    return d + 'Z';
+  }
 
-    if (node.layers && node.layers.length) {
-      var children = [];
-      for (var i = 0; i < node.layers.length; i++) {
-        var childLayer = await buildPsdLayer(node.layers[i], { left: left, top: top });
-        if (childLayer) children.push(childLayer);
-      }
-      var groupObj = {
-        name: node.name,
-        top: Math.round(top),
-        left: Math.round(left),
-        height: Math.ceil(node.height || 0),
-        children: children,
-        blendMode: blend,
-        opacity: opacity,
-        clipping: !!node.clipping
-      };
-      if (node.hidden) groupObj.hidden = true;
-      if (node.maskInfo) groupObj.mask = await buildPsdLayerMask(node.maskInfo, Math.round(left), Math.round(top));
-      else if (node.clipVectorPaths && node.clipVectorPaths.length) {
-        var cMask = svgPathsToPsdVectorMask(node.clipVectorPaths, node.clipVectorMatrix);
-        if (cMask) groupObj.vectorMask = cMask;
-      }
-      return groupObj;
-    }
+  function psdEllipsePath(w, h) {
+    if (!(w > 0 && h > 0)) return '';
+    var rx = w / 2, ry = h / 2, kx = rx * 0.5522847498307936, ky = ry * 0.5522847498307936;
+    return 'M' + rx + ' 0' +
+      'C' + (rx + kx) + ' 0 ' + w + ' ' + (ry - ky) + ' ' + w + ' ' + ry +
+      'C' + w + ' ' + (ry + ky) + ' ' + (rx + kx) + ' ' + h + ' ' + rx + ' ' + h +
+      'C' + (rx - kx) + ' ' + h + ' 0 ' + (ry + ky) + ' 0 ' + ry +
+      'C0 ' + (ry - ky) + ' ' + (rx - kx) + ' 0 ' + rx + ' 0Z';
+  }
 
-    if (node.isVectorShape && node.vectorPaths && node.vectorPaths.length && node.vectorFill) {
-      var vectorMask = svgPathsToPsdVectorMask(node.vectorPaths, node.vectorMatrix);
-      if (vectorMask) {
-        var shapeObj = {
-          name: node.name,
-          blendMode: blend === 'pass through' ? 'normal' : blend,
-          opacity: opacity,
-          clipping: !!node.clipping,
-          vectorMask: vectorMask,
-          vectorFill: node.vectorFill
-        };
-        if (typeof node.fillOpacity === 'number' && node.fillOpacity < 1) {
-          shapeObj.fillOpacity = Math.max(0, Math.min(1, node.fillOpacity));
+  function psdBoxMatrix(cx, cy, w, h, rotationDeg) {
+    var rad = (rotationDeg || 0) * Math.PI / 180;
+    var cos = Math.cos(rad), sin = Math.sin(rad);
+    var lx = -w / 2, ly = -h / 2;
+    return [cos, sin, -sin, cos, cx + cos * lx - sin * ly, cy + sin * lx + cos * ly];
+  }
+
+  function vectorMaskBounds(vm) {
+    var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    var paths = (vm && vm.paths) || [];
+    for (var i = 0; i < paths.length; i++) {
+      var knots = paths[i].knots || [];
+      for (var j = 0; j < knots.length; j++) {
+        var pts = knots[j].points;
+        for (var k = 0; k < 6; k += 2) {
+          if (pts[k] < minX) minX = pts[k];
+          if (pts[k] > maxX) maxX = pts[k];
+          if (pts[k + 1] < minY) minY = pts[k + 1];
+          if (pts[k + 1] > maxY) maxY = pts[k + 1];
         }
-        if (node.vectorStroke) shapeObj.vectorStroke = node.vectorStroke;
-        if (node.hidden) shapeObj.hidden = true;
-        if (node.maskInfo) shapeObj.mask = await buildPsdLayerMask(node.maskInfo, Math.round(left), Math.round(top));
-        return shapeObj;
       }
     }
+    if (!isFinite(minX)) return { minX: 0, minY: 0, maxX: 1, maxY: 1 };
+    return { minX: minX, minY: minY, maxX: maxX, maxY: maxY };
+  }
 
-    if (node.isSolidColor) {
-      var yc = document.createElement('canvas');
-      yc.width = Math.max(1, Math.round(node.width || 1));
-      yc.height = Math.max(1, Math.round(node.height || 1));
-      var zc = yc.getContext('2d');
-      var cc = node.color || {};
-      zc.fillStyle = 'rgb(' + Math.round((cc.r || 0) * 255) + ',' + Math.round((cc.g || 0) * 255) + ',' + Math.round((cc.b || 0) * 255) + ')';
-      var rc = (typeof node.cornerRadius === 'number' && node.cornerRadius > 0) ? Math.min(node.cornerRadius, Math.min(yc.width, yc.height) / 2) : 0;
-      if (rc > 0) {
-        zc.beginPath();
-        zc.moveTo(rc, 0);
-        zc.lineTo(yc.width - rc, 0);
-        zc.arcTo(yc.width, 0, yc.width, rc, rc);
-        zc.lineTo(yc.width, yc.height - rc);
-        zc.arcTo(yc.width, yc.height, yc.width - rc, yc.height, rc);
-        zc.lineTo(rc, yc.height);
-        zc.arcTo(0, yc.height, 0, yc.height - rc, rc);
-        zc.lineTo(0, rc);
-        zc.arcTo(0, 0, rc, 0, rc);
-        zc.closePath();
-        zc.fill();
-      } else {
-        zc.fillRect(0, 0, yc.width, yc.height);
-      }
-      var solidObj = {
-        name: node.name,
-        canvas: yc,
-        top: Math.round(top),
-        left: Math.round(left),
-        blendMode: blend === 'pass through' ? 'normal' : blend,
-        opacity: opacity,
-        clipping: !!node.clipping
+  function packetPaintToPsd(paint, bounds) {
+    if (!paint || paint.kind === 'image') return null;
+    var op = paint.opacity == null ? 1 : Math.max(0, Math.min(1, paint.opacity));
+    if (paint.kind === 'solid' && paint.color) {
+      return {
+        fill: {
+          type: 'color',
+          color: {
+            r: Math.round((paint.color[0] || 0) * 255),
+            g: Math.round((paint.color[1] || 0) * 255),
+            b: Math.round((paint.color[2] || 0) * 255)
+          }
+        },
+        opacity: op
       };
-      if (node.hidden) solidObj.hidden = true;
-      if (node.maskInfo) solidObj.mask = await buildPsdLayerMask(node.maskInfo, Math.round(left), Math.round(top));
-      return solidObj;
     }
-
-    if (node.isText) {
-      var textStyle = buildPsdTextStyle(node);
-      var paraStyle = {};
-      if (node.justification) paraStyle.justification = node.justification;
-      if (typeof node.spaceAfter === 'number' && node.spaceAfter) paraStyle.spaceAfter = node.spaceAfter;
-      if (typeof node.firstLineIndent === 'number' && node.firstLineIndent) paraStyle.firstLineIndent = node.firstLineIndent;
-      var textPayload = {
-        text: node.textContent,
-        shapeType: 'box',
-        boxBounds: [0, 0, node.boxW || 0, node.boxH || 0],
-        transform: [1, 0, 0, 1, Math.round(left), Math.round(top)],
-        style: textStyle
-      };
-      if (node.styleRuns && node.styleRuns.length) {
-        textPayload.styleRuns = node.styleRuns.map(function (run) {
-          return { length: run.length, style: buildPsdTextStyle(run.style || {}) };
+    var gradKind = paint.kind === 'grad' ? (paint.type || 'linear') : paint.kind;
+    if ((gradKind === 'linear' || gradKind === 'radial' || gradKind === 'angular' || gradKind === 'diamond') &&
+        paint.stops && paint.stops.length >= 2 && paint.p0 && paint.p1) {
+      var bw = Math.max(1, bounds.maxX - bounds.minX);
+      var bh = Math.max(1, bounds.maxY - bounds.minY);
+      var cx = (bounds.minX + bounds.maxX) / 2;
+      var cy = (bounds.minY + bounds.maxY) / 2;
+      var colorStops = [], opacityStops = [];
+      for (var i = 0; i < paint.stops.length; i++) {
+        var st = paint.stops[i], col = st.color || [0, 0, 0];
+        var loc = Math.max(0, Math.min(1, typeof st.offset === 'number' ? st.offset : 0));
+        colorStops.push({
+          color: { r: Math.round((col[0] || 0) * 255), g: Math.round((col[1] || 0) * 255), b: Math.round((col[2] || 0) * 255) },
+          location: loc, midpoint: 0.5
+        });
+        opacityStops.push({
+          opacity: Math.max(0, Math.min(1, (st.opacity == null ? 1 : st.opacity) * op)),
+          location: loc, midpoint: 0.5
         });
       }
-      if (Object.keys(paraStyle).length) textPayload.paragraphStyle = paraStyle;
-      var textObj = {
-        type: 'text',
-        name: node.name,
-        blendMode: blend === 'pass through' ? 'normal' : blend,
-        opacity: opacity,
-        clipping: !!node.clipping,
-        text: textPayload
+      var p0 = paint.p0, p1 = paint.p1;
+      var dx = p1[0] - p0[0], dy = p1[1] - p0[1];
+      var len = Math.hypot(dx, dy);
+      var angle = Math.atan2(-dy, dx) * 180 / Math.PI;
+      if (gradKind === 'linear') {
+        var rad = angle * Math.PI / 180;
+        var projSpan = Math.abs(Math.cos(rad)) * bw + Math.abs(Math.sin(rad)) * bh;
+        var scale = projSpan > 0 ? Math.max(0.1, Math.min(1.5, len / projSpan)) : 1;
+        return {
+          fill: {
+            type: 'solid', style: 'linear', angle: angle, scale: scale, align: true,
+            offset: { x: ((p0[0] + p1[0]) / 2 - cx) / bw, y: ((p0[1] + p1[1]) / 2 - cy) / bh },
+            colorStops: colorStops, opacityStops: opacityStops
+          },
+          opacity: 1
+        };
+      }
+      var styleMap = { radial: 'radial', angular: 'angle', diamond: 'diamond' };
+      var boxDim = Math.max(bw, bh);
+      var rScale = boxDim > 0 ? Math.max(0.1, Math.min(1.5, (2 * len) / boxDim)) : 1;
+      return {
+        fill: {
+          type: 'solid', style: styleMap[gradKind] || 'radial', angle: angle, scale: rScale, align: true,
+          offset: { x: (p0[0] - cx) / bw, y: (p0[1] - cy) / bh },
+          colorStops: colorStops, opacityStops: opacityStops
+        },
+        opacity: 1
       };
-      if (node.hidden) textObj.hidden = true;
-      if (node.maskInfo) textObj.mask = await buildPsdLayerMask(node.maskInfo, Math.round(left), Math.round(top));
-      return textObj;
     }
-
-    if (node.imageData) {
-      var img = await decodePsdPng(node.imageData);
-      var canvas = document.createElement('canvas');
-      var nw = img.naturalWidth || img.width || 1;
-      var nh = img.naturalHeight || img.height || 1;
-      var sc = (typeof node.rasterScale === 'number' && isFinite(node.rasterScale) && node.rasterScale > 0) ? node.rasterScale : 1;
-      var canvasW = Math.max(1, Math.round(nw * sc));
-      var canvasH = Math.max(1, Math.round(nh * sc));
-      canvas.width = canvasW;
-      canvas.height = canvasH;
-      var ctx = canvas.getContext('2d');
-      ctx.drawImage(img, 0, 0, canvasW, canvasH);
-      var imgObj = {
-        name: node.name,
-        canvas: canvas,
-        top: Math.round(top),
-        left: Math.round(left),
-        blendMode: blend === 'pass through' ? 'normal' : blend,
-        opacity: opacity,
-        clipping: !!node.clipping
-      };
-      if (node.hidden) imgObj.hidden = true;
-      if (node.maskInfo) imgObj.mask = await buildPsdLayerMask(node.maskInfo, Math.round(left), Math.round(top));
-      return imgObj;
-    }
-
     return null;
   }
 
-  function makePsdFileName(groups) {
+  function packetStrokeToPsd(paint, nd, bounds, fillEnabled) {
+    var converted = packetPaintToPsd(paint, bounds);
+    if (!converted) return null;
+    var capMap = { 1: 'butt', 2: 'round', 3: 'square' };
+    var joinMap = { 1: 'miter', 2: 'round', 3: 'bevel' };
+    var alignMap = { INSIDE: 'inside', CENTER: 'center', OUTSIDE: 'outside' };
+    var dashes = Array.isArray(nd.dash) && nd.dash.length
+      ? nd.dash.map(function (v) { return { value: Number(v) || 0, units: 'Pixels' }; })
+      : [];
+    return {
+      strokeEnabled: true,
+      fillEnabled: !!fillEnabled,
+      lineWidth: { value: nd.strokeWeight || 1, units: 'Pixels' },
+      lineDashOffset: { value: 0, units: 'Pixels' },
+      miterLimit: typeof nd.miter === 'number' ? nd.miter : 100,
+      lineCapType: capMap[nd.cap] || 'butt',
+      lineJoinType: joinMap[nd.join] || 'miter',
+      lineAlignment: alignMap[nd.strokeAlign] || 'center',
+      scaleLock: false,
+      strokeAdjust: false,
+      lineDashSet: dashes,
+      blendMode: 'normal',
+      opacity: converted.opacity,
+      content: converted.fill,
+      resolution: 72
+    };
+  }
+
+  async function buildRasterMaskFromImage(im) {
+    var img = await decodePsdImage(im.data, im.ext);
+    var mw = Math.max(1, Math.round(im.w || img.naturalWidth || 1));
+    var mh = Math.max(1, Math.round(im.h || img.naturalHeight || 1));
+    var mc = document.createElement('canvas');
+    mc.width = mw; mc.height = mh;
+    var mx = mc.getContext('2d');
+    mx.drawImage(img, 0, 0, mw, mh);
+    var mdata = mx.getImageData(0, 0, mw, mh);
+    var isLuma = im.maskType === 'LUMINANCE';
+    for (var i = 0; i < mdata.data.length; i += 4) {
+      var a = mdata.data[i + 3] / 255;
+      var v = isLuma
+        ? Math.round((0.2126 * mdata.data[i] + 0.7152 * mdata.data[i + 1] + 0.0722 * mdata.data[i + 2]) * a)
+        : mdata.data[i + 3];
+      mdata.data[i] = v; mdata.data[i + 1] = v; mdata.data[i + 2] = v; mdata.data[i + 3] = 255;
+    }
+    mx.putImageData(mdata, 0, 0);
+    var left = Math.round(im.x || 0), top = Math.round(im.y || 0);
+    return { canvas: mc, top: top, left: left, right: left + mw, bottom: top + mh };
+  }
+
+  async function applyPacketMask(layers, name, maskId, vectorMasksById, rasterMasksById) {
+    if (!maskId || !layers.length) return layers;
+    var vMaskNode = vectorMasksById[maskId];
+    var rMaskImg = rasterMasksById[maskId];
+    if (!vMaskNode && !rMaskImg) return layers;
+
+    if (vMaskNode) {
+      var vMask = svgPathsToPsdVectorMask(vMaskNode.paths || [], vMaskNode.matrix);
+      if (!vMask) return layers;
+      if (layers.length === 1 && !layers[0].vectorMask) {
+        layers[0].vectorMask = vMask;
+        return layers;
+      }
+      return [{ name: name || 'Mask Group', children: layers, blendMode: 'pass through', opacity: 1, vectorMask: vMask }];
+    }
+
+    var rMask = await buildRasterMaskFromImage(rMaskImg);
+    if (layers.length === 1 && !layers[0].mask) {
+      layers[0].mask = rMask;
+      return layers;
+    }
+    return [{ name: name || 'Mask Group', children: layers, blendMode: 'pass through', opacity: 1, mask: rMask }];
+  }
+
+  async function buildPsdShapeLayers(nd, vectorMasksById, rasterMasksById) {
+    var vm = svgPathsToPsdVectorMask(nd.paths || [], nd.matrix);
+    var out = [];
+    var blend = psdBlendMode(nd.blend);
+    if (blend === 'pass through') blend = 'normal';
+    var opacity = typeof nd.opacity === 'number' ? Math.max(0, Math.min(1, nd.opacity)) : 1;
+
+    if (vm) {
+      var bounds = vectorMaskBounds(vm);
+      var rawFills = (nd.fills || []).filter(function (f) { return f && f.kind !== 'image'; });
+      var rawStrokes = (nd.strokes || []).filter(function (s) { return s && s.kind !== 'image'; });
+
+      if (nd.strokeAsFill && rawStrokes.length) {
+        rawFills = rawStrokes;
+        rawStrokes = [];
+      }
+
+      if (rawFills.length) {
+        for (var fi = 0; fi < rawFills.length; fi++) {
+          var fillInfo = packetPaintToPsd(rawFills[fi], bounds);
+          if (!fillInfo) continue;
+          var shapeLayer = {
+            name: rawFills.length > 1 ? nd.name + ' #' + (fi + 1) : nd.name,
+            blendMode: blend,
+            opacity: opacity,
+            vectorMask: vm,
+            vectorFill: fillInfo.fill
+          };
+          if (fillInfo.opacity < 1) shapeLayer.fillOpacity = fillInfo.opacity;
+          if (fi === rawFills.length - 1 && rawStrokes.length) {
+            var stObj = packetStrokeToPsd(rawStrokes[0], nd, bounds, true);
+            if (stObj) shapeLayer.vectorStroke = stObj;
+          }
+          if (nd.hidden) shapeLayer.hidden = true;
+          out.push(shapeLayer);
+        }
+        // Any additional stacked strokes beyond the first
+        for (var si = 1; si < rawStrokes.length; si++) {
+          var extraSt = packetStrokeToPsd(rawStrokes[si], nd, bounds, false);
+          if (!extraSt) continue;
+          var stLayer = {
+            name: nd.name + ' 描边' + (si + 1),
+            blendMode: blend, opacity: opacity, vectorMask: vm,
+            vectorFill: { type: 'color', color: { r: 0, g: 0, b: 0 } },
+            vectorStroke: extraSt
+          };
+          if (nd.hidden) stLayer.hidden = true;
+          out.push(stLayer);
+        }
+      } else if (rawStrokes.length) {
+        for (var si0 = 0; si0 < rawStrokes.length; si0++) {
+          var strokeOnly = packetStrokeToPsd(rawStrokes[si0], nd, bounds, false);
+          if (!strokeOnly) continue;
+          var sl = {
+            name: rawStrokes.length > 1 ? nd.name + ' #' + (si0 + 1) : nd.name,
+            blendMode: blend, opacity: opacity, vectorMask: vm,
+            vectorFill: { type: 'color', color: { r: 0, g: 0, b: 0 } },
+            vectorStroke: strokeOnly
+          };
+          if (nd.hidden) sl.hidden = true;
+          out.push(sl);
+        }
+      }
+    }
+
+    if (nd.outlinedStrokes && nd.outlinedStrokes.length) {
+      for (var oi = 0; oi < nd.outlinedStrokes.length; oi++) {
+        var part = nd.outlinedStrokes[oi];
+        var pvm = svgPathsToPsdVectorMask(part.paths || [], part.matrix);
+        if (!pvm) continue;
+        var pBounds = vectorMaskBounds(pvm);
+        var pFills = (part.fills || []).filter(function (f) { return f && f.kind !== 'image'; });
+        for (var pfi = 0; pfi < pFills.length; pfi++) {
+          var pFillInfo = packetPaintToPsd(pFills[pfi], pBounds);
+          if (!pFillInfo) continue;
+          var pl = {
+            name: nd.name + (out.length ? ' #' + (out.length + 1) : ''),
+            blendMode: blend, opacity: opacity,
+            vectorMask: pvm, vectorFill: pFillInfo.fill
+          };
+          if (pFillInfo.opacity < 1) pl.fillOpacity = pFillInfo.opacity;
+          if (nd.hidden) pl.hidden = true;
+          out.push(pl);
+        }
+      }
+    }
+
+    return applyPacketMask(out, nd.name, nd.maskId, vectorMasksById, rasterMasksById);
+  }
+
+  function packetTextStyleToPsd(src, fallbackStroke) {
+    var fam = src.family || 'Arial', sty = src.style || '';
+    var fontName = (sty ? fam + '-' + sty : fam).replace(/\s+/g, '');
+    var col = src.color || [0, 0, 0];
+    var alpha = src.fillOpacity != null ? src.fillOpacity : (src.opacity != null ? src.opacity : 1);
+    var style = {
+      font: { name: fontName },
+      fontSize: src.fontSize || 12,
+      fillColor: {
+        r: Math.round((col[0] || 0) * 255),
+        g: Math.round((col[1] || 0) * 255),
+        b: Math.round((col[2] || 0) * 255),
+        a: Math.round(Math.max(0, Math.min(1, alpha)) * 255)
+      }
+    };
+    if (alpha <= 0) style.fillFlag = false;
+    if (typeof src.tracking === 'number' && src.tracking) style.tracking = src.tracking;
+    if (typeof src.leading === 'number' && src.leading > 0) {
+      style.autoLeading = false;
+      style.leading = src.leading;
+    }
+    if (src.decoration === 'UNDERLINE') style.underline = true;
+    if (src.decoration === 'STRIKETHROUGH') style.strikethrough = true;
+    var st = src.stroke || fallbackStroke;
+    if (st && st.color && st.width > 0) {
+      style.strokeColor = {
+        r: Math.round((st.color[0] || 0) * 255),
+        g: Math.round((st.color[1] || 0) * 255),
+        b: Math.round((st.color[2] || 0) * 255),
+        a: Math.round(Math.max(0, Math.min(1, st.opacity == null ? 1 : st.opacity)) * 255)
+      };
+      style.strokeFlag = true;
+      style.outlineWidth = st.width;
+    }
+    return style;
+  }
+
+  async function buildPsdTextLayers(t, vectorMasksById, rasterMasksById) {
+    var blend = psdBlendMode(t.blend);
+    if (blend === 'pass through') blend = 'normal';
+    var opacity = typeof t.opacity === 'number' ? Math.max(0, Math.min(1, t.opacity)) : 1;
+    var textStr = '';
+    var baseStyle = null;
+    var styleRuns = null;
+
+    if (t.runs && t.segs && t.segs.length) {
+      textStr = t.segs.map(function (s) { return s.characters || ''; }).join('');
+      baseStyle = packetTextStyleToPsd(t.segs[0], t.stroke);
+      styleRuns = t.segs.map(function (s) {
+        return { length: (s.characters || '').length, style: packetTextStyleToPsd(s, t.stroke) };
+      });
+    } else {
+      textStr = t.characters || '';
+      baseStyle = packetTextStyleToPsd({
+        family: t.family, style: t.style, fontSize: t.fontSize, color: t.color,
+        fillOpacity: t.fillOpacity, tracking: t.tracking, leading: t.leading,
+        decoration: t.decoration, stroke: t.stroke
+      }, t.stroke);
+    }
+
+    var boxW = t.lw || t.w || 0, boxH = t.lh || t.h || 0;
+    var transform = t.rotation
+      ? psdBoxMatrix(t.cx != null ? t.cx : t.x + boxW / 2, t.cy != null ? t.cy : t.y + boxH / 2, boxW, boxH, t.rotation)
+      : [1, 0, 0, 1, Math.round(t.x || 0), Math.round(t.y || 0)];
+
+    var alignMap = { LEFT: 'left', CENTER: 'center', RIGHT: 'right', JUSTIFIED: 'justify-all' };
+    var paraStyle = {};
+    if (t.align && alignMap[t.align]) paraStyle.justification = alignMap[t.align];
+    if (typeof t.paragraphSpacing === 'number' && t.paragraphSpacing) paraStyle.spaceAfter = t.paragraphSpacing;
+    if (typeof t.paragraphIndent === 'number' && t.paragraphIndent) paraStyle.firstLineIndent = t.paragraphIndent;
+
+    var textPayload = {
+      text: textStr,
+      shapeType: 'box',
+      boxBounds: [0, 0, boxW, boxH],
+      transform: transform,
+      style: baseStyle
+    };
+    if (styleRuns && styleRuns.length) textPayload.styleRuns = styleRuns;
+    if (Object.keys(paraStyle).length) textPayload.paragraphStyle = paraStyle;
+
+    var textObj = {
+      type: 'text',
+      name: t.name || 'Text',
+      blendMode: blend,
+      opacity: opacity,
+      text: textPayload
+    };
+    if (t.hidden) textObj.hidden = true;
+    return applyPacketMask([textObj], t.name, t.maskId, vectorMasksById, rasterMasksById);
+  }
+
+  async function buildPsdImageLayers(im, vectorMasksById, rasterMasksById) {
+    if (!im.data) return [];
+    var img = await decodePsdImage(im.data, im.ext);
+    var nw = img.naturalWidth || img.width || im.natW || 1;
+    var nh = img.naturalHeight || img.height || im.natH || 1;
+    var blend = psdBlendMode(im.blend);
+    if (blend === 'pass through') blend = 'normal';
+    var opacity = typeof im.opacity === 'number' ? Math.max(0, Math.min(1, im.opacity)) : 1;
+
+    var canvas = document.createElement('canvas');
+    var left = Math.round(im.x || 0), top = Math.round(im.y || 0);
+    var matteVectorMask = null;
+
+    if (im.matte) {
+      var mw = im.cw || im.w || 1, mh = im.ch || im.h || 1;
+      var mcx = im.cx != null ? im.cx : (im.x || 0) + mw / 2;
+      var mcy = im.cy != null ? im.cy : (im.y || 0) + mh / 2;
+      var mPath = im.matte.kind === 'ellipse'
+        ? psdEllipsePath(mw, mh)
+        : psdRoundedRectPath(mw, mh, im.matte.r || 0, im.matte.radii || null);
+      if (mPath) {
+        matteVectorMask = svgPathsToPsdVectorMask([{ d: mPath, evenOdd: false }], psdBoxMatrix(mcx, mcy, mw, mh, im.rotation || 0));
+      }
+    }
+
+    if (im.imageMatrix && im.imageMatrix.length === 6) {
+      var m = im.imageMatrix;
+      var c0 = [m[4], m[5]];
+      var c1 = [m[0] + m[4], m[1] + m[5]];
+      var c2 = [m[2] + m[4], m[3] + m[5]];
+      var c3 = [m[0] + m[2] + m[4], m[1] + m[3] + m[5]];
+      var minX = Math.floor(Math.min(c0[0], c1[0], c2[0], c3[0]));
+      var minY = Math.floor(Math.min(c0[1], c1[1], c2[1], c3[1]));
+      var maxX = Math.ceil(Math.max(c0[0], c1[0], c2[0], c3[0]));
+      var maxY = Math.ceil(Math.max(c0[1], c1[1], c2[1], c3[1]));
+      canvas.width = Math.max(1, maxX - minX);
+      canvas.height = Math.max(1, maxY - minY);
+      var ctxM = canvas.getContext('2d');
+      if (typeof ctxM.setTransform === 'function') {
+        ctxM.setTransform(m[0] / nw, m[1] / nw, m[2] / nh, m[3] / nh, m[4] - minX, m[5] - minY);
+        ctxM.drawImage(img, 0, 0);
+      } else {
+        ctxM.drawImage(img, 0, 0, canvas.width, canvas.height);
+      }
+      left = minX; top = minY;
+    } else if (matteVectorMask || im.rotation || im.flipY) {
+      var boxW = im.cw || im.w || 1, boxH = im.ch || im.h || 1;
+      var icx = im.cx != null ? im.cx : (im.x || 0) + boxW / 2;
+      var icy = im.cy != null ? im.cy : (im.y || 0) + boxH / 2;
+      var sc = im.scaleMode === 'FIT' ? Math.min(boxW / nw, boxH / nh) : Math.max(boxW / nw, boxH / nh);
+      var drawW = Math.max(1, nw * sc), drawH = Math.max(1, nh * sc);
+      var rad = (im.rotation || 0) * Math.PI / 180;
+      var cos = Math.abs(Math.cos(rad)), sin = Math.abs(Math.sin(rad));
+      var outW = Math.max(1, Math.ceil(drawW * cos + drawH * sin));
+      var outH = Math.max(1, Math.ceil(drawW * sin + drawH * cos));
+      canvas.width = outW; canvas.height = outH;
+      var ctxR = canvas.getContext('2d');
+      if (typeof ctxR.translate === 'function' && (im.rotation || im.flipY)) {
+        ctxR.translate(outW / 2, outH / 2);
+        if (im.rotation) ctxR.rotate(rad);
+        if (im.flipY) ctxR.scale(1, -1);
+        ctxR.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
+      } else {
+        ctxR.drawImage(img, 0, 0, outW, outH);
+      }
+      left = Math.round(icx - outW / 2);
+      top = Math.round(icy - outH / 2);
+    } else {
+      var targetW = Math.max(1, Math.round(im.w || nw));
+      var targetH = Math.max(1, Math.round(im.h || nh));
+      canvas.width = targetW;
+      canvas.height = targetH;
+      var ctx = canvas.getContext('2d');
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+    }
+
+    var imgObj = {
+      name: im.name || 'Image',
+      canvas: canvas,
+      top: top,
+      left: left,
+      blendMode: blend,
+      opacity: opacity
+    };
+    if (im.hidden || im.reference) imgObj.hidden = true;
+    if (matteVectorMask) imgObj.vectorMask = matteVectorMask;
+    if (im.reference) return [imgObj];
+    return applyPacketMask([imgObj], im.name, im.maskId, vectorMasksById, rasterMasksById);
+  }
+
+  function makePsdFileNameFromPacket(packet) {
     var now = new Date();
     var pad2 = function (n) { return String(n).padStart(2, '0'); };
     var stamp = now.getFullYear() + pad2(now.getMonth() + 1) + pad2(now.getDate()) + '_' + pad2(now.getHours()) + pad2(now.getMinutes()) + pad2(now.getSeconds());
-    var raw = groups && groups.length && groups[0].groupName ? String(groups[0].groupName) : '';
+    var raw = packet && packet.name ? String(packet.name) : '';
     var clean = raw.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_').replace(/\s+/g, ' ').trim();
-    if (!clean) return 'figma-psd-export-' + stamp + '.psd';
-    return (groups.length > 1 ? clean + '_' + groups.length + '组' : clean) + '.psd';
+    return (clean || ('figma-psd-export-' + stamp)) + '.psd';
   }
 
-  async function buildAndDownloadPsd(groups) {
-    if (!groups || !groups.length) throw new Error('选区中没有可导出的图层。');
-    say('正在生成 PSD 文件…');
+  async function buildAndDownloadPsdFromPacket(packet) {
     var writePsd = ensureWritePsd();
     if (typeof writePsd !== 'function') throw new Error('PSD 编码器初始化失败。');
-    var docW = 1, docH = 1;
-    for (var i = 0; i < groups.length; i++) {
-      docW = Math.max(docW, Math.ceil(groups[i].width || 1));
-      docH = Math.max(docH, Math.ceil(groups[i].height || 1));
+    var docW = Math.max(1, Math.ceil((packet.frame && packet.frame.width) || 1));
+    var docH = Math.max(1, Math.ceil((packet.frame && packet.frame.height) || 1));
+
+    var vectorMasksById = {};
+    var rasterMasksById = {};
+    var nodes = packet.nodes || [];
+    var texts = packet.texts || [];
+    var images = packet.images || [];
+    var containers = packet.containers || [];
+
+    for (var ni = 0; ni < nodes.length; ni++) {
+      if (nodes[ni] && nodes[ni].maskSource) vectorMasksById[nodes[ni].maskSource] = nodes[ni];
     }
-    var psd = { width: docW, height: docH, children: [] };
-    for (var g = 0; g < groups.length; g++) {
-      var group = groups[g];
-      var children = [];
-      var list = group.layers || [];
-      for (var k = 0; k < list.length; k++) {
-        var built = await buildPsdLayer(list[k], { left: 0, top: 0 });
-        if (built) children.push(built);
-      }
-      var groupEntry = { name: group.groupName, children: children, top: 0, left: 0 };
-      if (group.blendMode) groupEntry.blendMode = psdBlendMode(group.blendMode);
-      if (group.maskInfo) groupEntry.mask = await buildPsdLayerMask(group.maskInfo, 0, 0);
-      else if (group.clipVectorPaths && group.clipVectorPaths.length) {
-        var gClip = svgPathsToPsdVectorMask(group.clipVectorPaths, group.clipVectorMatrix);
-        if (gClip) groupEntry.vectorMask = gClip;
-      }
-      psd.children.push(groupEntry);
+    for (var ii = 0; ii < images.length; ii++) {
+      if (images[ii] && images[ii].maskSource) rasterMasksById[images[ii].maskSource] = images[ii];
     }
+
+    var containerById = {};
+    var rootEntries = [];
+    for (var ci = 0; ci < containers.length; ci++) {
+      containerById[containers[ci].id] = { kind: 'container', item: containers[ci], z: containers[ci].z || 0, seq: ci, children: [] };
+    }
+    var seqCounter = containers.length;
+    var attach = function (entry, path) {
+      var parentId = (path && path.length) ? path[path.length - 1] : null;
+      if (parentId && containerById[parentId]) containerById[parentId].children.push(entry);
+      else rootEntries.push(entry);
+    };
+
+    for (var ci2 = 0; ci2 < containers.length; ci2++) {
+      attach(containerById[containers[ci2].id], containers[ci2].path);
+    }
+    for (var ni2 = 0; ni2 < nodes.length; ni2++) {
+      if (!nodes[ni2] || nodes[ni2].maskSource) continue;
+      attach({ kind: 'shape', item: nodes[ni2], z: nodes[ni2].z || 0, seq: seqCounter++ }, nodes[ni2].path);
+    }
+    for (var ti = 0; ti < texts.length; ti++) {
+      if (!texts[ti]) continue;
+      attach({ kind: 'text', item: texts[ti], z: texts[ti].z || 0, seq: seqCounter++ }, texts[ti].path);
+    }
+    var refImages = [];
+    for (var ii2 = 0; ii2 < images.length; ii2++) {
+      var im = images[ii2];
+      if (!im || im.maskSource) continue;
+      if (im.reference) { refImages.push(im); continue; }
+      attach({ kind: 'image', item: im, z: im.z || 0, seq: seqCounter++ }, im.path);
+    }
+
+    var sortEntries = function (list) {
+      list.sort(function (a, b) { return (a.z - b.z) || (a.seq - b.seq); });
+    };
+
+    async function renderEntries(entries) {
+      sortEntries(entries);
+      var out = [];
+      for (var i = 0; i < entries.length; i++) {
+        var e = entries[i];
+        if (e.kind === 'container') {
+          var c = e.item;
+          var kids = await renderEntries(e.children);
+          var blend = (c.passThrough || c.blend === 'PASS_THROUGH') ? 'pass through' : psdBlendMode(c.blend);
+          var folder = {
+            name: c.name || 'Group',
+            children: kids,
+            blendMode: blend,
+            opacity: typeof c.opacity === 'number' ? Math.max(0, Math.min(1, c.opacity)) : 1
+          };
+          if (c.hidden) folder.hidden = true;
+          if (c.clip && c.w > 0 && c.h > 0) {
+            var clipD = psdRoundedRectPath(c.w, c.h, c.r || 0, c.radii || null);
+            if (clipD) {
+              var clipVm = svgPathsToPsdVectorMask([{ d: clipD, evenOdd: false }], [1, 0, 0, 1, c.x || 0, c.y || 0]);
+              if (clipVm) folder.vectorMask = clipVm;
+            }
+          }
+          var wrapped = await applyPacketMask([folder], c.name, c.maskId, vectorMasksById, rasterMasksById);
+          for (var wi = 0; wi < wrapped.length; wi++) out.push(wrapped[wi]);
+        } else if (e.kind === 'shape') {
+          var shapes = await buildPsdShapeLayers(e.item, vectorMasksById, rasterMasksById);
+          for (var si = 0; si < shapes.length; si++) out.push(shapes[si]);
+        } else if (e.kind === 'text') {
+          var txts = await buildPsdTextLayers(e.item, vectorMasksById, rasterMasksById);
+          for (var tx = 0; tx < txts.length; tx++) out.push(txts[tx]);
+        } else if (e.kind === 'image') {
+          var imgs = await buildPsdImageLayers(e.item, vectorMasksById, rasterMasksById);
+          for (var imi = 0; imi < imgs.length; imi++) out.push(imgs[imi]);
+        }
+      }
+      return out;
+    }
+
+    var psdChildren = await renderEntries(rootEntries);
+    // Place 原图对照 reference layer(s) at the VERY TOP of PSD layer stack (hidden by default), matching AE/AEP
+    for (var ri = 0; ri < refImages.length; ri++) {
+      var builtRef = await buildPsdImageLayers(refImages[ri], vectorMasksById, rasterMasksById);
+      for (var rj = 0; rj < builtRef.length; rj++) {
+        builtRef[rj].hidden = true;
+        psdChildren.push(builtRef[rj]);
+      }
+    }
+
+    var psd = { width: docW, height: docH, children: psdChildren };
     var buffer = writePsd(psd);
     var blob = new Blob([buffer], { type: 'application/octet-stream' });
-    var fileName = makePsdFileName(groups);
+    var fileName = makePsdFileNameFromPacket(packet);
     var url = URL.createObjectURL(blob);
     var link = document.createElement('a');
     link.href = url;
     link.download = fileName;
     link.click();
     URL.revokeObjectURL(url);
-    return fileName;
+    return { fileName: fileName };
   }
 
   // Figma embeds this HTML; keep the same source-over solve as client/figmaRasterEffects.js inline.
@@ -4195,7 +4529,7 @@
   }
   function finishAep() {
     if (!aepPacket) return;
-    var packet = aepPacket, agent = agentAep, isWeb = !agent && exportFormat === 'web'; aepPacket = null;
+    var packet = aepPacket, agent = agentAep, isWeb = !agent && exportFormat === 'web', isPsd = !agent && exportFormat === 'psd'; aepPacket = null;
     packet.aeVersion = agent ? agent.aeVersion : $('aep-version').value;
     packet.duration = agent ? agent.duration : selectedNumber('aep-duration', 10);
     packet.frameRate = agent ? agent.frameRate : selectedNumber('aep-fps', 30);
@@ -4204,17 +4538,19 @@
       aepMode = aepBusy = false; updateButton();
       say('部分图片导出失败，请重试。', 'err'); return;
     }
-    say(isWeb ? '正在生成 HTML 前端页面…' : '正在检查并生成 AEP…');
+    say(isPsd ? '正在生成 PSD 文件…' : (isWeb ? '正在生成 HTML 前端页面…' : '正在检查并生成 AEP…'));
     var prepared = Promise.resolve();
     packet.images.forEach(function (image) {
       if (image.shadowBase || image.bicubic) prepared = prepared.then(function () { return prepareImage(image); });
     });
     prepared.then(function () {
       if (agent) { sendAgentAep(agent, packet); return; }
+      if (isPsd) return buildAndDownloadPsdFromPacket(packet);
       return aepRequest(isWeb ? '/export-web' : '/export', {packet:packet});
     })
       .then(function (result) {
         if (agent) { endAgentAep(agent); return; }
+        if (isPsd) { say('已导出 PSD：' + result.fileName, 'ok'); return; }
         if (result.cancelled) { say('已取消导出。'); return; }
         if (result.warnings.length) {
           var issue = result.warnings[0];
@@ -4225,7 +4561,7 @@
         $('open-web-preview').hidden = !isWeb;
       }).catch(function (err) {
         if (agent) endAgentAep(agent, err);
-        else say((isWeb ? 'HTML 导出失败：' : 'AEP 导出失败：') + err.message, 'err', err.nodeId);
+        else say((isPsd ? 'PSD 导出失败：' : (isWeb ? 'HTML 导出失败：' : 'AEP 导出失败：')) + err.message, 'err', err.nodeId);
       }).then(function () { if (!agent) { aepMode = aepBusy = false; updateButton(); } });
   }
 
@@ -4257,18 +4593,6 @@
       if (!msg.ok) say(msg.message, 'err');
     }
     if (msg.type === 'export-state') { exporting = msg.busy; updateButton(); }
-    if (msg.type === 'psd-progress') { say('正在导出 PSD 图层 (' + msg.current + '/' + msg.total + ')…'); return; }
-    if (msg.type === 'psd-error') { psdBusy = false; updateButton(); say('PSD 导出失败：' + (msg.message || '未知错误'), 'err'); return; }
-    if (msg.type === 'psd-exported') {
-      buildAndDownloadPsd(msg.data).then(function (fileName) {
-        say('已导出 PSD：' + fileName, 'ok');
-      }).catch(function (error) {
-        say('PSD 导出失败：' + ((error && error.message) || String(error)), 'err');
-      }).then(function () {
-        psdBusy = false; updateButton();
-      });
-      return;
-    }
     if (msg.type === 'mark-result') { say(msg.message, 'ok'); }
     if (msg.type === 'tool-result') { say(msg.message, 'ok'); }
     if (msg.type === 'error') {
