@@ -3442,6 +3442,766 @@ function _hasClientStorage() {
     typeof figma.clientStorage.setAsync === 'function';
 }
 
+var F2APsd = (function () {
+  var FONT_METRICS = {
+    'MiSans': { baseline: 0.787, autoLH: 1.326 }
+  };
+
+  function toggleAncestorClipping(node) {
+    var modified = [];
+    var p = node.parent;
+    while (p) {
+      if ('clipsContent' in p && typeof p.clipsContent === 'boolean') {
+        modified.push({ ancestor: p, prev: p.clipsContent });
+        if (p.clipsContent === true) {
+          try { p.clipsContent = false; } catch (_) {}
+        }
+      }
+      p = p.parent;
+    }
+    return modified;
+  }
+
+  function restoreAncestorClipping(modified) {
+    for (var i = 0; i < modified.length; i++) {
+      try { modified[i].ancestor.clipsContent = modified[i].prev; } catch (_) {}
+    }
+  }
+
+  function getPsFontName(fontName) {
+    if (!fontName || typeof fontName === 'symbol' || !fontName.family) return 'Arial';
+    var family = fontName.family || '';
+    var style = fontName.style || '';
+    return (style ? family + '-' + style : family).replace(/\s+/g, '');
+  }
+
+  function calcPadding(node) {
+    var padding = 0;
+    if ('strokes' in node && node.strokes && node.strokes.length > 0) {
+      var maxStrokeWeight = 0;
+      for (var i = 0; i < node.strokes.length; i++) {
+        var sw = typeof node.strokeWeight === 'number'
+          ? node.strokeWeight
+          : (node.strokeWeight && typeof node.strokeWeight === 'object'
+            ? Math.max(
+                node.strokeWeight.top || 0,
+                node.strokeWeight.right || 0,
+                node.strokeWeight.bottom || 0,
+                node.strokeWeight.left || 0
+              )
+            : 0);
+        if (sw > maxStrokeWeight) maxStrokeWeight = sw;
+      }
+      padding = Math.max(padding, maxStrokeWeight * 2);
+    }
+
+    if ('effects' in node && node.effects && node.effects.length > 0) {
+      for (var j = 0; j < node.effects.length; j++) {
+        var effect = node.effects[j];
+        if (!effect || effect.visible === false) continue;
+        if (effect.type === 'DROP_SHADOW' || effect.type === 'INNER_SHADOW') {
+          var ox = effect.offset ? Math.abs(effect.offset.x || 0) : 0;
+          var oy = effect.offset ? Math.abs(effect.offset.y || 0) : 0;
+          var effectPadding = Math.ceil(ox + oy + (effect.radius || 0));
+          padding = Math.max(padding, effectPadding);
+        } else if (effect.type === 'LAYER_BLUR') {
+          padding = Math.max(padding, effect.radius || 0);
+        }
+      }
+    }
+
+    return Math.max(padding, 1);
+  }
+
+  function clippedVisibleBounds(node) {
+    try {
+      var box = null;
+      try { box = node.absoluteBoundingBox; } catch (_) {}
+      if (!box) return null;
+      var any = false;
+      var p = node.parent;
+      while (p && p.type !== 'PAGE') {
+        if (p.clipsContent) {
+          try {
+            var clip = p.absoluteBoundingBox;
+            if (clip) {
+              var nx = Math.max(box.x, clip.x), ny = Math.max(box.y, clip.y);
+              var nr = Math.min(box.x + box.width, clip.x + clip.width);
+              var nb = Math.min(box.y + box.height, clip.y + clip.height);
+              if (nr <= nx || nb <= ny) return null;
+              box = { x: nx, y: ny, width: nr - nx, height: nb - ny };
+              any = true;
+            }
+          } catch (_) {}
+        }
+        p = p.parent;
+      }
+      if (!any) return null;
+
+      var vrb = null;
+      try {
+        var rb = node.absoluteRenderBounds;
+        if (rb) vrb = { x: rb.x, y: rb.y, width: rb.width, height: rb.height };
+      } catch (_) {}
+      if (!vrb) return null;
+      var q = node.parent;
+      while (q && q.type !== 'PAGE') {
+        if (q.clipsContent) {
+          try {
+            var clip2 = q.absoluteBoundingBox;
+            if (clip2) {
+              var nx2 = Math.max(vrb.x, clip2.x), ny2 = Math.max(vrb.y, clip2.y);
+              var nr2 = Math.min(vrb.x + vrb.width, clip2.x + clip2.width);
+              var nb2 = Math.min(vrb.y + vrb.height, clip2.y + clip2.height);
+              if (nr2 <= nx2 || nb2 <= ny2) return null;
+              vrb = { x: nx2, y: ny2, width: nr2 - nx2, height: nb2 - ny2 };
+            }
+          } catch (_) {}
+        }
+        q = q.parent;
+      }
+      return { anchorX: vrb.x, anchorY: vrb.y };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function exportMaskShapeAlpha(node) {
+    var hidden = [];
+    if (node.type !== 'GROUP' && 'children' in node && node.children) {
+      for (var i = 0; i < node.children.length; i++) {
+        var c = node.children[i];
+        try { if (c.visible !== false) { hidden.push(c); c.visible = false; } } catch (_) {}
+      }
+    }
+    try {
+      return await node.exportAsync({
+        format: 'PNG',
+        constraint: { type: 'SCALE', value: 1 },
+        useAbsoluteBounds: true
+      });
+    } finally {
+      for (var j = 0; j < hidden.length; j++) {
+        try { hidden[j].visible = true; } catch (_) {}
+      }
+    }
+  }
+
+  async function rasterizeNodeByBounds(node, enableClip) {
+    var useClip = enableClip !== false;
+    var modifiedClips = useClip ? null : toggleAncestorClipping(node);
+    var clipAnchor = useClip ? clippedVisibleBounds(node) : null;
+    var layoutBounds = node.absoluteBoundingBox;
+    var rBounds = node.absoluteRenderBounds;
+    var lx = layoutBounds ? layoutBounds.x : node.x;
+    var ly = layoutBounds ? layoutBounds.y : node.y;
+    var lw = layoutBounds ? layoutBounds.width : node.width;
+    var lh = layoutBounds ? layoutBounds.height : node.height;
+    var isText = node.type === 'TEXT' || node.type === 'TEXT_PATH';
+
+    var useAbs, anchorX, anchorY;
+    if (clipAnchor) {
+      useAbs = false;
+      anchorX = clipAnchor.anchorX;
+      anchorY = clipAnchor.anchorY;
+    } else if (isText) {
+      var hasOverflow = false;
+      if (rBounds && layoutBounds) {
+        hasOverflow =
+          rBounds.x < lx - 0.5 ||
+          rBounds.y < ly - 0.5 ||
+          (rBounds.x + rBounds.width) > (lx + lw) + 0.5 ||
+          (rBounds.y + rBounds.height) > (ly + lh) + 0.5;
+      }
+      useAbs = !hasOverflow;
+      anchorX = hasOverflow && rBounds ? rBounds.x : lx;
+      anchorY = hasOverflow && rBounds ? rBounds.y : ly;
+    } else {
+      useAbs = false;
+      anchorX = rBounds ? rBounds.x : lx;
+      anchorY = rBounds ? rBounds.y : ly;
+    }
+
+    var imageBytes;
+    try {
+      imageBytes = await node.exportAsync({
+        format: 'PNG',
+        constraint: { type: 'SCALE', value: 1 },
+        useAbsoluteBounds: useAbs
+      });
+    } catch (e) {
+      imageBytes = await node.exportAsync({ format: 'PNG', constraint: { type: 'SCALE', value: 1 } });
+    } finally {
+      if (modifiedClips) restoreAncestorClipping(modifiedClips);
+    }
+
+    var width = Math.max(1, Math.ceil(lw || 1));
+    var height = Math.max(1, Math.ceil(lh || 1));
+    var imageHash = null;
+    if (typeof figma.createImage === 'function') {
+      try {
+        var img = figma.createImage(imageBytes);
+        imageHash = img.hash;
+        if (typeof img.getSizeAsync === 'function') {
+          var size = await img.getSizeAsync();
+          if (size && size.width && size.height) {
+            width = size.width;
+            height = size.height;
+          }
+        }
+      } catch (_) {}
+    }
+
+    return { imageBytes: imageBytes, imageHash: imageHash, width: width, height: height, anchorX: anchorX, anchorY: anchorY };
+  }
+
+  async function exportNodeWrapped(node, absX, absY, boundsW, boundsH, nodeLeft, nodeTop, padding, enableClip) {
+    var useClip = enableClip !== false;
+    var needsWrapper = padding > 1;
+    var clipInfo = useClip ? clippedVisibleBounds(node) : null;
+    if (clipInfo) {
+      var r = await rasterizeNodeByBounds(node, true);
+      return {
+        imageBytes: r.imageBytes,
+        width: r.width,
+        height: r.height,
+        leftOffset: clipInfo.anchorX - absX,
+        topOffset: clipInfo.anchorY - absY
+      };
+    }
+
+    if (needsWrapper && typeof figma.createRectangle === 'function' && typeof node.clone === 'function' && typeof figma.group === 'function') {
+      var padAmount = padding > 1 ? padding : 0;
+      var wrapperW = Math.ceil(boundsW + padAmount * 2);
+      var wrapperH = Math.ceil(boundsH + padAmount * 2);
+      var rectX = Math.floor(absX - padAmount);
+      var rectY = Math.floor(absY - padAmount);
+
+      var padRect = null, nodeCopy = null, tempGroup = null;
+      try {
+        padRect = figma.createRectangle();
+        padRect.resize(wrapperW, wrapperH);
+        padRect.x = rectX;
+        padRect.y = rectY;
+        padRect.strokes = [];
+        padRect.fills = [{ type: 'SOLID', color: { r: 0, g: 0, b: 0 }, opacity: 0 }];
+
+        nodeCopy = node.clone();
+        nodeCopy.x = absX;
+        nodeCopy.y = absY;
+
+        var parentForTemp = node.parent || figma.currentPage;
+        parentForTemp.appendChild(padRect);
+        parentForTemp.appendChild(nodeCopy);
+
+        tempGroup = figma.group([padRect, nodeCopy], parentForTemp);
+        var wrappedBytes = await tempGroup.exportAsync({
+          format: 'PNG',
+          constraint: { type: 'SCALE', value: 1 },
+          useAbsoluteBounds: true
+        });
+        return {
+          imageBytes: wrappedBytes,
+          width: wrapperW,
+          height: wrapperH,
+          leftOffset: rectX - absX,
+          topOffset: rectY - absY
+        };
+      } finally {
+        if (tempGroup && !tempGroup.removed) { try { tempGroup.remove(); } catch (_) {} }
+        if (padRect && !padRect.removed) { try { padRect.remove(); } catch (_) {} }
+        if (nodeCopy && !nodeCopy.removed) { try { nodeCopy.remove(); } catch (_) {} }
+      }
+    }
+
+    var imageBytes = await node.exportAsync({
+      format: 'PNG',
+      constraint: { type: 'SCALE', value: 1 },
+      useAbsoluteBounds: true
+    });
+    return {
+      imageBytes: imageBytes,
+      width: Math.ceil(boundsW),
+      height: Math.ceil(boundsH),
+      leftOffset: 0,
+      topOffset: 0
+    };
+  }
+
+  async function processNode(node, includeFont, rasterizeGroup, rasterizeInstance, frameBounds, enableClip, ignoreHidden) {
+    if (ignoreHidden !== false && 'visible' in node && node.visible === false) {
+      return null;
+    }
+
+    var nodeLeft, nodeTop, nodeWidth, nodeHeight;
+    var absoluteBounds = node.absoluteBoundingBox || null;
+    if (absoluteBounds) {
+      nodeWidth = absoluteBounds.width;
+      nodeHeight = absoluteBounds.height;
+      if (frameBounds) {
+        nodeLeft = absoluteBounds.x - (frameBounds.x || 0);
+        nodeTop = absoluteBounds.y - (frameBounds.y || 0);
+      } else {
+        nodeLeft = absoluteBounds.x;
+        nodeTop = absoluteBounds.y;
+      }
+    } else {
+      nodeLeft = node.x || 0;
+      nodeTop = node.y || 0;
+      nodeWidth = node.width || 0;
+      nodeHeight = node.height || 0;
+    }
+
+    var needsAbsoluteBounds = absoluteBounds !== null;
+    var baseData = {
+      name: node.name,
+      width: Math.ceil(nodeWidth),
+      height: Math.ceil(nodeHeight),
+      left: nodeLeft,
+      top: nodeTop,
+      blendMode: node.blendMode || 'NORMAL',
+      opacity: typeof node.opacity === 'number' ? node.opacity : 1,
+      originalWidth: nodeWidth,
+      originalHeight: nodeHeight,
+      rotation: node.rotation || 0
+    };
+
+    var boundsW = absoluteBounds ? absoluteBounds.width : node.width;
+    var boundsH = absoluteBounds ? absoluteBounds.height : node.height;
+    var absX = (absoluteBounds ? absoluteBounds.x : node.x) || 0;
+    var absY = (absoluteBounds ? absoluteBounds.y : node.y) || 0;
+
+    var rasterScale = 1;
+    try {
+      var par = node.parent;
+      if (par && par.type !== 'PAGE' && par.absoluteTransform) {
+        var P = par.absoluteTransform;
+        var ss = Math.hypot(P[0][0], P[1][0]);
+        if (isFinite(ss) && ss > 0) rasterScale = ss;
+      }
+    } catch (_) {}
+
+    if (node.type === 'TEXT' || node.type === 'TEXT_PATH') {
+      if (includeFont && node.type === 'TEXT') {
+        var segments = null;
+        try {
+          if (typeof node.getStyledTextSegments === 'function') {
+            segments = node.getStyledTextSegments(['fontName', 'fontSize', 'lineHeight', 'letterSpacing', 'textCase', 'textDecoration', 'fills']);
+          }
+        } catch (_) { segments = null; }
+
+        var nodeStroke = null;
+        if (node.strokes && typeof node.strokes !== 'symbol' && node.strokes.length > 0 && node.strokes[0].type === 'SOLID' && node.strokes[0].color) {
+          nodeStroke = {
+            size: typeof node.strokeWeight === 'number' ? node.strokeWeight : 1,
+            opacity: typeof node.strokes[0].opacity === 'number' ? node.strokes[0].opacity : 1,
+            color: {
+              r: Math.round(node.strokes[0].color.r * 255),
+              g: Math.round(node.strokes[0].color.g * 255),
+              b: Math.round(node.strokes[0].color.b * 255)
+            }
+          };
+        }
+
+        var buildSegStyle = function (src) {
+          var st = { hasFill: false };
+          var fn0 = src.fontName !== undefined ? src.fontName : node.fontName;
+          st.fontName = getPsFontName(fn0);
+          st.fontFamily = (fn0 && typeof fn0 !== 'symbol' && fn0.family) || '';
+          var fs = src.fontSize !== undefined ? src.fontSize : node.fontSize;
+          st.fontSize = typeof fs === 'number' ? fs : 12;
+
+          var fills = src.fills !== undefined ? src.fills : node.fills;
+          if (fills && typeof fills !== 'symbol' && fills.length > 0) {
+            var fill = fills[0];
+            var fillOk = fill.visible !== false && (typeof fill.opacity !== 'number' || fill.opacity > 0);
+            if (fillOk) {
+              if (fill.type === 'SOLID' && fill.color) {
+                st.r = Math.round(fill.color.r * 255);
+                st.g = Math.round(fill.color.g * 255);
+                st.b = Math.round(fill.color.b * 255);
+                st.fillA = typeof fill.opacity === 'number' ? fill.opacity : 1;
+                st.hasFill = true;
+              } else if (fill.gradientStops && fill.gradientStops.length > 0) {
+                var gst = fill.gradientStops[0];
+                if (gst.color) {
+                  st.r = Math.round(gst.color.r * 255);
+                  st.g = Math.round(gst.color.g * 255);
+                  st.b = Math.round(gst.color.b * 255);
+                  st.fillA = typeof gst.opacity === 'number' ? gst.opacity : 1;
+                  st.hasFill = true;
+                }
+              } else {
+                st.badFill = true;
+              }
+            }
+          }
+
+          var ls = src.letterSpacing !== undefined ? src.letterSpacing : node.letterSpacing;
+          if (ls && typeof ls === 'object' && typeof ls.value === 'number' && ls.unit) {
+            st.tracking = ls.unit === 'PIXELS' ? (ls.value / st.fontSize) * 1000 : ls.value * 10;
+          }
+
+          var lh = src.lineHeight !== undefined ? src.lineHeight : node.lineHeight;
+          if (lh && typeof lh === 'object' && typeof lh.value === 'number' && lh.unit) {
+            st.autoLeading = false;
+            st.leading = lh.unit === 'PERCENT' ? (lh.value / 100) * st.fontSize : lh.value;
+          } else if (lh && typeof lh === 'object' && lh.unit === 'AUTO') {
+            var bm = FONT_METRICS[st.fontFamily] || { baseline: 0.8, autoLH: 1.2 };
+            st.autoLeading = false;
+            st.leading = st.fontSize * bm.autoLH;
+          }
+
+          var td = src.textDecoration !== undefined ? src.textDecoration : node.textDecoration;
+          if (typeof td === 'string') {
+            st.underline = td === 'UNDERLINE';
+            st.strikethrough = td === 'STRIKETHROUGH';
+          }
+
+          var tc = src.textCase !== undefined ? src.textCase : node.textCase;
+          if (typeof tc === 'string' && tc !== 'ORIGINAL') {
+            st.fontCaps = tc === 'UPPER' ? 2 : (tc === 'SMALL_CAPS' ? 1 : 0);
+          }
+          return st;
+        };
+
+        var segs = (segments && segments.length > 0) ? segments : [{ characters: node.characters }];
+        var segStyles = segs.map(buildSegStyle);
+        var anyBadFill = segStyles.some(function (s) { return s.badFill; });
+        if (!anyBadFill) {
+          var anyFill = segStyles.some(function (s) { return s.hasFill; });
+          if (anyFill || nodeStroke) {
+            var toPayload = function (s) {
+              return {
+                fontName: s.fontName,
+                fontSize: s.fontSize,
+                r: s.r || 0, g: s.g || 0, b: s.b || 0,
+                fillA: s.fillA,
+                fillFlag: s.hasFill ? undefined : false,
+                tracking: s.tracking,
+                autoLeading: s.autoLeading,
+                leading: s.leading,
+                underline: s.underline,
+                strikethrough: s.strikethrough,
+                fontCaps: s.fontCaps
+              };
+            };
+            var textData = Object.assign({}, baseData, { isText: true, textContent: node.characters }, toPayload(segStyles[0]));
+            textData.boxW = boundsW;
+            textData.boxH = boundsH;
+            if (nodeStroke) textData.strokeInfo = Object.assign({ enabled: true }, nodeStroke);
+            if (typeof node.textAlignHorizontal === 'string') {
+              textData.justification = node.textAlignHorizontal === 'CENTER' ? 'center'
+                : node.textAlignHorizontal === 'RIGHT' ? 'right'
+                : node.textAlignHorizontal === 'JUSTIFIED' ? 'justify-all'
+                : 'left';
+            }
+            if (typeof node.paragraphSpacing === 'number' && node.paragraphSpacing) textData.spaceAfter = node.paragraphSpacing;
+            if (typeof node.paragraphIndent === 'number' && node.paragraphIndent) textData.firstLineIndent = node.paragraphIndent;
+            if (segs.length > 1) {
+              var runs = [];
+              for (var ri = 0; ri < segs.length; ri++) {
+                runs.push({ length: segs[ri].characters.length, style: toPayload(segStyles[ri]) });
+              }
+              textData.styleRuns = runs;
+            }
+            return textData;
+          }
+        }
+      }
+
+      try {
+        var rText = await rasterizeNodeByBounds(node, enableClip);
+        return Object.assign({}, baseData, {
+          imageData: figma.base64Encode(rText.imageBytes),
+          width: Math.max(1, Math.round(rText.width * rasterScale)),
+          height: Math.max(1, Math.round(rText.height * rasterScale)),
+          rasterScale: rasterScale,
+          left: nodeLeft + (rText.anchorX - absX),
+          top: nodeTop + (rText.anchorY - absY),
+          isRasterizedText: true
+        });
+      } catch (error) {
+        if (node.type === 'TEXT') {
+          return Object.assign({}, baseData, {
+            isText: true,
+            textContent: node.characters,
+            fontSize: typeof node.fontSize === 'number' ? node.fontSize : 12,
+            fontName: getPsFontName(node.fontName),
+            r: 0, g: 0, b: 0
+          });
+        }
+        return baseData;
+      }
+    }
+
+    if (node.type === 'INSTANCE' && rasterizeInstance) {
+      try {
+        var instRes = await exportNodeWrapped(node, absX, absY, boundsW, boundsH, nodeLeft, nodeTop, 0, enableClip);
+        return Object.assign({}, baseData, {
+          imageData: figma.base64Encode(instRes.imageBytes),
+          isRasterizedInstance: true,
+          width: instRes.width,
+          height: instRes.height
+        });
+      } catch (_) {}
+    }
+
+    if (node.type === 'BOOLEAN_OPERATION') {
+      try {
+        var boolPad = calcPadding(node);
+        var boolRes = await exportNodeWrapped(node, absX, absY, boundsW, boundsH, nodeLeft, nodeTop, boolPad, enableClip);
+        return Object.assign({}, baseData, {
+          imageData: figma.base64Encode(boolRes.imageBytes),
+          width: boolRes.width,
+          height: boolRes.height,
+          left: nodeLeft + boolRes.leftOffset,
+          top: nodeTop + boolRes.topOffset
+        });
+      } catch (_) {
+        return baseData;
+      }
+    }
+
+    if ('children' in node && node.children && node.children.length > 0) {
+      var hasRotation = node.rotation && node.rotation !== 0;
+      if (hasRotation && node.type === 'FRAME') {
+        try {
+          var modifiedClips = toggleAncestorClipping(node);
+          var rotBytes;
+          try {
+            rotBytes = await node.exportAsync({
+              format: 'PNG',
+              constraint: { type: 'SCALE', value: 1 },
+              useAbsoluteBounds: true
+            });
+          } finally {
+            restoreAncestorClipping(modifiedClips);
+          }
+          return Object.assign({}, baseData, {
+            imageData: figma.base64Encode(rotBytes),
+            isRasterizedRotatedFrame: true,
+            width: Math.ceil(boundsW),
+            height: Math.ceil(boundsH)
+          });
+        } catch (_) {}
+      }
+
+      if (rasterizeGroup && node.type === 'GROUP') {
+        try {
+          var rGrp = await rasterizeNodeByBounds(node, enableClip);
+          return Object.assign({}, baseData, {
+            imageData: figma.base64Encode(rGrp.imageBytes),
+            isRasterizedGroup: true,
+            width: Math.max(1, Math.round(rGrp.width * rasterScale)),
+            height: Math.max(1, Math.round(rGrp.height * rasterScale)),
+            rasterScale: rasterScale,
+            left: nodeLeft + (rGrp.anchorX - absX),
+            top: nodeTop + (rGrp.anchorY - absY)
+          });
+        } catch (_) {}
+      }
+
+      var maskNodes = [];
+      for (var mi = 0; mi < node.children.length; mi++) {
+        if ('isMask' in node.children[mi] && node.children[mi].isMask) {
+          maskNodes.push(node.children[mi]);
+        }
+      }
+      for (var m0 = 0; m0 < maskNodes.length; m0++) {
+        try { maskNodes[m0].isMask = false; } catch (_) {}
+      }
+
+      var selfIsMask = 'isMask' in node && !!node.isMask;
+      var selfMaskPrev = null;
+      if (selfIsMask) {
+        try { selfMaskPrev = node.isMask; node.isMask = false; } catch (_) {}
+      }
+
+      var layers = [];
+      var containerMask = null;
+      var inMaskGroup = false;
+      try {
+        for (var ci = 0; ci < node.children.length; ci++) {
+          var child = node.children[ci];
+          var childFrameBounds = frameBounds;
+          if (node.type === 'GROUP' || node.type === 'FRAME' || node.type === 'COMPONENT' || node.type === 'INSTANCE' || node.type === 'SECTION') {
+            if (needsAbsoluteBounds && absoluteBounds) {
+              childFrameBounds = absoluteBounds;
+            } else if (!frameBounds) {
+              childFrameBounds = { x: node.x, y: node.y };
+            }
+          }
+          var childIsMask = maskNodes.indexOf(child) !== -1;
+          var childData = await processNode(child, includeFont, rasterizeGroup, rasterizeInstance, childFrameBounds, enableClip, ignoreHidden);
+          if (childData) {
+            if (childIsMask) {
+              inMaskGroup = true;
+            } else if (inMaskGroup) {
+              childData.clipping = true;
+            }
+            layers.push(childData);
+          }
+        }
+      } finally {
+        for (var m1 = 0; m1 < maskNodes.length; m1++) {
+          try { maskNodes[m1].isMask = true; } catch (_) {}
+        }
+        if (selfIsMask) {
+          try { node.isMask = selfMaskPrev; } catch (_) {}
+        }
+      }
+
+      if (selfIsMask && !containerMask) {
+        var fillsList = Array.isArray(node.fills) ? node.fills : [];
+        var hasVisibleFill = fillsList.some(function (f) {
+          return f && f.visible !== false && (
+            f.type === 'SOLID' || f.type === 'GRADIENT_LINEAR' || f.type === 'GRADIENT_RADIAL' ||
+            f.type === 'GRADIENT_ANGULAR' || f.type === 'GRADIENT_DIAMOND'
+          );
+        });
+        if (hasVisibleFill) {
+          try {
+            var maskPng = await exportMaskShapeAlpha(node);
+            if (maskPng) {
+              containerMask = {
+                imageData: figma.base64Encode(maskPng),
+                left: 0,
+                top: 0,
+                frameWidth: Math.max(1, Math.ceil(nodeWidth)),
+                frameHeight: Math.max(1, Math.ceil(nodeHeight))
+              };
+            }
+          } catch (_) {}
+        }
+      }
+
+      if (node.type === 'FRAME' || node.type === 'COMPONENT' || node.type === 'INSTANCE') {
+        try {
+          var bgFills = Array.isArray(node.fills) ? node.fills : [];
+          var bgFill = bgFills.find(function (f) { return f && f.type === 'SOLID' && f.visible !== false; });
+          if (bgFill && bgFill.color) {
+            var fillOpacity = typeof bgFill.opacity === 'number' ? bgFill.opacity : 1;
+            var nodeOpacity = typeof node.opacity === 'number' ? node.opacity : 1;
+            layers.unshift({
+              name: node.name,
+              isSolidColor: true,
+              color: { r: bgFill.color.r || 0, g: bgFill.color.g || 0, b: bgFill.color.b || 0 },
+              opacity: Math.min(1, Math.max(0, fillOpacity * nodeOpacity)),
+              cornerRadius: (typeof node.cornerRadius === 'number' && node.cornerRadius > 0) ? node.cornerRadius : 0,
+              left: 0,
+              top: 0,
+              width: Math.max(1, Math.ceil(nodeWidth)),
+              height: Math.max(1, Math.ceil(nodeHeight))
+            });
+          }
+        } catch (_) {}
+      }
+
+      var needsPassThrough = false;
+      var stack = layers.slice();
+      while (stack.length) {
+        var cur = stack.pop();
+        if (cur) {
+          if (cur.blendMode && cur.blendMode !== 'NORMAL' && cur.blendMode !== 'PASS_THROUGH') {
+            needsPassThrough = true;
+            break;
+          }
+          if (cur.layers && cur.layers.length) {
+            for (var si = 0; si < cur.layers.length; si++) stack.push(cur.layers[si]);
+          }
+        }
+      }
+
+      var containerData = Object.assign({}, baseData, { layers: layers });
+      if (needsPassThrough) containerData.blendMode = 'PASS_THROUGH';
+      if (containerMask) containerData.maskInfo = containerMask;
+      return containerData;
+    }
+
+    if (node.type === 'RECTANGLE' || node.type === 'ELLIPSE' || node.type === 'VECTOR' ||
+        node.type === 'FRAME' || node.type === 'LINE' || node.type === 'STAR' || node.type === 'POLYGON' ||
+        node.type === 'COMPONENT' || node.type === 'INSTANCE') {
+      try {
+        var leafPad = calcPadding(node);
+        var leafRes = await exportNodeWrapped(node, absX, absY, boundsW, boundsH, nodeLeft, nodeTop, leafPad, enableClip);
+        return Object.assign({}, baseData, {
+          imageData: figma.base64Encode(leafRes.imageBytes),
+          width: leafRes.width,
+          height: leafRes.height,
+          left: nodeLeft + leafRes.leftOffset,
+          top: nodeTop + leafRes.topOffset
+        });
+      } catch (_) {
+        return baseData;
+      }
+    }
+
+    return baseData;
+  }
+
+  async function exportSelection(options) {
+    if (_exporting) {
+      figma.ui.postMessage({ type: 'psd-error', message: '正在导出中，请稍后重试。' });
+      return;
+    }
+    var selection = figma.currentPage.selection;
+    if (!selection || selection.length === 0) {
+      figma.ui.postMessage({ type: 'psd-error', message: '请先选中要导出的画框或图层。' });
+      return;
+    }
+
+    var opts = options || {};
+    var includeFont = !!opts.includeFont;
+    var rasterizeGroup = opts.rasterizeGroup !== undefined ? !!opts.rasterizeGroup : false;
+    var rasterizeInstance = opts.rasterizeInstance !== undefined ? !!opts.rasterizeInstance : false;
+    var enableClip = opts.enableClip !== undefined ? !!opts.enableClip : true;
+    var ignoreHidden = opts.ignoreHidden !== undefined ? !!opts.ignoreHidden : true;
+
+    _exporting = true;
+    figma.ui.postMessage({ type: 'export-state', busy: true });
+    try {
+      var exportData = [];
+      var total = selection.length;
+      for (var idx = 0; idx < total; idx++) {
+        var node = selection[idx];
+        figma.ui.postMessage({ type: 'psd-progress', current: idx + 1, total: total });
+        var frameBounds = node.absoluteBoundingBox || { x: node.x || 0, y: node.y || 0 };
+        var groupData = await processNode(node, includeFont, rasterizeGroup, rasterizeInstance, frameBounds, enableClip, ignoreHidden);
+        if (groupData) {
+          var hasRotation = node.rotation && node.rotation !== 0;
+          var absBounds = node.absoluteBoundingBox;
+          var exportWidth = hasRotation && absBounds ? Math.ceil(absBounds.width) : Math.ceil(node.width || (absBounds ? absBounds.width : 1));
+          var exportHeight = hasRotation && absBounds ? Math.ceil(absBounds.height) : Math.ceil(node.height || (absBounds ? absBounds.height : 1));
+          var entry = {
+            groupName: node.name || 'Frame',
+            width: Math.max(1, exportWidth),
+            height: Math.max(1, exportHeight),
+            layers: groupData.layers || [groupData]
+          };
+          if (groupData.maskInfo) entry.maskInfo = groupData.maskInfo;
+          if (groupData.blendMode) entry.blendMode = groupData.blendMode;
+          exportData.push(entry);
+        }
+      }
+
+      if (exportData.length === 0) {
+        figma.ui.postMessage({ type: 'psd-error', message: '选区中没有可导出的可见图层。' });
+        return;
+      }
+
+      figma.ui.postMessage({ type: 'psd-exported', data: exportData });
+    } catch (error) {
+      figma.ui.postMessage({ type: 'psd-error', message: (error && error.message) || String(error) });
+    } finally {
+      _exporting = false;
+      figma.ui.postMessage({ type: 'export-state', busy: false });
+    }
+  }
+
+  return { exportSelection: exportSelection };
+})();
+
 figma.ui.onmessage = function (msg) {
   if (typeof F2AMCP !== 'undefined' && F2AMCP.resume(msg)) {
     if (mcpCommandId) figma.ui.postMessage({type:'command_progress', commandId:mcpCommandId});
@@ -3470,6 +4230,7 @@ figma.ui.onmessage = function (msg) {
   }
   if (msg.type === 'mcp-command') return executeMcpCommand(msg);
   if (msg.type === 'locate-layer') return locateErrorLayer(msg.nodeId);
+  if (msg.type === 'export-psd') return F2APsd.exportSelection(msg);
   if (msg.type === 'ship-selection') exportSelectionSVG(!!msg.useNodes, !!msg.organize, msg.ignoreHidden !== false, msg.convertMasks === true, msg.rasterGroups !== false, msg.rasterTexts === true, msg);
   if (msg.type === 'mark-raster') markRasterSelection(true);
   if (msg.type === 'unmark-raster') markRasterSelection(false);
