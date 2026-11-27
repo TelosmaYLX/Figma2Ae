@@ -29,6 +29,21 @@ function loadWeb() {
 }
 loadWeb();
 
+const PSD_MODULES = ['./export-psd.cjs', './psd/writer.cjs', './psd/ag-psd.cjs', '../openpencil/png.cjs', '../host/figma/aeFilename.js']
+  .map(file => require.resolve(file));
+let psdStamp = null;
+let psdApi = null;
+function loadPsd() {
+  const stamp = PSD_MODULES.map(file => { try { return statSync(file).mtimeMs; } catch { return 0; } }).join('|');
+  if (!psdApi || stamp !== psdStamp) {
+    if (psdApi) for (const file of PSD_MODULES) delete require.cache[file];
+    psdApi = require('./export-psd.cjs');
+    psdStamp = stamp;
+  }
+  return psdApi;
+}
+loadPsd();
+
 function start(options = {}) {
   const exports = new Map();
   let queue = Promise.resolve();
@@ -44,9 +59,9 @@ function start(options = {}) {
     if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
     if (req.method === 'GET' && req.url === '/health') {
       res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({service: 'f2a-aep', version: 3, aeVersions: AE_VERSIONS, preserveImageFilters: true, preserveBackgroundBlur: true, singleLayerLabel: true, webExport: true})); return;
+      res.end(JSON.stringify({service: 'f2a-aep', version: 3, aeVersions: AE_VERSIONS, preserveImageFilters: true, preserveBackgroundBlur: true, singleLayerLabel: true, webExport: true, psdExport: true})); return;
     }
-    if (req.method !== 'POST' || !['/export', '/export-web', '/open-directory', '/open-preview'].includes(req.url)) { res.writeHead(404); res.end(); return; }
+    if (req.method !== 'POST' || !['/export', '/export-web', '/export-psd', '/open-directory', '/open-preview'].includes(req.url)) { res.writeHead(404); res.end(); return; }
     try {
       const parts = [];
       let bytes = 0;
@@ -91,6 +106,21 @@ function start(options = {}) {
         if (!options.quiet && !result.cancelled) console.log('Web: ' + result.entry + ' (' + result.totalMs + ' ms)');
         return;
       }
+      if (req.url === '/export-psd') {
+        const result = await enqueue(async () => {
+          const {publishPsd, choosePsdDestination} = loadPsd();
+          const prepared = await publishPsd(body.packet,
+            name => (options.choosePsdDestination || options.chooseDestination || choosePsdDestination)({...options, name}), options);
+          if (prepared.cancelled) return prepared;
+          const exportId = randomUUID();
+          exports.set(exportId, {directory: prepared.directory, entry: prepared.file});
+          return {...prepared, exportId};
+        });
+        res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
+        res.end(JSON.stringify(result));
+        if (!options.quiet && !result.cancelled) console.log('PSD: ' + result.file + ' (' + result.totalMs + ' ms)');
+        return;
+      }
       const result = await enqueue(async () => {
         const prepared = await publishAep(body.packet,
           name => (options.chooseDestination || chooseDestination)({...options, name}), options);
@@ -129,4 +159,4 @@ async function openDirectory(directory) {
 
 if (require.main === module) start({port: process.argv.includes('--workspace') ? 17366 : 7366,
   updateSignal: path.join(__dirname, '..', '.f2a-update-aep')});
-module.exports = {start, openDirectory, loadWeb};
+module.exports = {start, openDirectory, loadWeb, loadPsd};

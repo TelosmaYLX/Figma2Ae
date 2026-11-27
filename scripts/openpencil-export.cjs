@@ -8,6 +8,7 @@ const { createClient } = require('../openpencil/client.cjs');
 const { createRunner } = require('../openpencil/runner.cjs');
 const { exportAep } = require('./export-aep.cjs');
 const { exportWeb } = require('./export-web.cjs');
+const { exportPsd } = require('./export-psd.cjs');
 
 function printHelp() {
   console.log([
@@ -17,8 +18,8 @@ function printHelp() {
     '  node scripts/openpencil-export.cjs [选项]',
     '',
     '常用选项:',
-    '  --format <type>          导出目标：aep | web | ae | packet（默认 aep）',
-    '  -o, --output <path>      输出目录（aep/web）或文件路径（packet）',
+    '  --format <type>          导出目标：aep | psd | web | ae | packet（默认 aep）',
+    '  -o, --output <path>      输出目录（aep/web）或文件路径（psd/packet）',
     '  --document <id>          指定 OpenPencil 文档 ID（默认当前活动文档）',
     '  --page <id>              指定页面 ID（默认当前页面）',
     '  --node <id[,id2]>        指定导出的图层/画框 ID，可多次传入（默认当前选区）',
@@ -111,8 +112,8 @@ function parseArgs(argv) {
     else throw new Error('未知参数：' + arg);
   }
 
-  if (!['aep', 'web', 'ae', 'packet'].includes(opts.format)) {
-    throw new Error('不支持的导出格式：' + opts.format + '（可选 aep | web | ae | packet）');
+  if (!['aep', 'psd', 'web', 'ae', 'packet'].includes(opts.format)) {
+    throw new Error('不支持的导出格式：' + opts.format + '（可选 aep | psd | web | ae | packet）');
   }
   if (!['editable', 'vector', 'png'].includes(opts.textMode)) {
     throw new Error('不支持的文字模式：' + opts.textMode + '（可选 editable | vector | png）');
@@ -219,18 +220,18 @@ async function runExport(opts, deps = {}) {
     throw new Error('导出 ' + opts.format + ' 格式需要通过 --output <路径> 指定输出位置。');
   }
 
-  const targetKind = opts.format === 'web' ? 'web' : (opts.format === 'ae' ? 'ae' : 'aep');
+  const targetKind = opts.format === 'web' ? 'web' : (opts.format === 'psd' ? 'psd' : (opts.format === 'ae' ? 'ae' : 'aep'));
   const exportSettings = {
     target: targetKind,
     useNodes: true,
     organize: opts.organize,
-    precompLayers: opts.precompLayers,
+    precompLayers: targetKind !== 'psd' && opts.precompLayers,
     enableClip: opts.enableClip,
     ignoreHidden: opts.ignoreHidden,
     convertMasks: true,
     nativeImageMasks: opts.nativeImageMasks,
-    preserveImageFilters: opts.preserveImageFilters,
-    preserveBackgroundBlur: targetKind !== 'web' && opts.preserveBackgroundBlur,
+    preserveImageFilters: targetKind !== 'psd' && opts.preserveImageFilters,
+    preserveBackgroundBlur: targetKind !== 'web' && targetKind !== 'psd' && opts.preserveBackgroundBlur,
     rasterScale: opts.rasterScale,
     rasterize: { effects: true, paints: true, imageCrops: true, masks: true, booleans: true },
     mergeBlends: opts.mergeBlends,
@@ -267,6 +268,11 @@ async function runExport(opts, deps = {}) {
     const result = await exportWeb(packet, outDir);
     return { format: 'web', ...result };
   }
+  if (opts.format === 'psd') {
+    const outTarget = path.resolve(opts.output);
+    const result = await exportPsd(packet, outTarget);
+    return { format: 'psd', ...result };
+  }
   if (opts.format === 'aep') {
     const outDir = path.resolve(opts.output);
     const result = await exportAep(packet, outDir);
@@ -288,6 +294,8 @@ async function main(argv = process.argv.slice(2)) {
     console.log('已导出 AEP: ' + result.project + ' (' + result.totalMs + ' ms)');
   } else if (result.format === 'web') {
     console.log('已导出 HTML: ' + result.entry + ' (' + result.totalMs + ' ms)');
+  } else if (result.format === 'psd') {
+    console.log('已导出 PSD: ' + result.file + ' (' + result.totalMs + ' ms)');
   } else if (result.format === 'packet') {
     console.log('已导出数据包: ' + result.file);
   } else {

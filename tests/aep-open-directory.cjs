@@ -12,6 +12,7 @@ function fakeRequire(name){
   }};
   if(name==='./export-aep.cjs')return require('../scripts/export-aep.cjs');
   if(name==='./export-web.cjs')return require('../scripts/export-web.cjs');
+  if(name==='./export-psd.cjs')return require('../scripts/export-psd.cjs');
   return require(name);
 }
 // scripts/aep-server.cjs resolves its reloadable module list from its own folder.

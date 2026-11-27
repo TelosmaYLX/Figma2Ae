@@ -37,7 +37,7 @@ const files = [
   ...skillFiles,
   ...['server.cjs', 'relay.cjs', 'launcher.cjs', 'THIRD_PARTY_LICENSES.txt'].map(f => 'mcp/' + f),
   ...['surehand-ae.mjs', 'LICENSE', 'THIRD_PARTY_LICENSES.txt'].map(f => 'mcp/vendor/surehand/' + f),
-  ...['aep-server.cjs', 'export-aep.cjs', 'export-web.cjs', 'openpencil-panel.cjs', 'openpencil-export.cjs',
+  ...['aep-server.cjs', 'export-aep.cjs', 'export-web.cjs', 'export-psd.cjs', 'openpencil-panel.cjs', 'openpencil-export.cjs',
     'open-aep-directory.ps1', 'start-aep-export.ps1',
     'install-aep-launcher.ps1', 'install-ae-plugins.ps1', 'install-mcp.ps1', 'install-mcp-dsh.cjs',
     'install-f2a.ps1', 'install-files.cjs', 'update-f2a.ps1'].map(f => 'scripts/' + f),
@@ -45,6 +45,7 @@ const files = [
     'figma_grade.py', 'figma-image-grade-effect.bin', 'figma_blur.py', 'figma-background-blur-effect.bin',
     'render_preview.py', 'image-grade-effects.bin'].map(f => 'scripts/aep/' + f),
   ...['writer.cjs', 'choose-web-destination.ps1'].map(f => 'scripts/web/' + f),
+  ...['writer.cjs', 'ag-psd.cjs'].map(f => 'scripts/psd/' + f),
 ];
 
 function privacyIssues(buffer, identifiers) {
