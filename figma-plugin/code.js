@@ -3475,6 +3475,392 @@ var F2APsd = (function () {
     return (style ? family + '-' + style : family).replace(/\s+/g, '');
   }
 
+  function isMarkedRaster(node) {
+    if (typeof _isForcedRaster === 'function') return _isForcedRaster(node);
+    return !!(node && node.name && /^\s*\*/.test(node.name));
+  }
+
+  function hasVisibleEffects(node) {
+    if (!node || !Array.isArray(node.effects) || !node.effects.length) return false;
+    for (var i = 0; i < node.effects.length; i++) {
+      var ef = node.effects[i];
+      if (ef && ef.visible !== false) return true;
+    }
+    return false;
+  }
+
+  function visiblePaints(paints) {
+    if (!Array.isArray(paints)) return [];
+    var out = [];
+    for (var i = 0; i < paints.length; i++) {
+      var p = paints[i];
+      if (!p || p.visible === false) continue;
+      if (typeof p.opacity === 'number' && p.opacity <= 0) continue;
+      out.push(p);
+    }
+    return out;
+  }
+
+  function nodeDocMatrix(node, rootOrigin) {
+    var rx = (rootOrigin && rootOrigin.x) || 0;
+    var ry = (rootOrigin && rootOrigin.y) || 0;
+    if (node.absoluteTransform && node.absoluteTransform[0] && node.absoluteTransform[1]) {
+      var m = node.absoluteTransform;
+      return [m[0][0], m[1][0], m[0][1], m[1][1], m[0][2] - rx, m[1][2] - ry];
+    }
+    var bb = node.absoluteBoundingBox;
+    var x = bb ? bb.x : (node.x || 0);
+    var y = bb ? bb.y : (node.y || 0);
+    return [1, 0, 0, 1, x - rx, y - ry];
+  }
+
+  function applyMatrix2D(mat, x, y) {
+    return [mat[0] * x + mat[2] * y + mat[4], mat[1] * x + mat[3] * y + mat[5]];
+  }
+
+  function serializePsdPaint(paint, node, mat, absBox, rootOrigin) {
+    if (!paint) return null;
+    var fillOpacity = typeof paint.opacity === 'number' ? paint.opacity : 1;
+    if (paint.type === 'SOLID' && paint.color) {
+      return {
+        fill: {
+          type: 'color',
+          color: {
+            r: Math.round((paint.color.r || 0) * 255),
+            g: Math.round((paint.color.g || 0) * 255),
+            b: Math.round((paint.color.b || 0) * 255)
+          }
+        },
+        opacity: fillOpacity
+      };
+    }
+    if ((paint.type === 'GRADIENT_LINEAR' || paint.type === 'GRADIENT_RADIAL') &&
+        Array.isArray(paint.gradientStops) && paint.gradientStops.length >= 2) {
+      var w = (typeof node.width === 'number' && node.width > 0) ? node.width : (absBox ? absBox.width : 1);
+      var h = (typeof node.height === 'number' && node.height > 0) ? node.height : (absBox ? absBox.height : 1);
+      var rx = (rootOrigin && rootOrigin.x) || 0;
+      var ry = (rootOrigin && rootOrigin.y) || 0;
+      var bx = absBox ? absBox.x - rx : mat[4];
+      var by = absBox ? absBox.y - ry : mat[5];
+      var bw = Math.max(1, absBox ? absBox.width : w);
+      var bh = Math.max(1, absBox ? absBox.height : h);
+      var cx = bx + bw / 2;
+      var cy = by + bh / 2;
+
+      // Invert Figma's 2x3 gradientTransform (node [0..1] -> gradient space)
+      var gt = paint.gradientTransform || [[1, 0, 0], [0, 1, 0]];
+      var a = gt[0][0], b = gt[0][1], tx = gt[0][2];
+      var c = gt[1][0], d = gt[1][1], ty = gt[1][2];
+      var det = a * d - b * c;
+      var inv = Math.abs(det) > 1e-8
+        ? [d / det, -b / det, (b * ty - d * tx) / det, -c / det, a / det, (c * tx - a * ty) / det]
+        : [1, 0, 0, 0, 1, 0];
+
+      var gradToDoc = function (gx, gy) {
+        var nx = inv[0] * gx + inv[1] * gy + inv[2];
+        var ny = inv[3] * gx + inv[4] * gy + inv[5];
+        return applyMatrix2D(mat, nx * w, ny * h);
+      };
+
+      var colorStops = [];
+      var opacityStops = [];
+      for (var i = 0; i < paint.gradientStops.length; i++) {
+        var st = paint.gradientStops[i];
+        var col = st.color || { r: 0, g: 0, b: 0, a: 1 };
+        var loc = Math.max(0, Math.min(1, typeof st.position === 'number' ? st.position : 0));
+        colorStops.push({
+          color: {
+            r: Math.round((col.r || 0) * 255),
+            g: Math.round((col.g || 0) * 255),
+            b: Math.round((col.b || 0) * 255)
+          },
+          location: loc,
+          midpoint: 0.5
+        });
+        var stopAlpha = typeof col.a === 'number' ? col.a : 1;
+        opacityStops.push({
+          opacity: Math.max(0, Math.min(1, stopAlpha * fillOpacity)),
+          location: loc,
+          midpoint: 0.5
+        });
+      }
+
+      if (paint.type === 'GRADIENT_LINEAR') {
+        var p0 = gradToDoc(0, 0.5);
+        var p1 = gradToDoc(1, 0.5);
+        var dx = p1[0] - p0[0];
+        var dy = p1[1] - p0[1];
+        var len = Math.hypot(dx, dy);
+        var angle = Math.atan2(-dy, dx) * 180 / Math.PI;
+        var rad = angle * Math.PI / 180;
+        var projSpan = Math.abs(Math.cos(rad)) * bw + Math.abs(Math.sin(rad)) * bh;
+        var scale = projSpan > 0 ? Math.max(0.1, Math.min(1.5, len / projSpan)) : 1;
+        var midX = (p0[0] + p1[0]) / 2;
+        var midY = (p0[1] + p1[1]) / 2;
+        return {
+          fill: {
+            type: 'solid',
+            style: 'linear',
+            angle: angle,
+            scale: scale,
+            align: true,
+            offset: { x: (midX - cx) / bw, y: (midY - cy) / bh },
+            colorStops: colorStops,
+            opacityStops: opacityStops
+          },
+          opacity: 1
+        };
+      } else {
+        var pc = gradToDoc(0.5, 0.5);
+        var pe = gradToDoc(1, 0.5);
+        var radius = Math.hypot(pe[0] - pc[0], pe[1] - pc[1]);
+        var boxDiag = Math.max(bw, bh);
+        var rScale = boxDiag > 0 ? Math.max(0.1, Math.min(1.5, (2 * radius) / boxDiag)) : 1;
+        return {
+          fill: {
+            type: 'solid',
+            style: 'radial',
+            angle: 0,
+            scale: rScale,
+            align: true,
+            offset: { x: (pc[0] - cx) / bw, y: (pc[1] - cy) / bh },
+            colorStops: colorStops,
+            opacityStops: opacityStops
+          },
+          opacity: 1
+        };
+      }
+    }
+    return null;
+  }
+
+  function serializePsdStroke(strokePaint, node, mat, absBox, rootOrigin, fillEnabled) {
+    if (!strokePaint) return null;
+    if (typeof node.strokeWeight !== 'number' || !(node.strokeWeight > 0)) return null;
+    var converted = serializePsdPaint(strokePaint, node, mat, absBox, rootOrigin);
+    if (!converted) return null;
+    var capMap = { NONE: 'butt', ROUND: 'round', SQUARE: 'square' };
+    var joinMap = { MITER: 'miter', ROUND: 'round', BEVEL: 'bevel' };
+    var alignMap = { INSIDE: 'inside', CENTER: 'center', OUTSIDE: 'outside' };
+    var dashes = Array.isArray(node.dashPattern) && node.dashPattern.length
+      ? node.dashPattern.map(function (v) { return { value: Number(v) || 0, units: 'Pixels' }; })
+      : [];
+    return {
+      strokeEnabled: true,
+      fillEnabled: !!fillEnabled,
+      lineWidth: { value: node.strokeWeight, units: 'Pixels' },
+      lineDashOffset: { value: 0, units: 'Pixels' },
+      miterLimit: typeof node.strokeMiterLimit === 'number' ? node.strokeMiterLimit : 100,
+      lineCapType: capMap[node.strokeCap] || 'butt',
+      lineJoinType: joinMap[node.strokeJoin] || 'miter',
+      lineAlignment: alignMap[node.strokeAlign] || 'center',
+      scaleLock: false,
+      strokeAdjust: false,
+      lineDashSet: dashes,
+      blendMode: 'normal',
+      opacity: converted.opacity,
+      content: converted.fill,
+      resolution: 72
+    };
+  }
+
+  function collectNodePaths(node, rootNode) {
+    var geo = null;
+    try {
+      if (typeof _nodeFillGeometry === 'function') geo = _nodeFillGeometry(node, rootNode);
+      else if (Array.isArray(node.fillGeometry)) geo = node.fillGeometry;
+    } catch (_) { geo = null; }
+    if (geo && geo.length) {
+      return geo.filter(function (g) { return g && g.data; }).map(function (g) {
+        return { data: g.data, windingRule: g.windingRule || 'NONZERO' };
+      });
+    }
+    if ((node.type === 'FRAME' || node.type === 'COMPONENT' || node.type === 'INSTANCE' ||
+         node.type === 'RECTANGLE' || node.type === 'ROUNDED_RECTANGLE') &&
+        typeof _roundedRectPathData === 'function') {
+      var d = _roundedRectPathData(node);
+      if (d) return [{ data: d, windingRule: 'NONZERO' }];
+    }
+    return [];
+  }
+
+  function extractShapeVectorData(node, rootNode, rootOrigin, baseData, opts, forceVector) {
+    if (!forceVector && opts.rasterVectorShapes) return null;
+    if (isMarkedRaster(node)) return null;
+    if (hasVisibleEffects(node)) return null;
+
+    var fills = visiblePaints(node.fills);
+    var strokes = visiblePaints(node.strokes);
+    if (fills.length > 1 || strokes.length > 1) return null;
+    if (fills.length === 0 && strokes.length === 0) return null;
+
+    // Multi-region vectors with distinct per-region fills fall back to raster unless handled
+    if (node.vectorNetwork && Array.isArray(node.vectorNetwork.regions) && node.vectorNetwork.regions.length > 1) {
+      var r0 = JSON.stringify(node.vectorNetwork.regions[0].fills || null);
+      for (var ri = 1; ri < node.vectorNetwork.regions.length; ri++) {
+        if (JSON.stringify(node.vectorNetwork.regions[ri].fills || null) !== r0) return null;
+      }
+    }
+
+    var mat = nodeDocMatrix(node, rootOrigin);
+    var absBox = node.absoluteBoundingBox || { x: node.x || 0, y: node.y || 0, width: node.width || 1, height: node.height || 1 };
+
+    var fillInfo = fills.length === 1 ? serializePsdPaint(fills[0], node, mat, absBox, rootOrigin) : null;
+    if (fills.length === 1 && !fillInfo) return null;
+
+    var paths = collectNodePaths(node, rootNode);
+    var strokeAsFill = false;
+
+    if (!paths.length && strokes.length === 1) {
+      try {
+        if (Array.isArray(node.vectorPaths) && node.vectorPaths.length) {
+          paths = node.vectorPaths.filter(function (p) { return p && p.data; }).map(function (p) {
+            return { data: p.data, windingRule: p.windingRule || 'NONZERO' };
+          });
+        }
+      } catch (_) {}
+      if (!paths.length) {
+        try {
+          var sGeo = typeof _nodeStrokeGeometry === 'function' ? _nodeStrokeGeometry(node, rootNode) : node.strokeGeometry;
+          if (Array.isArray(sGeo) && sGeo.length) {
+            paths = sGeo.filter(function (g) { return g && g.data; }).map(function (g) {
+              return { data: g.data, windingRule: g.windingRule || 'NONZERO' };
+            });
+            strokeAsFill = paths.length > 0;
+          }
+        } catch (_) {}
+      }
+    }
+
+    if (!paths.length) return null;
+
+    var vectorFill = null;
+    var vectorStroke = null;
+    var fillOpacity = 1;
+
+    if (strokeAsFill) {
+      var sf = serializePsdPaint(strokes[0], node, mat, absBox, rootOrigin);
+      if (!sf) return null;
+      vectorFill = sf.fill;
+      fillOpacity = sf.opacity;
+    } else {
+      if (fillInfo) {
+        vectorFill = fillInfo.fill;
+        fillOpacity = fillInfo.opacity;
+      }
+      if (strokes.length === 1) {
+        vectorStroke = serializePsdStroke(strokes[0], node, mat, absBox, rootOrigin, !!fillInfo);
+        if (!vectorStroke) return null;
+        if (!vectorFill) {
+          vectorFill = { type: 'color', color: { r: 0, g: 0, b: 0 } };
+        }
+      }
+    }
+
+    if (!vectorFill) return null;
+
+    return Object.assign({}, baseData, {
+      isVectorShape: true,
+      vectorPaths: paths,
+      vectorMatrix: mat,
+      vectorFill: vectorFill,
+      vectorStroke: vectorStroke || undefined,
+      fillOpacity: fillOpacity
+    });
+  }
+
+  function extractTextVectorLayer(node, rootNode, rootOrigin, baseData) {
+    if (node.type !== 'TEXT') return null;
+    if (isMarkedRaster(node)) return null;
+    if (hasVisibleEffects(node)) return null;
+    if (typeof figma.flatten !== 'function' || typeof node.clone !== 'function') return null;
+
+    var copy = null, flattened = null;
+    try {
+      var parent = (rootNode && rootNode.parent && typeof rootNode.parent.appendChild === 'function')
+        ? rootNode.parent
+        : figma.currentPage;
+      copy = node.clone();
+      parent.appendChild(copy);
+      if (node.absoluteTransform && typeof _relativeTransformForParent === 'function') {
+        try {
+          if ((copy.width !== node.width || copy.height !== node.height) && typeof copy.resizeWithoutConstraints === 'function') {
+            copy.resizeWithoutConstraints(node.width, node.height);
+          }
+          copy.relativeTransform = _relativeTransformForParent(parent, node.absoluteTransform);
+        } catch (_) {}
+      }
+      try { copy.strokes = []; } catch (_) {}
+      flattened = figma.flatten([copy], parent);
+      if (!flattened || !Array.isArray(flattened.fillGeometry) || !flattened.fillGeometry.length) return null;
+
+      var mat = nodeDocMatrix(flattened, rootOrigin);
+      var absBox = flattened.absoluteBoundingBox || node.absoluteBoundingBox || { x: node.x || 0, y: node.y || 0, width: node.width || 1, height: node.height || 1 };
+
+      // Split multi-color text segments by vectorNetwork regions if distinct fills exist
+      var regions = flattened.vectorNetwork && flattened.vectorNetwork.regions;
+      var rawParts = [];
+      if (Array.isArray(regions) && regions.length === flattened.fillGeometry.length &&
+          regions.some(function (r) { return JSON.stringify(r.fills || null) !== JSON.stringify(regions[0].fills || null); })) {
+        for (var i = 0; i < flattened.fillGeometry.length; i++) {
+          var regFills = visiblePaints(regions[i].fills && regions[i].fills.length ? regions[i].fills : flattened.fills);
+          if (!regFills.length) continue;
+          if (regFills.length > 1) return null;
+          rawParts.push({ paths: [{ data: flattened.fillGeometry[i].data, windingRule: flattened.fillGeometry[i].windingRule || 'NONZERO' }], paint: regFills[0] });
+        }
+      } else {
+        var flatFills = visiblePaints(flattened.fills);
+        if (!flatFills.length && Array.isArray(regions)) {
+          for (var ri = 0; ri < regions.length && !flatFills.length; ri++) {
+            flatFills = visiblePaints(regions[ri].fills);
+          }
+        }
+        if (flatFills.length !== 1) return null;
+        var allPaths = flattened.fillGeometry.filter(function (g) { return g && g.data; }).map(function (g) {
+          return { data: g.data, windingRule: g.windingRule || 'NONZERO' };
+        });
+        if (!allPaths.length) return null;
+        rawParts.push({ paths: allPaths, paint: flatFills[0] });
+      }
+
+      if (!rawParts.length) return null;
+
+      var strokes = visiblePaints(node.strokes);
+      if (strokes.length > 1) return null;
+      var vectorStroke = strokes.length === 1
+        ? serializePsdStroke(strokes[0], node, mat, absBox, rootOrigin, true)
+        : null;
+      if (strokes.length === 1 && !vectorStroke) return null;
+
+      var builtParts = [];
+      for (var pi = 0; pi < rawParts.length; pi++) {
+        var fillInfo = serializePsdPaint(rawParts[pi].paint, flattened, mat, absBox, rootOrigin);
+        if (!fillInfo) return null;
+        builtParts.push(Object.assign({}, baseData, {
+          name: rawParts.length > 1 ? node.name + ' #' + (pi + 1) : node.name,
+          isVectorShape: true,
+          isVectorText: true,
+          vectorPaths: rawParts[pi].paths,
+          vectorMatrix: mat,
+          vectorFill: fillInfo.fill,
+          vectorStroke: vectorStroke || undefined,
+          fillOpacity: fillInfo.opacity
+        }));
+      }
+
+      if (builtParts.length === 1) return builtParts[0];
+      return Object.assign({}, baseData, {
+        layers: builtParts,
+        isVectorTextGroup: true
+      });
+    } catch (_) {
+      return null;
+    } finally {
+      if (flattened && !flattened.removed) { try { flattened.remove(); } catch (_) {} }
+      if (copy && !copy.removed) { try { copy.remove(); } catch (_) {} }
+    }
+  }
+
   function calcPadding(node) {
     var padding = 0;
     if ('strokes' in node && node.strokes && node.strokes.length > 0) {
@@ -3728,8 +4114,8 @@ var F2APsd = (function () {
     };
   }
 
-  async function processNode(node, includeFont, rasterizeGroup, rasterizeInstance, frameBounds, enableClip, ignoreHidden) {
-    if (ignoreHidden !== false && 'visible' in node && node.visible === false) {
+  async function processNode(node, opts, frameBounds, rootNode, rootOrigin, clippedByFolder) {
+    if (opts.ignoreHidden && 'visible' in node && node.visible === false) {
       return null;
     }
 
@@ -3761,6 +4147,7 @@ var F2APsd = (function () {
       top: nodeTop,
       blendMode: node.blendMode || 'NORMAL',
       opacity: typeof node.opacity === 'number' ? node.opacity : 1,
+      hidden: 'visible' in node && node.visible === false,
       originalWidth: nodeWidth,
       originalHeight: nodeHeight,
       rotation: node.rotation || 0
@@ -3781,8 +4168,25 @@ var F2APsd = (function () {
       }
     } catch (_) {}
 
+    // Forced raster marker (*): rasterize the entire node directly
+    if (isMarkedRaster(node) && node !== rootNode) {
+      try {
+        var rMarked = await rasterizeNodeByBounds(node, opts.enableClip && !clippedByFolder);
+        return Object.assign({}, baseData, {
+          imageData: figma.base64Encode(rMarked.imageBytes),
+          width: Math.max(1, Math.round(rMarked.width * rasterScale)),
+          height: Math.max(1, Math.round(rMarked.height * rasterScale)),
+          rasterScale: rasterScale,
+          left: nodeLeft + (rMarked.anchorX - absX),
+          top: nodeTop + (rMarked.anchorY - absY),
+          isMarkedRaster: true
+        });
+      } catch (_) {}
+    }
+
+    // Handle TEXT / TEXT_PATH according to textMode ('editable' | 'vector' | 'png')
     if (node.type === 'TEXT' || node.type === 'TEXT_PATH') {
-      if (includeFont && node.type === 'TEXT') {
+      if (opts.textMode === 'editable' && node.type === 'TEXT') {
         var segments = null;
         try {
           if (typeof node.getStyledTextSegments === 'function') {
@@ -3908,10 +4312,16 @@ var F2APsd = (function () {
             return textData;
           }
         }
+      } else if (opts.textMode === 'vector' && node.type === 'TEXT') {
+        var canVectorText = clippedByFolder || !opts.enableClip || !clippedVisibleBounds(node);
+        if (canVectorText) {
+          var vecText = extractTextVectorLayer(node, rootNode, rootOrigin, baseData);
+          if (vecText) return vecText;
+        }
       }
 
       try {
-        var rText = await rasterizeNodeByBounds(node, enableClip);
+        var rText = await rasterizeNodeByBounds(node, opts.enableClip && !clippedByFolder);
         return Object.assign({}, baseData, {
           imageData: figma.base64Encode(rText.imageBytes),
           width: Math.max(1, Math.round(rText.width * rasterScale)),
@@ -3935,9 +4345,9 @@ var F2APsd = (function () {
       }
     }
 
-    if (node.type === 'INSTANCE' && rasterizeInstance) {
+    if (node.type === 'INSTANCE' && opts.rasterizeInstance) {
       try {
-        var instRes = await exportNodeWrapped(node, absX, absY, boundsW, boundsH, nodeLeft, nodeTop, 0, enableClip);
+        var instRes = await exportNodeWrapped(node, absX, absY, boundsW, boundsH, nodeLeft, nodeTop, 0, opts.enableClip && !clippedByFolder);
         return Object.assign({}, baseData, {
           imageData: figma.base64Encode(instRes.imageBytes),
           isRasterizedInstance: true,
@@ -3948,9 +4358,13 @@ var F2APsd = (function () {
     }
 
     if (node.type === 'BOOLEAN_OPERATION') {
+      if (clippedByFolder || !opts.enableClip || !clippedVisibleBounds(node)) {
+        var boolVec = extractShapeVectorData(node, rootNode, rootOrigin, baseData, opts, false);
+        if (boolVec) return boolVec;
+      }
       try {
         var boolPad = calcPadding(node);
-        var boolRes = await exportNodeWrapped(node, absX, absY, boundsW, boundsH, nodeLeft, nodeTop, boolPad, enableClip);
+        var boolRes = await exportNodeWrapped(node, absX, absY, boundsW, boundsH, nodeLeft, nodeTop, boolPad, opts.enableClip && !clippedByFolder);
         return Object.assign({}, baseData, {
           imageData: figma.base64Encode(boolRes.imageBytes),
           width: boolRes.width,
@@ -3987,9 +4401,9 @@ var F2APsd = (function () {
         } catch (_) {}
       }
 
-      if (rasterizeGroup && node.type === 'GROUP') {
+      if (opts.rasterizeGroup && node.type === 'GROUP') {
         try {
-          var rGrp = await rasterizeNodeByBounds(node, enableClip);
+          var rGrp = await rasterizeNodeByBounds(node, opts.enableClip && !clippedByFolder);
           return Object.assign({}, baseData, {
             imageData: figma.base64Encode(rGrp.imageBytes),
             isRasterizedGroup: true,
@@ -4000,6 +4414,20 @@ var F2APsd = (function () {
             top: nodeTop + (rGrp.anchorY - absY)
           });
         } catch (_) {}
+      }
+
+      // Folder-level vector clipping mask for frames with clipsContent=true (when organize=true)
+      var clipVectorPaths = null;
+      var clipVectorMatrix = null;
+      var childClippedByFolder = clippedByFolder;
+      if (opts.organize && opts.enableClip && node.clipsContent &&
+          (node.type === 'FRAME' || node.type === 'COMPONENT' || node.type === 'INSTANCE')) {
+        var cPaths = collectNodePaths(node, rootNode);
+        if (cPaths.length) {
+          clipVectorPaths = cPaths;
+          clipVectorMatrix = nodeDocMatrix(node, rootOrigin);
+          childClippedByFolder = true;
+        }
       }
 
       var maskNodes = [];
@@ -4033,7 +4461,7 @@ var F2APsd = (function () {
             }
           }
           var childIsMask = maskNodes.indexOf(child) !== -1;
-          var childData = await processNode(child, includeFont, rasterizeGroup, rasterizeInstance, childFrameBounds, enableClip, ignoreHidden);
+          var childData = await processNode(child, opts, childFrameBounds, rootNode, rootOrigin, childClippedByFolder);
           if (childData) {
             if (childIsMask) {
               inMaskGroup = true;
@@ -4078,25 +4506,79 @@ var F2APsd = (function () {
 
       if (node.type === 'FRAME' || node.type === 'COMPONENT' || node.type === 'INSTANCE') {
         try {
-          var bgFills = Array.isArray(node.fills) ? node.fills : [];
-          var bgFill = bgFills.find(function (f) { return f && f.type === 'SOLID' && f.visible !== false; });
-          if (bgFill && bgFill.color) {
-            var fillOpacity = typeof bgFill.opacity === 'number' ? bgFill.opacity : 1;
-            var nodeOpacity = typeof node.opacity === 'number' ? node.opacity : 1;
-            layers.unshift({
-              name: node.name,
-              isSolidColor: true,
-              color: { r: bgFill.color.r || 0, g: bgFill.color.g || 0, b: bgFill.color.b || 0 },
-              opacity: Math.min(1, Math.max(0, fillOpacity * nodeOpacity)),
-              cornerRadius: (typeof node.cornerRadius === 'number' && node.cornerRadius > 0) ? node.cornerRadius : 0,
-              left: 0,
-              top: 0,
-              width: Math.max(1, Math.ceil(nodeWidth)),
-              height: Math.max(1, Math.ceil(nodeHeight))
-            });
+          var bgBase = {
+            name: node.name,
+            width: Math.max(1, Math.ceil(nodeWidth)),
+            height: Math.max(1, Math.ceil(nodeHeight)),
+            left: 0,
+            top: 0,
+            blendMode: 'NORMAL',
+            opacity: typeof node.opacity === 'number' ? node.opacity : 1,
+            hidden: false
+          };
+          var bgVec = !opts.rasterVectorShapes
+            ? extractShapeVectorData(node, rootNode, rootOrigin, bgBase, opts, false)
+            : null;
+          if (bgVec) {
+            layers.unshift(bgVec);
+          } else {
+            var bgFills = Array.isArray(node.fills) ? node.fills : [];
+            var bgFill = bgFills.find(function (f) { return f && f.type === 'SOLID' && f.visible !== false; });
+            if (bgFill && bgFill.color) {
+              var fillOpacity = typeof bgFill.opacity === 'number' ? bgFill.opacity : 1;
+              var nodeOpacity = typeof node.opacity === 'number' ? node.opacity : 1;
+              layers.unshift({
+                name: node.name,
+                isSolidColor: true,
+                color: { r: bgFill.color.r || 0, g: bgFill.color.g || 0, b: bgFill.color.b || 0 },
+                opacity: Math.min(1, Math.max(0, fillOpacity * nodeOpacity)),
+                cornerRadius: (typeof node.cornerRadius === 'number' && node.cornerRadius > 0) ? node.cornerRadius : 0,
+                left: 0,
+                top: 0,
+                width: Math.max(1, Math.ceil(nodeWidth)),
+                height: Math.max(1, Math.ceil(nodeHeight))
+              });
+            }
           }
         } catch (_) {}
       }
+
+      // Flatten groups when organize=false (keeping root container as top-level entry)
+      if (!opts.organize && node !== rootNode) {
+        var flat = [];
+        var offsetX = nodeLeft;
+        var offsetY = nodeTop;
+        var parentOp = typeof node.opacity === 'number' ? node.opacity : 1;
+        var shiftFlatten = function (items, ox, oy, op) {
+          for (var fi = 0; fi < items.length; fi++) {
+            var it = items[fi];
+            if (!it) continue;
+            if (it.layers && it.layers.length) {
+              shiftFlatten(it.layers, ox + (it.left || 0), oy + (it.top || 0), op * (typeof it.opacity === 'number' ? it.opacity : 1));
+            } else {
+              flat.push(Object.assign({}, it, {
+                left: (it.left || 0) + ox,
+                top: (it.top || 0) + oy,
+                opacity: (typeof it.opacity === 'number' ? it.opacity : 1) * op,
+                hidden: !!it.hidden || !!baseData.hidden
+              }));
+            }
+          }
+        };
+        shiftFlatten(layers, offsetX, offsetY, parentOp);
+        return { __flattened: true, layers: flat };
+      }
+
+      // Unpack any flattened child containers into this layers array
+      var unpacked = [];
+      for (var ui = 0; ui < layers.length; ui++) {
+        if (layers[ui] && layers[ui].__flattened) {
+          for (var uj = 0; uj < layers[ui].layers.length; uj++) unpacked.push(layers[ui].layers[uj]);
+        } else {
+          unpacked.push(layers[ui]);
+        }
+      }
+      layers = unpacked;
 
       var needsPassThrough = false;
       var stack = layers.slice();
@@ -4116,15 +4598,23 @@ var F2APsd = (function () {
       var containerData = Object.assign({}, baseData, { layers: layers });
       if (needsPassThrough) containerData.blendMode = 'PASS_THROUGH';
       if (containerMask) containerData.maskInfo = containerMask;
+      if (clipVectorPaths && !containerMask) {
+        containerData.clipVectorPaths = clipVectorPaths;
+        containerData.clipVectorMatrix = clipVectorMatrix;
+      }
       return containerData;
     }
 
-    if (node.type === 'RECTANGLE' || node.type === 'ELLIPSE' || node.type === 'VECTOR' ||
-        node.type === 'FRAME' || node.type === 'LINE' || node.type === 'STAR' || node.type === 'POLYGON' ||
-        node.type === 'COMPONENT' || node.type === 'INSTANCE') {
+    if (node.type === 'RECTANGLE' || node.type === 'ROUNDED_RECTANGLE' || node.type === 'ELLIPSE' ||
+        node.type === 'VECTOR' || node.type === 'FRAME' || node.type === 'LINE' ||
+        node.type === 'STAR' || node.type === 'POLYGON' || node.type === 'COMPONENT' || node.type === 'INSTANCE') {
+      if (clippedByFolder || !opts.enableClip || !clippedVisibleBounds(node)) {
+        var shapeVec = extractShapeVectorData(node, rootNode, rootOrigin, baseData, opts, false);
+        if (shapeVec) return shapeVec;
+      }
       try {
         var leafPad = calcPadding(node);
-        var leafRes = await exportNodeWrapped(node, absX, absY, boundsW, boundsH, nodeLeft, nodeTop, leafPad, enableClip);
+        var leafRes = await exportNodeWrapped(node, absX, absY, boundsW, boundsH, nodeLeft, nodeTop, leafPad, opts.enableClip && !clippedByFolder);
         return Object.assign({}, baseData, {
           imageData: figma.base64Encode(leafRes.imageBytes),
           width: leafRes.width,
@@ -4151,12 +4641,19 @@ var F2APsd = (function () {
       return;
     }
 
-    var opts = options || {};
-    var includeFont = !!opts.includeFont;
-    var rasterizeGroup = opts.rasterizeGroup !== undefined ? !!opts.rasterizeGroup : false;
-    var rasterizeInstance = opts.rasterizeInstance !== undefined ? !!opts.rasterizeInstance : false;
-    var enableClip = opts.enableClip !== undefined ? !!opts.enableClip : true;
-    var ignoreHidden = opts.ignoreHidden !== undefined ? !!opts.ignoreHidden : true;
+    var raw = options || {};
+    var textMode = raw.textMode === 'editable' || raw.textMode === 'vector' || raw.textMode === 'png'
+      ? raw.textMode
+      : (raw.includeFont ? 'editable' : 'png');
+    var opts = {
+      textMode: textMode,
+      organize: raw.organize !== undefined ? !!raw.organize : true,
+      rasterVectorShapes: raw.rasterVectorShapes !== undefined ? !!raw.rasterVectorShapes : false,
+      rasterizeGroup: raw.rasterizeGroup !== undefined ? !!raw.rasterizeGroup : false,
+      rasterizeInstance: raw.rasterizeInstance !== undefined ? !!raw.rasterizeInstance : false,
+      enableClip: raw.enableClip !== undefined ? !!raw.enableClip : true,
+      ignoreHidden: raw.ignoreHidden !== undefined ? !!raw.ignoreHidden : true
+    };
 
     _exporting = true;
     figma.ui.postMessage({ type: 'export-state', busy: true });
@@ -4167,7 +4664,7 @@ var F2APsd = (function () {
         var node = selection[idx];
         figma.ui.postMessage({ type: 'psd-progress', current: idx + 1, total: total });
         var frameBounds = node.absoluteBoundingBox || { x: node.x || 0, y: node.y || 0 };
-        var groupData = await processNode(node, includeFont, rasterizeGroup, rasterizeInstance, frameBounds, enableClip, ignoreHidden);
+        var groupData = await processNode(node, opts, frameBounds, node, frameBounds, false);
         if (groupData) {
           var hasRotation = node.rotation && node.rotation !== 0;
           var absBounds = node.absoluteBoundingBox;
@@ -4180,6 +4677,10 @@ var F2APsd = (function () {
             layers: groupData.layers || [groupData]
           };
           if (groupData.maskInfo) entry.maskInfo = groupData.maskInfo;
+          if (groupData.clipVectorPaths) {
+            entry.clipVectorPaths = groupData.clipVectorPaths;
+            entry.clipVectorMatrix = groupData.clipVectorMatrix;
+          }
           if (groupData.blendMode) entry.blendMode = groupData.blendMode;
           exportData.push(entry);
         }

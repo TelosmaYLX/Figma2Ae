@@ -578,10 +578,14 @@
     aepResultId = null; $('open-aep-folder').hidden = true; $('open-web-preview').hidden = true;
     updateButton();
     say('正在导出 PSD 图层…');
+    var textMode = $('text-mode').value;
     parent.postMessage({
       pluginMessage: {
         type: 'export-psd',
-        includeFont: $('text-mode').value === 'editable',
+        textMode: textMode,
+        includeFont: textMode === 'editable',
+        organize: $('organize').checked,
+        rasterVectorShapes: $('raster-vector-shapes').checked,
         rasterizeGroup: $('rasterallgroups').checked,
         rasterizeInstance: $('rasterinstances').checked,
         autoDetach: false,
@@ -3650,12 +3654,227 @@
     return style;
   }
 
+  function psdArcToCubics(x1, y1, rx, ry, phiDeg, largeArc, sweep, x2, y2) {
+    if (Math.hypot(x2 - x1, y2 - y1) < 1e-6) return [];
+    rx = Math.abs(rx); ry = Math.abs(ry);
+    if (rx < 1e-6 || ry < 1e-6) return [[x1, y1, x2, y2, x2, y2]];
+    var phi = phiDeg * Math.PI / 180, cosP = Math.cos(phi), sinP = Math.sin(phi);
+    var dx2 = (x1 - x2) / 2, dy2 = (y1 - y2) / 2;
+    var x1p = cosP * dx2 + sinP * dy2, y1p = -sinP * dx2 + cosP * dy2;
+    var lam = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry);
+    if (lam > 1) { var s = Math.sqrt(lam); rx *= s; ry *= s; }
+    var rx2 = rx * rx, ry2 = ry * ry, x1p2 = x1p * x1p, y1p2 = y1p * y1p;
+    var num = Math.max(0, rx2 * ry2 - rx2 * y1p2 - ry2 * x1p2);
+    var den = rx2 * y1p2 + ry2 * x1p2;
+    var coef = (largeArc === sweep ? -1 : 1) * Math.sqrt(den > 0 ? num / den : 0);
+    var cxp = coef * (rx * y1p) / ry, cyp = coef * -(ry * x1p) / rx;
+    var cx = cosP * cxp - sinP * cyp + (x1 + x2) / 2;
+    var cy = sinP * cxp + cosP * cyp + (y1 + y2) / 2;
+    var ang = function (ux, uy, vx, vy) {
+      var dot = ux * vx + uy * vy, len = Math.hypot(ux, uy) * Math.hypot(vx, vy);
+      var c = len > 0 ? Math.max(-1, Math.min(1, dot / len)) : 1;
+      return (ux * vy - uy * vx < 0 ? -1 : 1) * Math.acos(c);
+    };
+    var t1 = ang(1, 0, (x1p - cxp) / rx, (y1p - cyp) / ry);
+    var dt = ang((x1p - cxp) / rx, (y1p - cyp) / ry, (-x1p - cxp) / rx, (-y1p - cyp) / ry);
+    if (!sweep && dt > 0) dt -= 2 * Math.PI;
+    if (sweep && dt < 0) dt += 2 * Math.PI;
+    var segs = Math.max(1, Math.ceil(Math.abs(dt) / (Math.PI / 2)));
+    var step = dt / segs, alpha = (4 / 3) * Math.tan(step / 4), out = [];
+    for (var i = 0; i < segs; i++) {
+      var a1 = t1 + i * step, a2 = a1 + step;
+      var c1 = Math.cos(a1), s1 = Math.sin(a1), c2 = Math.cos(a2), s2 = Math.sin(a2);
+      var p1x = c1 - alpha * s1, p1y = s1 + alpha * c1;
+      var p2x = c2 + alpha * s2, p2y = s2 - alpha * c2;
+      var map = function (ux, uy) {
+        return [cx + cosP * rx * ux - sinP * ry * uy, cy + sinP * rx * ux + cosP * ry * uy];
+      };
+      var q1 = map(p1x, p1y), q2 = map(p2x, p2y), q3 = map(c2, s2);
+      out.push([q1[0], q1[1], q2[0], q2[1], q3[0], q3[1]]);
+    }
+    return out;
+  }
+
+  function svgPathsToPsdVectorMask(pathList, mat) {
+    var m = mat && mat.length === 6 ? mat : [1, 0, 0, 1, 0, 0];
+    var tx = function (x, y) { return [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]; };
+    var psdPaths = [];
+
+    for (var pi = 0; pi < pathList.length; pi++) {
+      var entry = pathList[pi];
+      if (!entry || !entry.data) continue;
+      var fillRule = entry.windingRule === 'EVENODD' ? 'even-odd' : 'non-zero';
+      var firstOp = entry.windingRule === 'EVENODD' ? 'exclude' : 'combine';
+      var tokens = entry.data.match(/[a-zA-Z]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/g);
+      if (!tokens || !tokens.length) continue;
+
+      var ti = 0, cmd = '', cx = 0, cy = 0, sx = 0, sy = 0, prevC2x = 0, prevC2y = 0, prevQ1x = 0, prevQ1y = 0, prevCmd = '';
+      var curSub = null;
+      var entrySubCount = 0;
+
+      var isNum = function () { return ti < tokens.length && !/^[a-zA-Z]$/.test(tokens[ti]); };
+      var nextNum = function () { return parseFloat(tokens[ti++]) || 0; };
+
+      var finishSub = function (closed) {
+        if (!curSub || !curSub.knots.length) { curSub = null; return; }
+        curSub.open = !closed;
+        if (closed && curSub.knots.length > 1) {
+          var first = curSub.knots[0], last = curSub.knots[curSub.knots.length - 1];
+          if (Math.hypot(last.points[2] - first.points[2], last.points[3] - first.points[3]) < 1e-2) {
+            first.points[0] = last.points[0];
+            first.points[1] = last.points[1];
+            curSub.knots.pop();
+          }
+        }
+        if (curSub.knots.length) psdPaths.push(curSub);
+        curSub = null;
+      };
+
+      var startSub = function (x, y) {
+        if (curSub) finishSub(false);
+        var p = tx(x, y);
+        curSub = {
+          open: true,
+          fillRule: fillRule,
+          knots: [{ linked: false, points: [p[0], p[1], p[0], p[1], p[0], p[1]] }]
+        };
+        if (entrySubCount === 0) curSub.operation = firstOp;
+        entrySubCount++;
+      };
+
+      var addLine = function (x, y) {
+        if (!curSub) startSub(cx, cy);
+        var p = tx(x, y);
+        var last = curSub.knots[curSub.knots.length - 1];
+        if (Math.hypot(p[0] - last.points[2], p[1] - last.points[3]) < 1e-4) return;
+        curSub.knots.push({ linked: false, points: [p[0], p[1], p[0], p[1], p[0], p[1]] });
+      };
+
+      var addCubic = function (x1, y1, x2, y2, x, y) {
+        if (!curSub) startSub(cx, cy);
+        var c1 = tx(x1, y1), c2 = tx(x2, y2), p = tx(x, y);
+        var last = curSub.knots[curSub.knots.length - 1];
+        last.points[4] = c1[0];
+        last.points[5] = c1[1];
+        curSub.knots.push({ linked: false, points: [c2[0], c2[1], p[0], p[1], p[0], p[1]] });
+      };
+
+      while (ti < tokens.length) {
+        if (/^[a-zA-Z]$/.test(tokens[ti])) cmd = tokens[ti++];
+        if (cmd === 'Z' || cmd === 'z') {
+          finishSub(true);
+          cx = sx; cy = sy; prevCmd = cmd; continue;
+        }
+        if (!isNum()) break;
+        switch (cmd) {
+          case 'M': case 'm': {
+            var rel = cmd === 'm', firstPt = true;
+            while (isNum()) {
+              var mx = nextNum() + (rel ? cx : 0), my = nextNum() + (rel ? cy : 0);
+              if (firstPt) { startSub(mx, my); sx = mx; sy = my; firstPt = false; }
+              else addLine(mx, my);
+              cx = mx; cy = my;
+            }
+            prevCmd = cmd; break;
+          }
+          case 'L': case 'l': {
+            var relL = cmd === 'l';
+            while (isNum()) {
+              var lx = nextNum() + (relL ? cx : 0), ly = nextNum() + (relL ? cy : 0);
+              addLine(lx, ly); cx = lx; cy = ly;
+            }
+            prevCmd = cmd; break;
+          }
+          case 'H': case 'h': {
+            var relH = cmd === 'h';
+            while (isNum()) {
+              var hx = nextNum() + (relH ? cx : 0);
+              addLine(hx, cy); cx = hx;
+            }
+            prevCmd = cmd; break;
+          }
+          case 'V': case 'v': {
+            var relV = cmd === 'v';
+            while (isNum()) {
+              var vy = nextNum() + (relV ? cy : 0);
+              addLine(cx, vy); cy = vy;
+            }
+            prevCmd = cmd; break;
+          }
+          case 'C': case 'c': {
+            var relC = cmd === 'c';
+            while (isNum()) {
+              var x1 = nextNum() + (relC ? cx : 0), y1 = nextNum() + (relC ? cy : 0);
+              var x2 = nextNum() + (relC ? cx : 0), y2 = nextNum() + (relC ? cy : 0);
+              var ex = nextNum() + (relC ? cx : 0), ey = nextNum() + (relC ? cy : 0);
+              addCubic(x1, y1, x2, y2, ex, ey);
+              prevC2x = x2; prevC2y = y2; cx = ex; cy = ey; prevCmd = 'C';
+            }
+            break;
+          }
+          case 'S': case 's': {
+            var relS = cmd === 's';
+            while (isNum()) {
+              var sx1 = (prevCmd === 'C' || prevCmd === 'S') ? 2 * cx - prevC2x : cx;
+              var sy1 = (prevCmd === 'C' || prevCmd === 'S') ? 2 * cy - prevC2y : cy;
+              var sx2 = nextNum() + (relS ? cx : 0), sy2 = nextNum() + (relS ? cy : 0);
+              var sex = nextNum() + (relS ? cx : 0), sey = nextNum() + (relS ? cy : 0);
+              addCubic(sx1, sy1, sx2, sy2, sex, sey);
+              prevC2x = sx2; prevC2y = sy2; cx = sex; cy = sey; prevCmd = 'S';
+            }
+            break;
+          }
+          case 'Q': case 'q': {
+            var relQ = cmd === 'q';
+            while (isNum()) {
+              var qx = nextNum() + (relQ ? cx : 0), qy = nextNum() + (relQ ? cy : 0);
+              var qex = nextNum() + (relQ ? cx : 0), qey = nextNum() + (relQ ? cy : 0);
+              addCubic(cx + (2 / 3) * (qx - cx), cy + (2 / 3) * (qy - cy), qex + (2 / 3) * (qx - qex), qey + (2 / 3) * (qy - qey), qex, qey);
+              prevQ1x = qx; prevQ1y = qy; cx = qex; cy = qey; prevCmd = 'Q';
+            }
+            break;
+          }
+          case 'T': case 't': {
+            var relT = cmd === 't';
+            while (isNum()) {
+              var tqx = (prevCmd === 'Q' || prevCmd === 'T') ? 2 * cx - prevQ1x : cx;
+              var tqy = (prevCmd === 'Q' || prevCmd === 'T') ? 2 * cy - prevQ1y : cy;
+              var tex = nextNum() + (relT ? cx : 0), tey = nextNum() + (relT ? cy : 0);
+              addCubic(cx + (2 / 3) * (tqx - cx), cy + (2 / 3) * (tqy - cy), tex + (2 / 3) * (tqx - tex), tey + (2 / 3) * (tqy - tey), tex, tey);
+              prevQ1x = tqx; prevQ1y = tqy; cx = tex; cy = tey; prevCmd = 'T';
+            }
+            break;
+          }
+          case 'A': case 'a': {
+            var relA = cmd === 'a';
+            while (isNum()) {
+              var arx = nextNum(), ary = nextNum(), arot = nextNum();
+              var laf = nextNum() ? 1 : 0, swf = nextNum() ? 1 : 0;
+              var aex = nextNum() + (relA ? cx : 0), aey = nextNum() + (relA ? cy : 0);
+              var cubs = psdArcToCubics(cx, cy, arx, ary, arot, laf, swf, aex, aey);
+              for (var ci = 0; ci < cubs.length; ci++) {
+                addCubic(cubs[ci][0], cubs[ci][1], cubs[ci][2], cubs[ci][3], cubs[ci][4], cubs[ci][5]);
+              }
+              cx = aex; cy = aey; prevCmd = 'A';
+            }
+            break;
+          }
+          default:
+            ti++;
+        }
+      }
+      if (curSub) finishSub(false);
+    }
+
+    return psdPaths.length ? { paths: psdPaths } : null;
+  }
+
   async function buildPsdLayer(node, parentPos) {
     var pos = parentPos || { left: 0, top: 0 };
     var blend = psdBlendMode(node.blendMode);
     var left = (node.left || 0) + pos.left;
     var top = (node.top || 0) + pos.top;
-    var opacity = typeof node.opacity === 'number' ? Math.round(node.opacity * 255) : 255;
+    var opacity = typeof node.opacity === 'number' ? Math.max(0, Math.min(1, node.opacity)) : 1;
 
     if (node.layers && node.layers.length) {
       var children = [];
@@ -3673,8 +3892,34 @@
         opacity: opacity,
         clipping: !!node.clipping
       };
+      if (node.hidden) groupObj.hidden = true;
       if (node.maskInfo) groupObj.mask = await buildPsdLayerMask(node.maskInfo, Math.round(left), Math.round(top));
+      else if (node.clipVectorPaths && node.clipVectorPaths.length) {
+        var cMask = svgPathsToPsdVectorMask(node.clipVectorPaths, node.clipVectorMatrix);
+        if (cMask) groupObj.vectorMask = cMask;
+      }
       return groupObj;
+    }
+
+    if (node.isVectorShape && node.vectorPaths && node.vectorPaths.length && node.vectorFill) {
+      var vectorMask = svgPathsToPsdVectorMask(node.vectorPaths, node.vectorMatrix);
+      if (vectorMask) {
+        var shapeObj = {
+          name: node.name,
+          blendMode: blend === 'pass through' ? 'normal' : blend,
+          opacity: opacity,
+          clipping: !!node.clipping,
+          vectorMask: vectorMask,
+          vectorFill: node.vectorFill
+        };
+        if (typeof node.fillOpacity === 'number' && node.fillOpacity < 1) {
+          shapeObj.fillOpacity = Math.max(0, Math.min(1, node.fillOpacity));
+        }
+        if (node.vectorStroke) shapeObj.vectorStroke = node.vectorStroke;
+        if (node.hidden) shapeObj.hidden = true;
+        if (node.maskInfo) shapeObj.mask = await buildPsdLayerMask(node.maskInfo, Math.round(left), Math.round(top));
+        return shapeObj;
+      }
     }
 
     if (node.isSolidColor) {
@@ -3710,6 +3955,7 @@
         opacity: opacity,
         clipping: !!node.clipping
       };
+      if (node.hidden) solidObj.hidden = true;
       if (node.maskInfo) solidObj.mask = await buildPsdLayerMask(node.maskInfo, Math.round(left), Math.round(top));
       return solidObj;
     }
@@ -3741,6 +3987,7 @@
         clipping: !!node.clipping,
         text: textPayload
       };
+      if (node.hidden) textObj.hidden = true;
       if (node.maskInfo) textObj.mask = await buildPsdLayerMask(node.maskInfo, Math.round(left), Math.round(top));
       return textObj;
     }
@@ -3766,6 +4013,7 @@
         opacity: opacity,
         clipping: !!node.clipping
       };
+      if (node.hidden) imgObj.hidden = true;
       if (node.maskInfo) imgObj.mask = await buildPsdLayerMask(node.maskInfo, Math.round(left), Math.round(top));
       return imgObj;
     }
@@ -3805,6 +4053,10 @@
       var groupEntry = { name: group.groupName, children: children, top: 0, left: 0 };
       if (group.blendMode) groupEntry.blendMode = psdBlendMode(group.blendMode);
       if (group.maskInfo) groupEntry.mask = await buildPsdLayerMask(group.maskInfo, 0, 0);
+      else if (group.clipVectorPaths && group.clipVectorPaths.length) {
+        var gClip = svgPathsToPsdVectorMask(group.clipVectorPaths, group.clipVectorMatrix);
+        if (gClip) groupEntry.vectorMask = gClip;
+      }
       psd.children.push(groupEntry);
     }
     var buffer = writePsd(psd);
