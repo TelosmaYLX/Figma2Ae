@@ -757,6 +757,10 @@ async function check() {
   assert.match(panelSrc, /scanner\.exportUserClip\(item\.id, target\)/, 'export writes through the storage module');
   assert.match(panelSrc, /scale_relative:\s*item\.source !== "user"/, 'saved clips apply authored scale values');
   assert.match(panelSrc, /rotation_relative:\s*item\.source !== "user"/, 'saved clips apply authored rotation values');
+  assert.doesNotMatch(panelSrc, /f2m-del is-confirm/, 'delete confirmation is not squeezed into the icon column');
+  assert.match(panelSrc, /f2m-confirm-label/, 'delete confirmation replaces the footer content');
+  assert.match(panelCss, /\.f2m-foot\.is-confirming\{/, 'delete confirmation gets a full-width footer');
+  assert.match(panelCss, /\.f2m-confirm-btn\{[^}]*height:24px/, 'delete confirmation buttons meet the target size');
   assert.match(panelSrc, /name === "download"/, 'the export action has a download glyph');
   assert.ok(panelSrc.indexOf('var exportBtn') < panelSrc.indexOf('var delBtn'), 'export sits above delete in the stacked pair');
   assert.match(panelCss, /\.f2m-actions \.f2m-del\{[^}]*height:16px/, 'the stacked icons keep a compact row');

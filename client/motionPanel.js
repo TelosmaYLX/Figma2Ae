@@ -1170,104 +1170,131 @@
     // Footer: duration/track metadata, plus rename/export/delete for saved clips. Clicking a
     // saved clip's name swaps the title for the inline input, so no separate rename icon is needed.
     var foot = el("div", "f2m-foot");
-    var info = el("div", "f2m-info");
     var renaming = isUser && state.renameId === item.id;
-    var renameInput = null;
-    if (renaming) {
-      renameInput = el("input", "f2m-input f2m-rename-input");
-      renameInput.type = "text";
-      renameInput.value = item.name;
-      renameInput.maxLength = 120;
-      renameInput.setAttribute("aria-label", "动效名称");
-      info.appendChild(renameInput);
-    } else if (isUser) {
-      var titleEl = el("div", "f2m-title is-editable", item.name);
-      titleEl.title = "点击重命名此动效";
-      titleEl.setAttribute("role", "button");
-      titleEl.tabIndex = 0;
-      var beginRename = function (ev) {
-        if (ev) ev.stopPropagation();
-        state.renameId = item.id;
+    var confirming = isUser && state.confirmDeleteId === item.id && !renaming;
+    if (confirming) {
+      foot.classList.add("is-confirming");
+      foot.setAttribute("role", "group");
+      foot.setAttribute("aria-label", "删除动效确认");
+      foot.appendChild(el("div", "f2m-confirm-label", "确定删除此动效？"));
+      var confirmActions = el("div", "f2m-confirm-actions");
+      var cancelDelete = el("button", "f2m-confirm-btn", "取消");
+      cancelDelete.type = "button";
+      cancelDelete.onclick = function (ev) {
+        ev.stopPropagation();
         state.confirmDeleteId = null;
         renderGrid();
       };
-      titleEl.onclick = beginRename;
-      titleEl.onkeydown = function (ev) {
-        if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); beginRename(ev); }
+      var confirmDelete = el("button", "f2m-confirm-btn is-danger", "删除");
+      confirmDelete.type = "button";
+      confirmDelete.onclick = function (ev) {
+        ev.stopPropagation();
+        state.confirmDeleteId = null;
+        if (scanner) scanner.deleteUserClip(item.id);
+        refreshUserClips();
+        log("已删除自存动效「" + item.name + "」");
+        renderPanel();
       };
-      info.appendChild(titleEl);
+      confirmActions.appendChild(cancelDelete);
+      confirmActions.appendChild(confirmDelete);
+      foot.appendChild(confirmActions);
+      foot.onkeydown = function (ev) {
+        if (ev.key === "Escape") {
+          ev.preventDefault();
+          state.confirmDeleteId = null;
+          renderGrid();
+        }
+      };
+      setTimeout(function () { cancelDelete.focus(); }, 0);
     } else {
-      info.appendChild(el("div", "f2m-title", item.name));
-    }
-    var durVal = item.clip ? item.clip.duration : ((item.defaults && item.defaults.duration) || 0.5);
-    var durStr = (Math.round(durVal * 100) / 100) + "s";
-    var kindText = meta && meta.trackNames.length
-      ? meta.trackNames.join(" / ")
-      : (item.kind === "procedural" ? (item.category || "参数") : "动效");
-    info.appendChild(el("div", "f2m-sub", durStr + " · " + kindText));
-    foot.appendChild(info);
-
-    if (isUser) {
-      var actions = el("div", "f2m-actions");
-      var cancelRename = function () {
-        state.renameId = null;
-        renderGrid();
-      };
-      var saveRename = function () {
-        var next = renameInput ? renameInput.value.trim() : "";
-        if (!next) {
-          report("请输入动效名称。", true);
-          if (renameInput) renameInput.focus();
-          return;
-        }
-        if (next === item.name) { cancelRename(); return; }
-        renameUserClip(item, next);
-      };
+      var info = el("div", "f2m-info");
+      var renameInput = null;
       if (renaming) {
-        if (renameInput) {
-          renameInput.addEventListener("keydown", function (ev) {
-            if (ev.key === "Enter") { ev.preventDefault(); saveRename(); }
-            else if (ev.key === "Escape") { ev.preventDefault(); cancelRename(); }
-          });
-          setTimeout(function () { renameInput.focus(); renameInput.select(); }, 0);
-        }
-        var okBtn = iconButton("f2m-del is-ok", "check", "", "保存名称");
-        okBtn.type = "button";
-        okBtn.onclick = function (ev) { ev.stopPropagation(); saveRename(); };
-        var cancelBtn = iconButton("f2m-del is-cancel", "close", "", "取消重命名");
-        cancelBtn.type = "button";
-        cancelBtn.onclick = function (ev) { ev.stopPropagation(); cancelRename(); };
-        actions.appendChild(okBtn);
-        actions.appendChild(cancelBtn);
-      } else {
-        var exportBtn = iconButton("f2m-del is-export", "download", "", "导出为 JSON（可在其它机器导入）");
-        exportBtn.type = "button";
-        exportBtn.onclick = function (ev) {
-          ev.stopPropagation();
-          exportUserClipDialog(item);
+        renameInput = el("input", "f2m-input f2m-rename-input");
+        renameInput.type = "text";
+        renameInput.value = item.name;
+        renameInput.maxLength = 120;
+        renameInput.setAttribute("aria-label", "动效名称");
+        info.appendChild(renameInput);
+      } else if (isUser) {
+        var titleEl = el("div", "f2m-title is-editable", item.name);
+        titleEl.title = "点击重命名此动效";
+        titleEl.setAttribute("role", "button");
+        titleEl.tabIndex = 0;
+        var beginRename = function (ev) {
+          if (ev) ev.stopPropagation();
+          state.renameId = item.id;
+          state.confirmDeleteId = null;
+          renderGrid();
         };
-        actions.appendChild(exportBtn);
-        var delBtn = state.confirmDeleteId === item.id
-          ? el("button", "f2m-del is-confirm", "确认")
-          : iconButton("f2m-del", "close", "", "删除此动效");
-        delBtn.type = "button";
-        delBtn.onclick = function (ev) {
-          ev.stopPropagation();
-          if (state.confirmDeleteId !== item.id) {
+        titleEl.onclick = beginRename;
+        titleEl.onkeydown = function (ev) {
+          if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); beginRename(ev); }
+        };
+        info.appendChild(titleEl);
+      } else {
+        info.appendChild(el("div", "f2m-title", item.name));
+      }
+      var durVal = item.clip ? item.clip.duration : ((item.defaults && item.defaults.duration) || 0.5);
+      var durStr = (Math.round(durVal * 100) / 100) + "s";
+      var kindText = meta && meta.trackNames.length
+        ? meta.trackNames.join(" / ")
+        : (item.kind === "procedural" ? (item.category || "参数") : "动效");
+      info.appendChild(el("div", "f2m-sub", durStr + " · " + kindText));
+      foot.appendChild(info);
+
+      if (isUser) {
+        var actions = el("div", "f2m-actions");
+        var cancelRename = function () {
+          state.renameId = null;
+          renderGrid();
+        };
+        var saveRename = function () {
+          var next = renameInput ? renameInput.value.trim() : "";
+          if (!next) {
+            report("请输入动效名称。", true);
+            if (renameInput) renameInput.focus();
+            return;
+          }
+          if (next === item.name) { cancelRename(); return; }
+          renameUserClip(item, next);
+        };
+        if (renaming) {
+          if (renameInput) {
+            renameInput.addEventListener("keydown", function (ev) {
+              if (ev.key === "Enter") { ev.preventDefault(); saveRename(); }
+              else if (ev.key === "Escape") { ev.preventDefault(); cancelRename(); }
+            });
+            setTimeout(function () { renameInput.focus(); renameInput.select(); }, 0);
+          }
+          var okBtn = iconButton("f2m-del is-ok", "check", "", "保存名称");
+          okBtn.type = "button";
+          okBtn.onclick = function (ev) { ev.stopPropagation(); saveRename(); };
+          var cancelBtn = iconButton("f2m-del is-cancel", "close", "", "取消重命名");
+          cancelBtn.type = "button";
+          cancelBtn.onclick = function (ev) { ev.stopPropagation(); cancelRename(); };
+          actions.appendChild(okBtn);
+          actions.appendChild(cancelBtn);
+        } else {
+          var exportBtn = iconButton("f2m-del is-export", "download", "", "导出为 JSON（可在其它机器导入）");
+          exportBtn.type = "button";
+          exportBtn.onclick = function (ev) {
+            ev.stopPropagation();
+            exportUserClipDialog(item);
+          };
+          actions.appendChild(exportBtn);
+          var delBtn = iconButton("f2m-del", "close", "", "删除此动效");
+          delBtn.type = "button";
+          delBtn.onclick = function (ev) {
+            ev.stopPropagation();
             state.confirmDeleteId = item.id;
             state.renameId = null;
             renderGrid();
-            return;
-          }
-          state.confirmDeleteId = null;
-          if (scanner) scanner.deleteUserClip(item.id);
-          refreshUserClips();
-          log("已删除自存动效「" + item.name + "」");
-          renderPanel();
-        };
-        actions.appendChild(delBtn);
+          };
+          actions.appendChild(delBtn);
+        }
+        foot.appendChild(actions);
       }
-      foot.appendChild(actions);
     }
     card.appendChild(foot);
 
