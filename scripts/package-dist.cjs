@@ -33,7 +33,9 @@ const skillFiles = existsSync(skillsRoot) ? readdirSync(skillsRoot, {withFileTyp
 const files = [
   'version.json',
   'CSXS/manifest.xml',
-  ...['client', 'figma-plugin', 'host/figma', 'host/motion', 'host/aetools', 'host/quickcomp', 'motion-library', 'openpencil'].flatMap(runtimeFiles),
+  ...['client', 'figma-plugin', 'host/figma', 'host/motion', 'motion-library', 'openpencil'].flatMap(runtimeFiles),
+  'host/aetools/bridge.jsx', 'host/aetools/AETools.jsx',
+  'host/quickcomp/bridge.jsx', 'host/quickcomp/QuickComp.jsx',
   ...skillFiles,
   ...['server.cjs', 'relay.cjs', 'launcher.cjs', 'THIRD_PARTY_LICENSES.txt'].map(f => 'mcp/' + f),
   ...['surehand-ae.mjs', 'LICENSE', 'THIRD_PARTY_LICENSES.txt'].map(f => 'mcp/vendor/surehand/' + f),

@@ -106,6 +106,7 @@ async function check() {
     assert.ok(packaged.includes('client/figmaImageGradeEffect.js'));
     assert.ok(packaged.includes('client/aeToolsPanel.js'));
     assert.ok(packaged.includes('host/aetools/bridge.jsx'));
+    assert.ok(packaged.includes('host/aetools/AETools.jsx'));
     assert.ok(packaged.includes('host/quickcomp/bridge.jsx'));
     assert.ok(packaged.includes('host/quickcomp/QuickComp.jsx'));
     assert.ok(packaged.includes('ae-plugins/QuickComp.aex'));

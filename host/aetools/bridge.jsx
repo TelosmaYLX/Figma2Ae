@@ -1,5 +1,6 @@
-/* Runs the installed AETools 4.6.7 in AE and exposes its controls to the CEP panel. */
+/* Runs the bundled AETools script in AE and exposes its controls to the CEP panel. */
 var F2AAeToolsHost = (function () {
+  var sourceFile = new File(new File($.fileName).parent.fullName + "/AETools.jsx");
   var session;
   var browserBridge;
 
@@ -12,25 +13,25 @@ var F2AAeToolsHost = (function () {
   }
 
   function readScript() {
-    var file = new File(Folder.startup.fullName + "/Scripts/ScriptUI Panels/AETools4.6.7.jsx");
-    if (!file.exists) throw new Error("请将 AETools4.6.7.jsx 放入当前 AE 的 Scripts/ScriptUI Panels 文件夹。");
-    file.encoding = "UTF-8";
-    if (!file.open("r")) throw new Error("无法读取 AETools4.6.7.jsx。");
-    try { return file.read(); }
-    finally { file.close(); }
+    sourceFile.encoding = "UTF-8";
+    if (!sourceFile.open("r")) throw new Error("无法读取 F2A 内置的 AETools.jsx。");
+    try { return sourceFile.read(); }
+    finally { sourceFile.close(); }
   }
 
   function createSession() {
     var source = readScript();
-    var startup = /^[ \t]*mainWin = AETools462_buildUI\(this\);[ \t]*\r?$/m;
-    if (!startup.test(source)) throw new Error("AETools 脚本与 4.6.7 接口不匹配。");
+    var startup = /^[ \t]*mainWin = AETools\d+_buildUI\(this\);[ \t]*\r?$/m;
+    if (!startup.test(source)) throw new Error("AETools 脚本与 F2A 接口不匹配。");
 
     // Skip the floating palette and keep the source's globals inside this session.
     source = source.replace(/^\uFEFF/, "").replace(/^#target(?:engine)?\b[^\r\n]*$/gm, "")
       .replace(startup, "")
       .replace(/system\.callSystem\('C:\/Program Files\/Internet Explorer\/iexplore\.exe ' \+ ([^)]+)\)/g, "openLink($1)");
-    var tools = eval("(function () {\n" + source + "\nreturn { version: VERSION_STRING, build: buildWin, bind: setWinWidgets, stringify: JSON.stringify };\n}())");
-    if (tools.version !== "v4.6.7") throw new Error("AeTools 需要 AETools 4.6.7。");
+    // The bundled version is updated by F2A. Export does not need the standalone version check.
+    var tools = eval("(function () {\n" + source +
+      "\nif (typeof checkVersion === 'function') checkVersion = function () { return true; };" +
+      "\nreturn { version: VERSION_STRING, build: buildWin, bind: setWinWidgets, stringify: JSON.stringify };\n}())");
 
     var controls = [];
     // buildWin uses the ScriptUI control tree and size properties. Native dialogs in

@@ -49,7 +49,7 @@
       button.textContent = '已更新';
       notice.hidden = true;
       notice.open = false;
-      report('已更新到 ' + pending.version + '，请重新打开 AE 和 Figma 的 F2A 面板。');
+      report('已更新到 ' + pending.version + '。请重启 AE，并重新打开 Figma 的 F2A 面板。');
     } catch (error) {
       button.textContent = '更新到 ' + pending.version;
       button.disabled = false;

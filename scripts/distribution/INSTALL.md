@@ -246,10 +246,12 @@ Node / Python 运行时、Python 虚拟环境、本机账号配置与密钥、�
 
 ## GitHub Releases
 
-在 AE 的 F2A 面板点「检查更新」，有新版时点「更新到版本」。更新器从公开的 GitHub Release 下载。安装完成后重新打开 AE 和 Figma 的 F2A 面板。
+在 AE 的 F2A 面板点「检查更新」，有新版时点「更新到版本」。更新器从公开的 GitHub Release 下载。安装完成后重启 AE，并重新打开 Figma 的 F2A 面板。
 
 发布时将 `version.json` 和 `CSXS/manifest.xml` 更新到目标版本。在 Windows 运行 `node scripts/package-dist.cjs`，将 `dist/F2A-Windows-x64-v<版本号>.zip` 和 `dist/latest.json` 一起附到 `TelosmaYLX/Figma2Ae` 的 Release，标签使用 `v<版本号>`。上传完成后再发布为 Latest。首次使用联网更新的用户先安装带更新入口的版本。
 
 打包脚本会从 `client/`、`figma-plugin/`、`host/figma/` 和含 `SKILL.md` 的 Skill 目录生成文件清单。源代码与开发工具混在一起的目录，按 `scripts/package-dist.cjs` 中的明确清单选文件。新增、替换或撤下文件后重新打包即可，用户在更新版本时同步。
+
+更新内置 AETools 时，用新版 JSX 覆盖 `host/aetools/AETools.jsx`，保留文件名。更新 QuickComp 时，把同一版本的 `host/quickcomp/QuickComp.jsx` 和 `ae-plugin/QuickComp/QuickComp.aex` 一起替换。发布前运行 `node tests/aetools-bundle.cjs` 和 `node tests/aetools-panel.cjs`，并在 AE 中打开对应页面验证操作。
 
 如需把发布说明随清单分发，打包时传入同一份发布说明文件，例如 `node scripts/package-dist.cjs release-notes.txt`。
