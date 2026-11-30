@@ -149,6 +149,7 @@ var _rasterScale = 1;
 var _rasterRenderScale = 1;
 var _bicubicExport = false;
 var _rasterOrigin = { x: 0, y: 0 };
+var _rasterScheduler = null;
 var _rasterAllGroups = false;
 var _rasterInstances = false;
 var _rasterVectorShapes = false;
@@ -1252,14 +1253,17 @@ function _rasterNeedsBackdrop(n) {
   return !!(n.children && n.children.some(_rasterNeedsBackdrop));
 }
 async function _exportRasterPng(im) {
+  if (_rasterScheduler) await _rasterScheduler.checkpoint();
   var n = im.rasterNode, b = n.absoluteRenderBounds || n.absoluteBoundingBox;
   var left = _rasterOrigin.x + Math.floor((b.x - _rasterOrigin.x) * _rasterScale + 0.000001) / _rasterScale;
   var top = _rasterOrigin.y + Math.floor((b.y - _rasterOrigin.y) * _rasterScale + 0.000001) / _rasterScale;
   var width = Math.max(1, Math.ceil((b.x + b.width - left) * _rasterScale - 0.000001)) / _rasterScale;
   var height = Math.max(1, Math.ceil((b.y + b.height - top) * _rasterScale - 0.000001)) / _rasterScale;
+  var pixelW = Math.round(width * _rasterRenderScale), pixelH = Math.round(height * _rasterRenderScale);
+  var tiled = _rasterScheduler && _rasterScheduler.shouldTile(pixelW, pixelH);
   // An extent just above a whole pixel can round up in exportAsync even though it
   // matches the grid within tolerance. Use the sized canvas to fix its pixel count.
-  if (Math.abs(left - b.x) < 0.000001 && Math.abs(top - b.y) < 0.000001 &&
+  if (!tiled && Math.abs(left - b.x) < 0.000001 && Math.abs(top - b.y) < 0.000001 &&
       Math.abs(width - b.width) < 0.000001 && Math.abs(height - b.height) < 0.000001 &&
       Math.ceil(b.width * _rasterRenderScale) === Math.round(width * _rasterRenderScale) &&
       Math.ceil(b.height * _rasterRenderScale) === Math.round(height * _rasterRenderScale))
@@ -1267,24 +1271,31 @@ async function _exportRasterPng(im) {
   var frame = figma.createFrame();
   try {
     frame.name = 'F2A 切图'; frame.fills = []; frame.clipsContent = true;
-    frame.resizeWithoutConstraints(width, height); frame.x = left; frame.y = top;
     var transform = n.absoluteTransform.map(function (row) { return row.slice(); });
     var size = { width: n.width, height: n.height };
+    var parent = null;
     if (_rasterNeedsBackdrop(n)) {
       // A page-top canvas would sample later siblings, including foreground text.
       // Render immediately BEFORE the source so it sees the same earlier backdrop,
       // without sampling a second copy of the source itself.
-      var parent = n.parent;
+      parent = n.parent;
       parent.insertChild(parent.children.indexOf(n), frame);
       if (parent.layoutMode && parent.layoutMode !== 'NONE') frame.layoutPositioning = 'ABSOLUTE';
-      frame.relativeTransform = _relativeTransformForParent(parent, [[1, 0, left], [0, 1, top]]);
     }
-    var copy = n.clone(); frame.appendChild(copy);
-    if ((copy.width !== size.width || copy.height !== size.height) && typeof copy.resizeWithoutConstraints === 'function')
-      copy.resizeWithoutConstraints(size.width, size.height);
-    copy.relativeTransform = _matrixProduct(_inverseMatrix(frame.absoluteTransform), transform);
-    var bytes = await frame.exportAsync({ format: 'PNG', useAbsoluteBounds: true,
-      constraint: { type: 'SCALE', value: _rasterRenderScale } });
+    var copy = null;
+    function render(x, y, w, h) {
+      var l = left + x / _rasterRenderScale, t = top + y / _rasterRenderScale;
+      frame.resizeWithoutConstraints(w / _rasterRenderScale, h / _rasterRenderScale);
+      if (parent) frame.relativeTransform = _relativeTransformForParent(parent, [[1, 0, l], [0, 1, t]]);
+      else { frame.x = l; frame.y = t; }
+      if (!copy) { copy = n.clone(); frame.appendChild(copy); }
+      if ((copy.width !== size.width || copy.height !== size.height) && typeof copy.resizeWithoutConstraints === 'function')
+        copy.resizeWithoutConstraints(size.width, size.height);
+      copy.relativeTransform = _matrixProduct(_inverseMatrix(frame.absoluteTransform), transform);
+      return frame.exportAsync({ format: 'PNG', useAbsoluteBounds: true,
+        constraint: { type: 'SCALE', value: _rasterRenderScale } });
+    }
+    var bytes = tiled ? await _rasterScheduler.renderTiles(pixelW, pixelH, render) : await render(0, 0, pixelW, pixelH);
     _updateRasterBounds(im, { x: left, y: top, width: width, height: height });
     return bytes;
   } finally { frame.remove(); }
@@ -1881,6 +1892,7 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
   _rasterScale = options.rasterScale == null ? 1 : Number(options.rasterScale);
   _bicubicExport = options.bicubicExport === true;
   _rasterRenderScale = _rasterScale * (_bicubicExport ? 2 : 1);
+  _rasterScheduler = options.rasterScheduler || null;
   _mergeBlends = options.mergeBlends === true;
   _blendMerged = {};
   _blendPaintMerged = {};
@@ -2285,6 +2297,7 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
     _blendMerged = {};
     _blendPaintMerged = {};
     _precompLayers = false;
+    _rasterScheduler = null;
     _webTarget = false;
     _preserveBackgroundBlur = false;
     _editableBackdrops = {};
@@ -2293,17 +2306,19 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
   }
 }
 
-async function _exportReferenceNode(nodeId, origin, rasterOrigin, rasterScale, bicubicExport) {
+async function _exportReferenceNode(nodeId, origin, rasterOrigin, rasterScale, bicubicExport, rasterScheduler) {
   var original = await figma.getNodeByIdAsync(nodeId);
   if (!original || original.removed) throw new Error('图层已删除或不存在。');
   var prevOrigin = _rasterOrigin, prevScale = _rasterScale, prevBicubic = _bicubicExport, prevRenderScale = _rasterRenderScale;
   var prevSourceIds = _exportSourceIds;
+  var prevScheduler = _rasterScheduler;
   var workspace = null;
   try {
     _rasterOrigin = rasterOrigin || { x: 0, y: 0 };
     _rasterScale = rasterScale == null ? 1 : Number(rasterScale);
     _bicubicExport = bicubicExport === true;
     _rasterRenderScale = _rasterScale * (_bicubicExport ? 2 : 1);
+    _rasterScheduler = rasterScheduler || null;
     _exportSourceIds = {};
     var transform = original.absoluteTransform.map(function (row) { return row.slice(); });
     var size = { width: original.width, height: original.height };
@@ -2344,6 +2359,7 @@ async function _exportReferenceNode(nodeId, origin, rasterOrigin, rasterScale, b
     if (workspace && !workspace.removed) workspace.remove();
     _rasterOrigin = prevOrigin; _rasterScale = prevScale; _bicubicExport = prevBicubic; _rasterRenderScale = prevRenderScale;
     _exportSourceIds = prevSourceIds;
+    _rasterScheduler = prevScheduler;
   }
 }
 
@@ -2965,6 +2981,7 @@ async function shipImages(images, commandId, deferHashImages) {
         bicubicExport: _bicubicExport, exportRasterScale: _rasterScale
       });
       if (commandId) figma.ui.postMessage({type:'command_progress', commandId:commandId});
+      if (_rasterScheduler) await _rasterScheduler.checkpoint();
       continue;
     }
     try {
@@ -3020,6 +3037,7 @@ async function shipImages(images, commandId, deferHashImages) {
         dataPart: b64.substr(pi * CHUNK, CHUNK)
       });
       if (commandId) figma.ui.postMessage({type:'command_progress', commandId:commandId});
+      if (_rasterScheduler) await _rasterScheduler.checkpoint();
     }
     b64 = null;
   }

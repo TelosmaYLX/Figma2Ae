@@ -2,6 +2,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 const { detectImageExt, readImageDimensions, resolveShadowBaseNode } = require('./png.cjs');
 
 const CODE_PATH = path.resolve(__dirname, '../figma-plugin/code.js');
@@ -25,7 +26,88 @@ function loadCodeSlices() {
   return cachedCode;
 }
 
-function buildEvalScript(bodySource, { includeMcp = false, selectionIds = null, workspacePlugin = false, fileKey = null } = {}) {
+// Runs inside OpenPencil. Pause at raster boundaries so the next RPC can
+// resume the same temporary export scene before the app's 20 second deadline.
+function createExportJob(messages, run, release) {
+  let deadline, reply, resume;
+  let started = false, cancelled = false;
+  function send(done) {
+    const batch = messages.splice(0);
+    if (done) release();
+    reply({ done, messages: batch });
+  }
+  async function checkpoint(force) {
+    if (!cancelled && !force && Date.now() < deadline &&
+        messages.reduce((size, message) =>
+          size + (message.dataPart?.length || 0) + (message.meta?.shadowBase?.data?.length || 0), 0) < 4 * 1024 * 1024) return;
+    if (!cancelled) {
+      await new Promise(resolve => {
+        resume = resolve;
+        send(false);
+      });
+    }
+    if (cancelled) throw new Error('已取消导出。');
+  }
+  function advance(cancel) {
+    cancelled = cancelled || !!cancel;
+    if (started && !resume) {
+      if (cancel) return null;
+      throw new Error('OpenPencil 导出批次仍在运行');
+    }
+    deadline = Date.now() + 5000;
+    return new Promise(resolve => {
+      reply = resolve;
+      if (started) {
+        const next = resume;
+        resume = null;
+        next();
+      } else {
+        started = true;
+        Promise.resolve().then(() => run(checkpoint)).catch(error => {
+          messages.push({ type: 'error', message: error.message, nodeId: error.nodeId || null });
+        }).then(() => send(true));
+      }
+    });
+  }
+  return { advance };
+}
+
+// Also runs in OpenPencil's browser. Each tile uses the same absolute pixel grid.
+// Include a small overlap so effects can sample across the internal tile edges.
+function createRasterScheduler(checkpoint) {
+  const maxTilePixels = 1024 * 1024;
+  const overlap = 64;
+  return {
+    checkpoint,
+    shouldTile(width, height) {
+      return typeof OffscreenCanvas !== 'undefined' && typeof createImageBitmap === 'function' &&
+        width * height > 2 * maxTilePixels && width * height <= 8192 * 8192;
+    },
+    async renderTiles(width, height, render) {
+      const canvas = new OffscreenCanvas(width, height);
+      const ctx = canvas.getContext('2d');
+      const tileW = Math.min(width, 2048);
+      const tileH = Math.min(2048, Math.floor(maxTilePixels / tileW));
+      for (let y = 0; y < height; y += tileH) {
+        for (let x = 0; x < width; x += tileW) {
+          await checkpoint(true);
+          const w = Math.min(tileW, width - x), h = Math.min(tileH, height - y);
+          const left = Math.max(0, x - overlap), top = Math.max(0, y - overlap);
+          const right = Math.min(width, x + w + overlap), bottom = Math.min(height, y + h + overlap);
+          const png = await render(left, top, right - left, bottom - top);
+          const tile = await createImageBitmap(new Blob([png], { type: 'image/png' }));
+          try { ctx.drawImage(tile, x - left, y - top, w, h, x, y, w, h); }
+          finally { tile.close(); }
+        }
+      }
+      await checkpoint(true);
+      const png = await canvas.convertToBlob({ type: 'image/png' });
+      return new Uint8Array(await png.arrayBuffer());
+    }
+  };
+}
+
+function buildEvalScript(bodySource, { includeMcp = false, selectionIds = null, workspacePlugin = false, fileKey = null, exportJobKey = null } = {}) {
   const slices = loadCodeSlices();
   const pluginSource = includeMcp ? slices.full : slices.core;
   const configJson = JSON.stringify({
@@ -33,6 +115,16 @@ function buildEvalScript(bodySource, { includeMcp = false, selectionIds = null, 
     workspacePlugin: !!workspacePlugin,
     fileKey: fileKey || null,
   });
+
+  const invocation = exportJobKey ? [
+    'const key = ' + JSON.stringify(exportJobKey) + ';',
+    'const job = (' + createExportJob.toString() + ')(__f2aMessages, async checkpoint => {',
+    'const __f2aRasterScheduler = (' + createRasterScheduler.toString() + ')(checkpoint);',
+    bodySource,
+    '}, () => { delete globalThis[key]; });',
+    'globalThis[key] = job;',
+    'return job.advance();',
+  ].join('\n') : bodySource;
 
   return [
     'return (async () => {',
@@ -89,7 +181,7 @@ function buildEvalScript(bodySource, { includeMcp = false, selectionIds = null, 
     '}',
     'return await (async function (figma, __html__) {',
     pluginSource,
-    bodySource,
+    invocation,
     '})(__f2aFigma, "");',
     '})();',
   ].join('\n');
@@ -184,6 +276,31 @@ function assembleImagesFromMessages(messages) {
 function createRunner(client, runnerOptions = {}) {
   const workspacePlugin = !!runnerOptions.workspacePlugin;
 
+  async function runExportBatches(body, target, config = {}, progress = () => {}) {
+    const key = '__f2aExport_' + randomUUID();
+    const remote = 'globalThis[' + JSON.stringify(key) + ']';
+    const script = buildEvalScript(body, { ...config, workspacePlugin, exportJobKey: key });
+    const messages = [];
+    let finished = false;
+    try {
+      let { result: batch } = await client.evalCode(script, target);
+      for (;;) {
+        if (!batch || !Array.isArray(batch.messages)) throw new Error('OpenPencil 未返回导出批次');
+        for (const message of batch.messages) messages.push(message);
+        if (batch.done) {
+          finished = true;
+          return messages;
+        }
+        progress();
+        ({ result: batch } = await client.evalCode('return ' + remote + '?.advance();', target));
+      }
+    } finally {
+      if (!finished) {
+        await client.evalCode('return ' + remote + '?.advance(true);', target).catch(() => {});
+      }
+    }
+  }
+
   async function resolveSelectionIds(target, explicitIds) {
     if (Array.isArray(explicitIds) && explicitIds.length) {
       return { ids: explicitIds.slice(), target };
@@ -215,16 +332,27 @@ function createRunner(client, runnerOptions = {}) {
     return result;
   }
 
-  async function exportReference(nodeId, origin, rasterOrigin, rasterScale, bicubicExport, target) {
-    const body = 'return await _exportReferenceNode(' +
+  async function exportReference(nodeId, origin, rasterOrigin, rasterScale, bicubicExport, target, progress) {
+    const render = 'const image = await _exportReferenceNode(' +
       JSON.stringify(nodeId) + ', ' +
       JSON.stringify(origin) + ', ' +
       JSON.stringify(rasterOrigin) + ', ' +
       JSON.stringify(rasterScale) + ', ' +
-      JSON.stringify(!!bicubicExport) + ');';
-    const script = buildEvalScript(body, { workspacePlugin });
-    const { result } = await client.evalCode(script, target);
-    return result;
+      JSON.stringify(!!bicubicExport) + ', __f2aRasterScheduler);';
+    const body = [
+      render,
+      'const chunkSize = ' + IMAGE_CHUNK_SIZE + ';',
+      'const parts = Math.max(1, Math.ceil(image.data.length / chunkSize));',
+      'for (let seq = 0; seq < parts; seq++) {',
+      '  figma.ui.postMessage({ type: "image-chunk", index: 0, seq, parts,',
+      '    meta: seq === 0 ? image.meta : null, dataPart: image.data.slice(seq * chunkSize, (seq + 1) * chunkSize) });',
+      '  await __f2aRasterScheduler.checkpoint();',
+      '}',
+    ].join('\n');
+    const messages = await runExportBatches(body, target, {}, progress);
+    const error = messages.find(message => message.type === 'error');
+    if (error) throw Object.assign(new Error(error.message), { nodeId: error.nodeId });
+    return assembleImagesFromMessages(messages)[0];
   }
 
   async function exportSelection(settings = {}, target = {}, hooks = {}) {
@@ -263,6 +391,7 @@ function createRunner(client, runnerOptions = {}) {
 
       const body = [
         'const opts = ' + JSON.stringify(exportOpts) + ';',
+        'opts.rasterScheduler = __f2aRasterScheduler;',
         'await exportSelectionSVG(',
         '  opts.useNodes !== false,',
         '  !!opts.organize,',
@@ -273,17 +402,23 @@ function createRunner(client, runnerOptions = {}) {
         '  opts,',
         '  ' + JSON.stringify(commandId || null) + ' || undefined',
         ');',
-        'return __f2aMessages;',
       ].join('\n');
 
-      const script = buildEvalScript(body, {
-        workspacePlugin,
+      const heartbeat = () => {
+        if (commandId) emit({ type: 'command_progress', commandId });
+      };
+      let rendering = false;
+      const msgs = await runExportBatches(body, effectiveTarget, {
         selectionIds: sel.ids,
         fileKey: effectiveTarget && effectiveTarget.documentId ? 'openpencil:' + effectiveTarget.documentId : null,
+      }, () => {
+        heartbeat();
+        if (rendering) return;
+        rendering = true;
+        const message = '正在分批渲染图层…';
+        onProgress(message);
+        emit({ type: 'progress', message });
       });
-
-      const { result: stage1Messages } = await client.evalCode(script, effectiveTarget);
-      const msgs = Array.isArray(stage1Messages) ? stage1Messages : [];
 
       const errorMsg = msgs.find(m => m && m.type === 'error');
       const shipMsg = msgs.find(m => m && m.type === 'ship');
@@ -348,7 +483,8 @@ function createRunner(client, runnerOptions = {}) {
             shipMsg.rasterOrigin,
             rasterScale,
             bicubicExport,
-            effectiveTarget
+            effectiveTarget,
+            heartbeat
           );
           if (refImg && refImg.meta) {
             finalImages.push(refImg);

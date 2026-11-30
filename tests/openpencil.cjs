@@ -10,7 +10,7 @@ const vm = require('node:vm');
 const { once } = require('node:events');
 
 const { createClient, OpenPencilError, readDiscovery } = require('../openpencil/client.cjs');
-const { createRunner } = require('../openpencil/runner.cjs');
+const { buildEvalScript, createRunner } = require('../openpencil/runner.cjs');
 const { startBridge, connectRawWebSocket, renderHostHtml } = require('../openpencil/bridge.cjs');
 const { windowTitleForPort, buildAppArgs, findAppBrowser } = require('../openpencil/window.cjs');
 const { detectImageExt, readImageDimensions, decodePngRgba, encodePngRgba, resolveShadowBaseNode } = require('../openpencil/png.cjs');
@@ -1110,8 +1110,61 @@ async function testClientAndRunnerAndExport() {
   }
 }
 
+async function testExportBatches() {
+  const {figma} = createMockOpenPencilScene();
+  const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+  const key = '__f2a_test_export_batch';
+  const start = new AsyncFunction('figma', buildEvalScript([
+    'try {',
+    '  for (let i = 0; i < 5; i++) {',
+    '    figma.ui.postMessage({ type: "image-chunk", seq: i, dataPart: "a".repeat(1024 * 1024) });',
+    '    await __f2aRasterScheduler.checkpoint();',
+    '  }',
+    '} finally { figma.ui.postMessage({ type: "cleanup" }); }',
+  ].join('\n'), {exportJobKey: key}));
+  const first = await start(figma);
+  assert.equal(first.done, false);
+  assert.deepEqual(first.messages.filter(m => m.type === 'image-chunk').map(m => m.seq), [0, 1, 2, 3]);
+  const final = await globalThis[key].advance();
+  assert.equal(final.done, true);
+  assert.equal(final.messages[0].seq, 4);
+  assert.equal(final.messages[1].type, 'cleanup');
+  assert.equal(globalThis[key], undefined);
+
+  await start(figma);
+  const cancelled = await globalThis[key].advance(true);
+  assert.equal(cancelled.done, true);
+  assert.deepEqual(cancelled.messages.map(m => m.type), ['cleanup', 'error']);
+  assert.equal(globalThis[key], undefined);
+
+  const draws = [];
+  class CanvasMock {
+    constructor(width, height) { this.width = width; this.height = height; }
+    getContext() { return {drawImage: (tile, ...box) => draws.push(box)}; }
+    async convertToBlob() { return new Blob([new Uint8Array([this.width / 10, this.height / 10])]); }
+  }
+  let closed = 0;
+  const bitmap = async () => ({close() { closed++; }});
+  const tiled = new AsyncFunction('figma', 'OffscreenCanvas', 'createImageBitmap',
+    buildEvalScript([
+      'const boxes = [];',
+      'const png = await __f2aRasterScheduler.renderTiles(1024, 2500, async (...box) => {',
+      '  boxes.push(box); return new Uint8Array([1]);',
+      '});',
+      'figma.ui.postMessage({ boxes, bytes: Array.from(png) });',
+    ].join('\n'), {exportJobKey: key}));
+  let tileBatch = await tiled(figma, CanvasMock, bitmap);
+  while (!tileBatch.done) tileBatch = await globalThis[key].advance();
+  assert.deepEqual(tileBatch.messages.find(m => m.boxes).boxes, [[0, 0, 1024, 1088], [0, 960, 1024, 1152], [0, 1984, 1024, 516]]);
+  assert.deepEqual(draws.map(box => box.slice(4)), [[0, 0, 1024, 1024], [0, 1024, 1024, 1024], [0, 2048, 1024, 452]]);
+  assert.equal(closed, 3);
+  assert.equal(globalThis[key], undefined);
+  console.log('PASS: OpenPencil export resumes and cleans up batches, retaining the pixel grid across raster tiles');
+}
+
 (async () => {
   await testCodeJsCompatibility();
+  await testExportBatches();
   await testPngHelper();
   await testClientAndRunnerAndExport();
 })().catch(error => {
