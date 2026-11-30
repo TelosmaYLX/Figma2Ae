@@ -31,6 +31,14 @@
     autoInputTool: '自动清理间隔（分钟）'
   };
   var anchorLabels = { '↖': '左上', '↑': '上中', '↗': '右上', '←': '左中', '●': '中心', '→': '右中', '↙': '左下', '↓': '下中', '↘': '右下' };
+  var quickCompCropLabels = {
+    '单帧': '单帧裁切', '全片': '全片裁切', '蒙版': '蒙版裁切',
+    'Single Frame': 'Single Frame Crop', 'Full Range': 'Full Range Crop', 'Mask': 'Mask Crop'
+  };
+
+  function controlText(provider, text) {
+    return provider === quickComp ? quickCompCropLabels[text] || text : text;
+  }
 
   function renderStatus() {
     var messages = activeView.providers.map(function (provider) { return provider.message; }).filter(Boolean);
@@ -66,7 +74,7 @@
       var binding = provider.bindings[id];
       var control = binding.control;
       var view = state[id];
-      if (typeof view.text === 'string') control.textContent = view.text;
+      if (typeof view.text === 'string') control.textContent = controlText(provider, view.text);
       if (typeof view.help === 'string') control.title = view.help;
       if (binding.heading) return;
       control.disabled = !view.enabled || (binding.action && binding.pending > 0);
@@ -129,7 +137,7 @@
           if (el) content.appendChild(el);
         });
         if (!content.children.length) return null;
-        if (node.type === 'group') return content;
+        if (node.type === 'group' || provider === quickComp) return content;
         wrapper = element('section', 'f2t-group');
         if (node.text) {
           var title = element('h3', 'f2t-heading', node.text);
@@ -141,7 +149,7 @@
       case 'statictext':
         return node.text ? element('span', 'f2t-label', node.text) : null;
       case 'button':
-        control = element('button', 'f2t-button', node.text);
+        control = element('button', 'f2t-button', controlText(provider, node.text));
         control.type = 'button';
         if (node.text === '?') {
           control.classList.add('f2t-help');

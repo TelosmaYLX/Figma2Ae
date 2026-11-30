@@ -17,11 +17,15 @@ function element() {
 async function check() {
   const elements = new Map();
   const timers = [];
-  const state = enabled => [{ enabled }, { enabled }];
+  const state = enabled => ['单帧', '选项', '全片', '蒙版'].map(text => ({ enabled, text }));
   const quickComp = {
     state: state(true),
     tabs: [{ name: 'tabQuickComp', children: [
-      { id: 0, type: 'button', text: '单帧' },
+      { id: 4, type: 'panel', text: '裁剪合成', row: true, children: [
+        { id: 0, type: 'button', text: '单帧' },
+        { id: 2, type: 'button', text: '全片' },
+        { id: 3, type: 'button', text: '蒙版' },
+      ] },
       { id: 1, type: 'button', text: '选项' },
     ] }],
   };
@@ -63,8 +67,11 @@ async function check() {
   const [quickSection, exportSection] = pages.children[0].children;
   assert.equal(quickSection.className, 'f2t-group f2t-quickcomp');
   assert.equal(exportSection.className, 'f2t-controls');
-  const [heading, crop, options] = quickSection.children[0].children;
+  const [heading, cropRow, options] = quickSection.children[0].children;
+  const [crop] = cropRow.children;
   assert.equal(heading.textContent, 'QuickComp');
+  assert.equal(cropRow.className, 'f2t-row');
+  assert.deepEqual(cropRow.children.map(button => button.textContent), ['单帧裁切', '全片裁切', '蒙版裁切']);
   assert.equal(crop.disabled, false);
   crop.onclick({ ctrlKey: true, metaKey: false, shiftKey: false, altKey: true });
   await flush();
@@ -75,6 +82,7 @@ async function check() {
   await flush();
   assert.equal(crop.disabled, false);
   assert.equal(options.disabled, false);
+  assert.equal(crop.textContent, '单帧裁切');
   assert.equal(timers.length, 0);
   assert.equal(bridgeCalls, 2);
   console.log('PASS: QuickComp mounts before export tools and retains modifiers and crop state');
