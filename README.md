@@ -31,6 +31,8 @@
 
 在 AE 的 F2A 面板打开 **AeTools**，即可使用 AETools 4.6.7 的动画导出、标记和图层工具。将 `AETools4.6.7.jsx` 放在当前 AE 安装目录的 `Scripts/ScriptUI Panels` 中。裁切功能需要安装 Auto Crop。
 
+**AeTools → QuickComp** 提供预合成、解除和复制合成、合成修改、匹配时长、逐帧烘焙、快速放大和裁剪。按键组合和选项与独立面板一致。F2A 安装包附带 QuickComp 的脚本和裁剪插件，AE 已有独立安装时复用该插件。
+
 ## 在 OpenPencil 中使用
 
 F2A 现已原生适配开源设计工具 **OpenPencil** 桌面端（无需修改或重编 OpenPencil），复用 OpenPencil 内置的本地自动化 RPC（自动读取系统目录中的 `OpenPencil/mcp.json`）与 F2A 完整转换管线：

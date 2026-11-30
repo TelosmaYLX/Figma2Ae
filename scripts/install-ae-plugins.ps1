@@ -1,8 +1,9 @@
 ﻿#Requires -Version 5.1
-# Copy the packaged effect into supported After Effects installations.
+# Copy a packaged plug-in into supported After Effects installations.
 param(
     [Parameter(Mandatory = $true)][string]$AexPath,
     [double]$MinVersion = 16,
+    [switch]$KeepStandalone,
     [switch]$Quiet
 )
 
@@ -26,6 +27,7 @@ try {
     $fileName = [IO.Path]::GetFileName($source)
     $sourceHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
     $targets = New-Object System.Collections.Generic.List[string]
+    $userPluginDirectories = @{}
 
     $override = $env:F2A_AE_PLUGINS
     if (-not [string]::IsNullOrWhiteSpace($override)) {
@@ -58,6 +60,7 @@ try {
                 if (-not $seen.ContainsKey($lower)) {
                     $seen[$lower] = $true
                     $targets.Add($plugins)
+                    $userPluginDirectories[$plugins] = Join-Path $env:APPDATA ('Adobe\After Effects\' + $key.PSChildName + '\Plug-ins')
                 }
             }
         }
@@ -74,6 +77,16 @@ try {
         $folder = Join-Path $plugins 'F2A'
         $destination = Join-Path $folder $fileName
         try {
+            if ($KeepStandalone) {
+                $searchDirectories = @($plugins)
+                if ($userPluginDirectories.ContainsKey($plugins)) { $searchDirectories += $userPluginDirectories[$plugins] }
+                $standalone = Get-ChildItem -LiteralPath $searchDirectories -Recurse -File -Filter $fileName -ErrorAction SilentlyContinue |
+                    Where-Object { $_.FullName -ne $destination } | Select-Object -First 1
+                if ($standalone) {
+                    Write-Info "已找到独立安装的 ${fileName}，继续使用该版本。"
+                    continue
+                }
+            }
             if (Test-Path -LiteralPath $destination -PathType Leaf) {
                 $current = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash
                 if ($current -eq $sourceHash) { $fresh.Add($destination); continue }

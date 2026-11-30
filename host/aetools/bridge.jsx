@@ -97,7 +97,7 @@ var F2AAeToolsHost = (function () {
 
     return {
       open: function () {
-        return tools.stringify({ selected: tabs.selection.id, tabs: describe(tabs).children, state: state() });
+        return tools.stringify({ tabs: describe(tabs).children, state: state() });
       },
       invoke: function (id, value) {
         var node = controls[id];
@@ -105,9 +105,6 @@ var F2AAeToolsHost = (function () {
         if (node && isAvailable(node)) {
           try {
             switch (node.type) {
-              case "tab":
-                tabs.selection = node;
-                break;
               case "edittext":
                 node.text = String(value);
                 if (node.onChange) node.onChange();

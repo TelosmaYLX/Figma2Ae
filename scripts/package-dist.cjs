@@ -33,7 +33,7 @@ const skillFiles = existsSync(skillsRoot) ? readdirSync(skillsRoot, {withFileTyp
 const files = [
   'version.json',
   'CSXS/manifest.xml',
-  ...['client', 'figma-plugin', 'host/figma', 'host/motion', 'host/aetools', 'motion-library', 'openpencil'].flatMap(runtimeFiles),
+  ...['client', 'figma-plugin', 'host/figma', 'host/motion', 'host/aetools', 'host/quickcomp', 'motion-library', 'openpencil'].flatMap(runtimeFiles),
   ...skillFiles,
   ...['server.cjs', 'relay.cjs', 'launcher.cjs', 'THIRD_PARTY_LICENSES.txt'].map(f => 'mcp/' + f),
   ...['surehand-ae.mjs', 'LICENSE', 'THIRD_PARTY_LICENSES.txt'].map(f => 'mcp/vendor/surehand/' + f),
@@ -75,6 +75,7 @@ async function stagePackage(target) {
   // user's AE Plug-ins folder when that install does not have it yet.
   entries.push(['ae-plugin/FigmaImageGradePlugin/FigmaImageGrade.aex', 'ae-plugins/FigmaImageGrade.aex']);
   entries.push(['ae-plugin/FigmaBackgroundBlurPlugin/FigmaBackgroundBlur.aex', 'ae-plugins/FigmaBackgroundBlur.aex']);
+  entries.push(['ae-plugin/QuickComp/QuickComp.aex', 'ae-plugins/QuickComp.aex']);
   for (const file of ['README.txt', 'INSTALL.md', 'install.cmd']) entries.push(['scripts/distribution/' + file, file]);
   for (const vendor of ['cursor-talk-to-figma-mcp', 'figwright']) {
     entries.push(['mcp/vendor/' + vendor + '/LICENSE', 'licenses/' + vendor + '.txt']);

@@ -2,15 +2,23 @@
   'use strict';
 
   var cep = window.__adobe_cep__;
-  var shell = document.getElementById('f2t-shell');
   var workspace = document.getElementById('f2t-workspace');
   var notice = document.getElementById('f2t-notice');
   var status = document.getElementById('f2t-status');
   var retry = document.getElementById('f2t-retry');
-  var bindings = {};
+  var aeTools = { label: 'AeTools', directory: 'aetools', host: 'F2AAeToolsHost', bindings: {} };
+  var quickComp = { label: 'QuickComp', directory: 'quickcomp', host: 'F2AQuickCompHost', bindings: {} };
+  var sections = [
+    ['tabExport', '动画', aeTools],
+    ['tabNewbie', '新手', aeTools],
+    ['tabTools', '辅助', aeTools],
+    ['tabSettings', '其他', aeTools],
+    ['tabQuickComp', 'QuickComp', quickComp]
+  ];
+  var views = [];
+  var activeView;
+  var pageStorage = 'f2a.aeToolsPage';
   var queue = Promise.resolve();
-  var loading = false;
-  var ready = false;
 
   var fieldLabels = {
     frameNum: '截图数',
@@ -25,10 +33,17 @@
   };
   var anchorLabels = { '↖': '左上', '↑': '上中', '↗': '右上', '←': '左中', '●': '中心', '→': '右中', '↙': '左下', '↓': '下中', '↘': '右下' };
 
-  function showStatus(message, canRetry) {
-    status.textContent = message;
-    notice.hidden = !message;
-    retry.hidden = !canRetry;
+  function renderStatus() {
+    var provider = activeView.provider;
+    status.textContent = provider.message || '';
+    notice.hidden = !provider.message;
+    retry.hidden = !provider.canRetry;
+  }
+
+  function showStatus(provider, message, canRetry) {
+    provider.message = message;
+    provider.canRetry = canRetry;
+    if (activeView.provider === provider) renderStatus();
   }
 
   function literal(value) {
@@ -47,11 +62,14 @@
     });
   }
 
-  function updateControls(state) {
-    Object.keys(bindings).forEach(function (id) {
-      var binding = bindings[id];
+  function updateControls(provider, state) {
+    Object.keys(provider.bindings).forEach(function (id) {
+      var binding = provider.bindings[id];
       var control = binding.control;
       var view = state[id];
+      if (typeof view.text === 'string') control.textContent = view.text;
+      if (typeof view.help === 'string') control.title = view.help;
+      if (binding.heading) return;
       control.disabled = !view.enabled || (binding.action && binding.pending > 0);
       if (binding.pending) return;
       if (control.type === 'text' && document.activeElement !== control) control.value = view.value;
@@ -59,25 +77,38 @@
     });
   }
 
-  function invoke(node, value) {
-    var binding = bindings[node.id];
-    if (binding) {
-      binding.pending++;
-      if (binding.action) binding.control.disabled = true;
+  function applyState(provider, result) {
+    updateControls(provider, result.state);
+    // Recursive crop yields to AE between comps. Refresh once the native panel unlocks.
+    if (result.busy && !provider.refreshing) {
+      provider.refreshing = true;
+      setTimeout(function () {
+        evaluate(provider.host + '.refresh()').then(function (next) {
+          provider.refreshing = false;
+          applyState(provider, next);
+        }, function (error) {
+          provider.refreshing = false;
+          showStatus(provider, error.message, false);
+        });
+      }, 250);
     }
+  }
+
+  function invoke(provider, node, value) {
+    var binding = provider.bindings[node.id];
+    binding.pending++;
+    if (binding.action) binding.control.disabled = true;
     queue = queue.then(function () {
-      showStatus('', false);
-      return evaluate('F2AAeToolsHost.invoke(' + node.id + ',' + literal(value) + ')');
+      showStatus(provider, '', false);
+      return evaluate(provider.host + '.invoke(' + node.id + ',' + literal(value) + ')');
     }).then(function (result) {
-      if (binding) binding.pending--;
-      updateControls(result.state);
-      if (result.error) showStatus(result.error, false);
+      binding.pending--;
+      applyState(provider, result);
+      if (result.error) showStatus(provider, result.error, false);
     }, function (error) {
-      if (binding) {
-        binding.pending--;
-        if (binding.action) binding.control.disabled = false;
-      }
-      showStatus(error.message, false);
+      binding.pending--;
+      if (binding.action) binding.control.disabled = false;
+      showStatus(provider, error.message, false);
     });
   }
 
@@ -88,20 +119,24 @@
     return el;
   }
 
-  function render(node, parentId, heading) {
+  function render(provider, node, parentId, heading) {
     var control, wrapper, label, content;
     switch (node.type) {
       case 'group':
       case 'panel':
         content = element('div', node.row ? 'f2t-row' : 'f2t-column');
         node.children.forEach(function (child) {
-          var el = render(child, node.id, node.text || heading);
+          var el = render(provider, child, node.id, node.text || heading);
           if (el) content.appendChild(el);
         });
         if (!content.children.length) return null;
         if (node.type === 'group') return content;
         wrapper = element('section', 'f2t-group');
-        if (node.text) wrapper.appendChild(element('h3', 'f2t-heading', node.text));
+        if (node.text) {
+          var title = element('h3', 'f2t-heading', node.text);
+          provider.bindings[node.id] = { control: title, heading: true };
+          wrapper.appendChild(title);
+        }
         wrapper.appendChild(content);
         return wrapper;
       case 'statictext':
@@ -118,7 +153,14 @@
         } else if (node.name === 'exportButton' || node.name === 'exportButtonNewbie') {
           control.classList.add('f2t-primary');
         }
-        control.onclick = function () { invoke(node, null); };
+        control.onclick = function (event) {
+          var keys = provider === quickComp ? {
+            ctrl: event.ctrlKey || event.metaKey,
+            shift: event.shiftKey,
+            alt: event.altKey
+          } : null;
+          invoke(provider, node, keys);
+        };
         break;
       case 'checkbox':
       case 'radiobutton':
@@ -126,7 +168,7 @@
         control = element('input');
         control.type = node.type === 'checkbox' ? 'checkbox' : 'radio';
         if (control.type === 'radio') control.name = 'f2t-radio-' + parentId;
-        control.onclick = function () { invoke(node, control.checked); };
+        control.onclick = function () { invoke(provider, node, control.checked); };
         wrapper.appendChild(control);
         wrapper.appendChild(element('span', '', node.text));
         break;
@@ -136,7 +178,7 @@
         label = fieldLabels[node.name] || node.help || heading;
         if (node.characters && node.characters <= 4) control.classList.add('f2t-number');
         if (node.name === 'inputToolRename' || node.name === 'eventName') control.placeholder = label;
-        control.onchange = function () { invoke(node, control.value); };
+        control.onchange = function () { invoke(provider, node, control.value); };
         control.onkeydown = function (event) { if (event.key === 'Enter') control.blur(); };
         break;
       default:
@@ -144,41 +186,46 @@
     }
     if (label) control.setAttribute('aria-label', label);
     if (node.help || label) (wrapper || control).title = node.help || label;
-    bindings[node.id] = { control: control, action: node.type === 'button', pending: 0 };
+    provider.bindings[node.id] = { control: control, action: node.type === 'button', pending: 0 };
     return wrapper || control;
   }
 
-  function renderTabs(model) {
+  function renderTabs() {
     var nav = element('div', 'f2t-tabs');
     var pages = element('div', 'f2t-pages');
-    var views = [];
     nav.setAttribute('role', 'tablist');
     nav.setAttribute('aria-label', 'AeTools');
 
-    function select(id) {
+    function select(selected) {
+      activeView = selected;
       views.forEach(function (view) {
-        var active = view.id === id;
+        var active = view === selected;
         view.button.classList.toggle('active', active);
         view.button.setAttribute('aria-selected', String(active));
         view.button.tabIndex = active ? 0 : -1;
         view.page.hidden = !active;
       });
       pages.scrollTop = 0;
+      try { localStorage.setItem(pageStorage, selected.name); } catch (error) { }
+      renderStatus();
+      load(selected.provider);
     }
 
-    model.tabs.forEach(function (node, index) {
-      var title = node.text.replace(/^[^\u4e00-\u9fffA-Za-z0-9]+/, '');
+    sections.forEach(function (section, index) {
+      var name = section[0], title = section[1];
       var button = element('button', 'f2o-nav-tab', title);
       var page = element('div', 'f2t-page');
-      button.id = 'f2t-tab-' + node.id;
+      if (section[2] === quickComp) page.classList.add('f2t-quickcomp');
+      var view = { name: name, title: title, button: button, page: page, provider: section[2] };
+      button.id = 'f2t-tab-' + name;
       button.type = 'button';
       button.setAttribute('role', 'tab');
-      button.setAttribute('aria-controls', 'f2t-page-' + node.id);
-      page.id = 'f2t-page-' + node.id;
+      button.setAttribute('aria-controls', 'f2t-page-' + name);
+      page.id = 'f2t-page-' + name;
       page.setAttribute('role', 'tabpanel');
       page.setAttribute('aria-labelledby', button.id);
       page.tabIndex = 0;
-      button.onclick = function () { select(node.id); invoke(node, null); };
+      button.onclick = function () { select(view); };
       button.onkeydown = function (event) {
         if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
         event.preventDefault();
@@ -186,41 +233,53 @@
         next.click();
         next.focus();
       };
-      node.children.forEach(function (child) {
-        var el = render(child, node.id, title);
-        if (el) page.appendChild(el);
-      });
-      views.push({ id: node.id, button: button, page: page });
+      views.push(view);
       nav.appendChild(button);
       pages.appendChild(page);
     });
-    select(model.selected);
-    updateControls(model.state);
     workspace.appendChild(nav);
     workspace.appendChild(pages);
+    var saved;
+    try { saved = localStorage.getItem(pageStorage); } catch (error) { }
+    select(views.filter(function (view) { return view.name === saved; })[0] || views[0]);
+  }
+
+  function load(provider) {
+    if (provider.ready || provider.loading) return;
+    if (!cep) {
+      showStatus(provider, '请在 After Effects 中打开 ' + provider.label + '。', false);
+      return;
+    }
+    provider.loading = true;
+    showStatus(provider, '正在加载 ' + provider.label + '…', false);
+    var root = decodeURIComponent(cep.getSystemPath('extension')).replace(/^file:\/\/(?:\/(?=[a-z]:))?/i, '');
+    var bridge = literal(root + '/host/' + provider.directory + '/bridge.jsx');
+    evaluate('if (typeof ' + provider.host + ' === "undefined") $.evalFile(new File(' + bridge + ')); ' + provider.host + '.open();')
+      .then(function (model) {
+        views.forEach(function (view) {
+          if (view.provider !== provider) return;
+          var tab = model.tabs.filter(function (node) { return node.name === view.name; })[0];
+          var content = document.createDocumentFragment();
+          tab.children.forEach(function (child) {
+            var el = render(provider, child, tab.id, view.title);
+            if (el) content.appendChild(el);
+          });
+          view.page.textContent = '';
+          view.page.appendChild(content);
+        });
+        applyState(provider, model);
+        provider.ready = true;
+        provider.loading = false;
+        showStatus(provider, '', false);
+      }).catch(function (error) {
+        provider.bindings = {};
+        provider.loading = false;
+        showStatus(provider, error.message, true);
+      });
   }
 
   function open() {
-    if (ready || loading) return;
-    if (!cep) {
-      showStatus('请在 After Effects 中打开 AeTools。', false);
-      return;
-    }
-    loading = true;
-    showStatus('正在加载 AeTools…', false);
-    var root = decodeURIComponent(cep.getSystemPath('extension')).replace(/^file:\/\/(?:\/(?=[a-z]:))?/i, '');
-    var bridge = literal(root + '/host/aetools/bridge.jsx');
-    evaluate('if (typeof F2AAeToolsHost === "undefined") $.evalFile(new File(' + bridge + ')); F2AAeToolsHost.open();')
-      .then(function (model) {
-        renderTabs(model);
-        ready = true;
-        loading = false;
-        showStatus('', false);
-      }).catch(function (error) {
-        bindings = {};
-        loading = false;
-        showStatus(error.message, true);
-      });
+    if (!activeView) renderTabs();
   }
 
   if (cep) {
@@ -228,6 +287,6 @@
       if (/^https?:\/\//i.test(event.data)) window.cep.util.openURLInDefaultBrowser(event.data);
     });
   }
-  retry.onclick = open;
+  retry.onclick = function () { load(activeView.provider); };
   window.F2AAeToolsPanel = { open: open };
 })();

@@ -70,6 +70,10 @@ try {
     if (Test-Path -LiteralPath $f2aBlurPlugin) {
         & (Join-Path $PSScriptRoot 'install-ae-plugins.ps1') -AexPath $f2aBlurPlugin -MinVersion 24
     }
+    $f2aQuickCompPlugin = Join-Path (Split-Path -Parent $PSScriptRoot) 'ae-plugins\QuickComp.aex'
+    if (Test-Path -LiteralPath $f2aQuickCompPlugin) {
+        & (Join-Path $PSScriptRoot 'install-ae-plugins.ps1') -AexPath $f2aQuickCompPlugin -MinVersion 24 -KeepStandalone
+    }
 
     if (-not $Update) {
         foreach ($f2aVersion in 9..12) {

@@ -11,10 +11,11 @@ const {spawnSync} = require('node:child_process');
 const root = path.resolve(__dirname, '..');
 const helper = path.join(root, 'scripts/install-ae-plugins.ps1');
 const aex = path.join(root, 'ae-plugin/FigmaImageGradePlugin/FigmaImageGrade.aex');
+const quickComp = path.join(root, 'ae-plugin/QuickComp/QuickComp.aex');
 
-function run(env) {
+function run(env, source = aex, flags = []) {
   return spawnSync('powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', helper, '-AexPath', aex],
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', helper, '-AexPath', source, ...flags],
     {encoding: 'utf8', windowsHide: true, env: {...process.env, ...env}});
 }
 
@@ -34,6 +35,19 @@ function check() {
     assert.equal(second.status, 0);
     assert.match(second.stdout, /已是最新/, second.stdout);
 
+    const standalone = path.join(plugins, 'QuickComp.aex');
+    const managed = path.join(plugins, 'F2A', 'QuickComp.aex');
+    fs.writeFileSync(standalone, 'standalone QuickComp');
+    const skipped = run({F2A_AE_PLUGINS: plugins}, quickComp, ['-KeepStandalone']);
+    assert.equal(skipped.status, 0);
+    assert.match(skipped.stdout, /继续使用该版本/, skipped.stdout);
+    assert.equal(fs.existsSync(managed), false);
+    assert.equal(fs.readFileSync(standalone, 'utf8'), 'standalone QuickComp');
+    fs.unlinkSync(standalone);
+    const installed = run({F2A_AE_PLUGINS: plugins}, quickComp, ['-KeepStandalone']);
+    assert.equal(installed.status, 0);
+    assert.deepEqual(fs.readFileSync(managed), fs.readFileSync(quickComp));
+
     // A directory that cannot be created only warns: the install itself must not fail.
     const blocker = path.join(base, 'blocker');
     fs.writeFileSync(blocker, 'not a directory');
@@ -49,7 +63,7 @@ function check() {
     assert.equal(missing.status, 0);
     assert.match(missing.stdout + missing.stderr, /安装失败/, missing.stdout + missing.stderr);
 
-    console.log('PASS: installer copies Figma 调色 into AE Plug-ins, skips identical files and survives failures');
+    console.log('PASS: AE installer copies plug-ins, preserves standalone QuickComp, skips identical files and survives failures');
   } finally { fs.rmSync(base, {recursive: true, force: true}); }
 }
 
