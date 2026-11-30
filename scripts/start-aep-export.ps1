@@ -24,7 +24,7 @@ try {
     if (-not $Restart -and (Test-AepService)) { Write-Output 'AEP export service is running.'; return }
     $aepPython = Join-Path $projectRoot 'runtime\python\python.exe'
     if (Test-Path -LiteralPath $aepPython) {
-        & $aepPython -c 'import py_aep, tkinter'
+        & $aepPython -c 'import py_aep, tkinter, brotli'
         if ($LASTEXITCODE -ne 0) { throw 'Bundled AEP runtime is incomplete. Reinstall the component.' }
     } else {
         $aepPython = Join-Path $projectRoot '.venv-aep\Scripts\python.exe'
@@ -32,7 +32,7 @@ try {
             & $PythonPath -m venv (Join-Path $projectRoot '.venv-aep')
             if ($LASTEXITCODE -ne 0) { throw '创建 Python 环境失败' }
         }
-        & $aepPython -c "import importlib.util, importlib.metadata, sys; sys.exit(0 if importlib.util.find_spec('py_aep') and importlib.metadata.version('py-aep').lstrip('v') == '0.19.0' else 1)"
+        & $aepPython -c "import importlib.util, importlib.metadata, sys; sys.exit(0 if importlib.util.find_spec('py_aep') and importlib.util.find_spec('brotli') and importlib.metadata.version('py-aep').lstrip('v') == '0.19.0' else 1)"
         if ($LASTEXITCODE -ne 0) {
             & $aepPython -m pip install --disable-pip-version-check -r (Join-Path $PSScriptRoot 'aep\requirements.txt')
             if ($LASTEXITCODE -ne 0) { throw '安装 AEP 依赖失败' }

@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createClient } = require('./client.cjs');
 const { createRunner } = require('./runner.cjs');
+const { installDocumentFonts, installFontFaces } = require('./fonts.cjs');
 const {
   DEFAULT_WIDTH,
   DEFAULT_HEIGHT,
@@ -28,6 +29,7 @@ const HOST_HTML_PATH = path.resolve(__dirname, './host.html');
 const ICON_SVG_PATH = path.resolve(__dirname, './icon.svg');
 const ICON_PNG_PATH = path.resolve(__dirname, './icon-256.png');
 const ICON_ICO_PATH = path.resolve(__dirname, './favicon.ico');
+const MAX_JSON_BODY_BYTES = 8 * 1024 * 1024;
 
 function encodeClose() {
   return Buffer.from([0x88, 0x00]);
@@ -100,6 +102,34 @@ function escapeHtml(text) {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
+}
+
+function readJsonBody(req, maxBytes) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0;
+    req.on('data', chunk => {
+      size += chunk.length;
+      if (size > maxBytes) {
+        reject(new Error('请求内容过大'));
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+    req.on('end', () => {
+      if (!chunks.length) {
+        resolve({});
+        return;
+      }
+      try {
+        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+      } catch {
+        reject(new Error('请求内容不是有效 JSON'));
+      }
+    });
+    req.on('error', reject);
+  });
 }
 
 function renderHostHtml(options = {}) {
@@ -226,6 +256,8 @@ function startBridge(options = {}) {
   const pollIntervalMs = options.pollIntervalMs || 1200;
   const client = options.client || createClient(options.clientOptions || {});
   const runner = options.runner || createRunner(client, { workspacePlugin });
+  const documentFontInstaller = options.documentFontInstaller || installDocumentFonts;
+  const fontFaceInstaller = options.fontFaceInstaller || installFontFaces;
   const mcpPort = Number(options.mcpPort || process.env.F2A_MCP_PORT || 7367);
   const enableHeadlessMcp = !!options.mcp;
   const autoStartAep = options.autoStartAep !== false;
@@ -742,6 +774,47 @@ function startBridge(options = {}) {
       broadcast({ type: 'window-state', topmost: topmostEnabled, supported: topmostSupported, title: windowTitle });
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({ ...result, topmost: topmostEnabled, supported: topmostSupported }));
+      return;
+    }
+    if (req.method === 'POST' && reqUrl === '/fonts/install') {
+      let body;
+      try {
+        body = await readJsonBody(req, MAX_JSON_BODY_BYTES);
+      } catch (error) {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: error.message }));
+        return;
+      }
+      try {
+        const result = await enqueue(async () => {
+          busy = true;
+          try {
+            const common = {
+              client,
+              target: currentTarget(),
+              fetchImpl: fetch,
+              onProgress() {},
+            };
+            if (typeof body.cssText === 'string' && body.cssText.trim()) {
+              return fontFaceInstaller({
+                ...common,
+                cssText: body.cssText,
+                baseUrl: typeof body.baseUrl === 'string' ? body.baseUrl : '',
+                fileName: typeof body.fileName === 'string' ? body.fileName : '',
+              });
+            }
+            return documentFontInstaller(common);
+          } finally {
+            busy = false;
+            await refreshState(false);
+          }
+        });
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify(result));
+      } catch (error) {
+        res.writeHead(400, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ ok: false, error: error.message || String(error) }));
+      }
       return;
     }
     if (req.method === 'POST' && reqUrl === '/window/popout') {

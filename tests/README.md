@@ -41,6 +41,14 @@ node tests/mcp-figwright.cjs
 PDF/视频字节落盘，以及协作遍历通过实际 iframe 的消息往返。Figma 编码器由测试替身代替。
 同时检查上游源码清单的 SHA-256，保证适配没有改写 vendored 源码。
 
+## OpenPencil 字体安装
+
+```powershell
+node tests/font-install.cjs
+```
+
+检查 `@font-face` 解析、HTML 链接样式表读取、字重映射、WOFF2/TTF 转换和隔离目录安装。转换使用本机字体组件，但测试不修改系统字体目录；真实 Windows 字体注册后的 AE 与 OpenPencil 重启验收不在断言范围内。
+
 ## MCP 图层整理工具
 
 ```powershell

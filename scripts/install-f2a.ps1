@@ -38,14 +38,14 @@ try {
     $f2aUnchangedDeps = $Update -and (Test-Path -LiteralPath $f2aOldRequirements) -and
         ([IO.File]::ReadAllText($f2aRequirements) -ceq [IO.File]::ReadAllText($f2aOldRequirements))
     if ($f2aUnchangedDeps) {
-        & $f2aVenv -c 'import py_aep,tkinter,uharfbuzz'
+        & $f2aVenv -c 'import py_aep,tkinter,uharfbuzz,brotli'
         $f2aInstalledDeps = $LASTEXITCODE -eq 0
     }
     try {
         if (-not $f2aInstalledDeps) {
             & $f2aVenv -m pip install --disable-pip-version-check -r $f2aRequirements
             if ($LASTEXITCODE -ne 0) { throw 'Cannot install AEP dependencies. Check the network and try again.' }
-            & $f2aVenv -c 'import py_aep,tkinter,uharfbuzz'
+            & $f2aVenv -c 'import py_aep,tkinter,uharfbuzz,brotli'
             if ($LASTEXITCODE -ne 0) { throw 'The AEP Python dependencies are incomplete.' }
         }
         $f2aArgs = @((Join-Path $PSScriptRoot 'install-files.cjs'), $f2aTarget)

@@ -41,6 +41,8 @@
   }
   .op-bar {
     flex: 0 0 auto;
+    width: 100%;
+    min-width: 0;
     padding: 8px 10px;
     background: #242424;
     border-bottom: 1px solid #323232;
@@ -49,6 +51,7 @@
     gap: 6px;
   }
   .op-row {
+    width: 100%;
     display: flex;
     align-items: center;
     gap: 6px;
@@ -109,6 +112,10 @@
     border-color: #626262;
     color: #ffffff;
   }
+  .op-btn[disabled] {
+    opacity: .45;
+    cursor: default;
+  }
   .op-btn.is-icon {
     width: 24px;
     height: 22px;
@@ -131,6 +138,64 @@
     fill: currentColor;
   }
   .op-btn[hidden] { display: none; }
+  #op-font[aria-expanded="true"] {
+    background: #363636;
+    border-color: #525252;
+    color: #f5f5f5;
+  }
+  .op-font-panel {
+    width: 100%;
+    min-width: 0;
+    margin-top: 2px;
+    padding: 9px;
+    border: 1px solid #383838;
+    border-radius: 7px;
+    background: #1b1b1b;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 7px;
+  }
+  .op-font-panel[hidden] { display: none; }
+  .op-font-title {
+    margin: 0;
+    color: #ededed;
+    font-size: 11px;
+    font-weight: 600;
+  }
+  .op-font-hint {
+    margin: 0;
+    color: #8f8f8f;
+    font-size: 10px;
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+  .op-font-actions {
+    min-width: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+  }
+  .op-font-actions .op-btn {
+    min-width: 0;
+    width: 100%;
+    padding: 5px 8px;
+    white-space: normal;
+  }
+  .op-font-primary {
+    background: #353535;
+    border-color: #555;
+    color: #f7f7f7;
+    font-weight: 600;
+  }
+  .op-font-status {
+    margin: 0;
+    min-height: 14px;
+    color: #a9a9a9;
+    font-size: 10px;
+    line-height: 1.4;
+  }
+  .op-font-status[data-tone="ok"] { color: #8dd8ad; }
+  .op-font-status[data-tone="error"] { color: #ffb5a7; }
   .op-alert {
     padding: 7px 10px;
     border-radius: 5px;
@@ -161,12 +226,23 @@
     <div class="op-row">
       <span class="op-badge"><span class="op-dot" id="op-dot"></span>OpenPencil</span>
       <span class="op-meta" id="op-status">正在连接…</span>
+      <button class="op-btn" id="op-font" type="button" title="安装当前文档使用的字体" aria-expanded="false" aria-controls="op-font-panel">安装字体</button>
       <button class="op-btn is-icon" id="op-pin" type="button" title="置顶窗口" aria-label="置顶窗口" aria-pressed="false" hidden>
         <svg class="op-pin-ico" viewBox="0 0 16 16" aria-hidden="true">
           <path class="op-pin-head" d="M5.2 2.4h5.6l-.8 3.6 2 1.8v1.4H4V7.8l2-1.8-.8-3.6z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>
           <path d="M8 9.2v4.6" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round"/>
         </svg>
       </button>
+    </div>
+    <div class="op-font-panel" id="op-font-panel" hidden>
+      <p class="op-font-title">安装字体</p>
+      <p class="op-font-hint">FIG 只保存字体名，不保存字体文件或链接。可联网匹配，或选择含 @font-face 的 CSS / HTML（字体 URL 需完整）。</p>
+      <div class="op-font-actions">
+        <button class="op-btn op-font-primary" id="op-font-provider" type="button">按文档字体安装</button>
+        <button class="op-btn" id="op-font-file" type="button">选择 CSS / HTML</button>
+      </div>
+      <p class="op-font-status" id="op-font-status" aria-live="polite"></p>
+      <input id="op-font-input" type="file" accept=".css,.html,.htm,.txt,text/css,text/html" hidden>
     </div>
     <div class="op-alert" id="op-alert" hidden></div>
   </div>
@@ -182,12 +258,21 @@
   var statusEl = document.getElementById('op-status');
   var alertEl = document.getElementById('op-alert');
   var pinBtn = document.getElementById('op-pin');
+  var fontBtn = document.getElementById('op-font');
+  var fontPanel = document.getElementById('op-font-panel');
+  var fontProviderBtn = document.getElementById('op-font-provider');
+  var fontFileBtn = document.getElementById('op-font-file');
+  var fontInput = document.getElementById('op-font-input');
+  var fontStatus = document.getElementById('op-font-status');
   var ws = null;
   var retryTimer = null;
   var pendingToBridge = [];
   var pendingToFrame = [];
   var frameReady = false;
   var pinned = false;
+  var fontBusy = false;
+  var fontPanelOpen = false;
+  var connected = false;
   var isEmbeddedAe = /[?&]embed=ae(?:&|$)/.test(location.search);
   if (isEmbeddedAe) document.body.classList.add('embed-ae');
 
@@ -217,6 +302,97 @@
     }
   }
 
+  function setFontPanel(open) {
+    fontPanelOpen = !!open;
+    if (fontPanel) fontPanel.hidden = !fontPanelOpen;
+    if (fontBtn) fontBtn.setAttribute('aria-expanded', fontPanelOpen ? 'true' : 'false');
+  }
+
+  function setFontStatus(text, tone) {
+    if (!fontStatus) return;
+    fontStatus.textContent = text || '';
+    if (tone) fontStatus.setAttribute('data-tone', tone);
+    else fontStatus.removeAttribute('data-tone');
+  }
+
+  function setFontBusy(busy) {
+    fontBusy = !!busy;
+    if (fontProviderBtn) fontProviderBtn.disabled = fontBusy || !connected;
+    if (fontFileBtn) fontFileBtn.disabled = fontBusy;
+  }
+
+  function fontResultTone(result) {
+    if (result && (result.installed || []).length) return 'ok';
+    if (result && (result.unchanged || []).length) return 'ok';
+    if (result && result.error) return 'error';
+    return 'error';
+  }
+
+  function fontResultMessage(result) {
+    const installed = Array.isArray(result.installed) ? result.installed.length : 0;
+    const unchanged = Array.isArray(result.unchanged) ? result.unchanged.length : 0;
+    const unresolved = Array.isArray(result.unresolved) ? result.unresolved : [];
+    let message = result.message || '';
+    if (!message) {
+      if (installed) message = '已安装 ' + installed + ' 个字体文件';
+      else if (unchanged) message = '字体已安装，无需重复写入';
+      else message = '没有安装新字体';
+    }
+    if (installed) message += '，重启 AE / OpenPencil 后生效';
+    if (unresolved.length) {
+      message += '；未找到：' + unresolved.slice(0, 6).map(face => face.family + ' ' + face.style).join('、');
+      if (unresolved.length > 6) message += ' 等 ' + unresolved.length + ' 个';
+    }
+    return message;
+  }
+
+  async function postFontInstall(body) {
+    const response = await fetch('/fonts/install', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    let result = null;
+    try {
+      result = await response.json();
+    } catch {}
+    if (!response.ok || !result) {
+      throw new Error((result && result.error) || '字体安装服务返回 HTTP ' + response.status);
+    }
+    if (result.error) throw new Error(result.error);
+    return result;
+  }
+
+  async function installDocumentFonts() {
+    if (fontBusy) return;
+    setFontBusy(true);
+    setFontStatus('正在匹配、下载并安装字体…', '');
+    try {
+      const result = await postFontInstall({});
+      setFontStatus(fontResultMessage(result), fontResultTone(result));
+    } catch (error) {
+      setFontStatus(error.message || String(error), 'error');
+    } finally {
+      setFontBusy(false);
+    }
+  }
+
+  async function installFontFile(file) {
+    if (!file || fontBusy) return;
+    setFontBusy(true);
+    setFontStatus('正在读取 ' + file.name + ' 中的 @font-face…', '');
+    try {
+      const cssText = await file.text();
+      const result = await postFontInstall({ cssText, fileName: file.name });
+      setFontStatus(fontResultMessage(result), fontResultTone(result));
+    } catch (error) {
+      setFontStatus(error.message || String(error), 'error');
+    } finally {
+      setFontBusy(false);
+      if (fontInput) fontInput.value = '';
+    }
+  }
+
   function renderWindowState(win) {
     if (!win) return;
     if (isEmbeddedAe || !win.supported) {
@@ -234,6 +410,8 @@
 
   function renderStatus(state) {
     if (!state) return;
+    connected = !!state.connected && !state.selectionOnly;
+    setFontBusy(fontBusy);
     if (!state.connected) {
       dot.className = 'op-dot off';
       statusEl.textContent = '未连接';
@@ -308,6 +486,21 @@
     sendToBridge({ type: 'set-topmost', topmost: next });
   });
 
+  if (fontBtn) {
+    fontBtn.addEventListener('click', function () {
+      setFontPanel(!fontPanelOpen);
+      if (fontPanelOpen) setFontStatus('', '');
+    });
+  }
+  if (fontProviderBtn) fontProviderBtn.addEventListener('click', installDocumentFonts);
+  if (fontFileBtn && fontInput) {
+    fontFileBtn.addEventListener('click', function () { fontInput.click(); });
+    fontInput.addEventListener('change', function () {
+      installFontFile(fontInput.files && fontInput.files[0]);
+    });
+  }
+
+  setFontBusy(false);
   connect();
 })();
 </script>
