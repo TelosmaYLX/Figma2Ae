@@ -2937,6 +2937,6 @@
           }
           exports.writePsdBuffer = writePsdBuffer
         }
-      }); var import_ag_psd = __toESM(require_dist()); return { writePsd: import_ag_psd.writePsd, readPsd: import_ag_psd.readPsd }
+      }); var import_ag_psd = __toESM(require_dist()); return { writePsd: import_ag_psd.writePsd, readPsd: import_ag_psd.readPsd, initializeCanvas: import_ag_psd.initializeCanvas }
     })()
 module.exports = PsdBundle;

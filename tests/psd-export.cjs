@@ -8,7 +8,8 @@ const vm = require('node:vm');
 const { execFileSync } = require('node:child_process');
 const { privacyIssues } = require('../scripts/package-dist.cjs');
 const { start: startAepServer } = require('../scripts/aep-server.cjs');
-const { readPsd } = require('../scripts/psd/ag-psd.cjs');
+const { initializeCanvas, readPsd } = require('../scripts/psd/ag-psd.cjs');
+const { buildPsdBuffer } = require('../scripts/psd/writer.cjs');
 const { encodePngRgba } = require('../openpencil/png.cjs');
 const { parseArgs: parseOpenPencilArgs, runExport: runOpenPencilExport } = require('../scripts/openpencil-export.cjs');
 
@@ -213,7 +214,32 @@ async function waitForDone(elements, prevMsg) {
   throw new Error('Timed out waiting for export completion (msg=' + elements.msg.textContent + ', disabled=' + elements['export-psd'].disabled + ')');
 }
 
+async function checkImagePlacement() {
+  const pixels = new Uint8ClampedArray(4 * 3 * 4);
+  for (let y = 0; y < 3; y++) {
+    for (let x = 0; x < 4; x++) pixels.set([32 * x, 40 * y, 10, 255], (y * 4 + x) * 4);
+  }
+  const data = encodePngRgba(4, 3, pixels).toString('base64');
+  const images = [
+    {name: 'Fractional fill', x: 10, y: 11.45, cw: 5.2, ch: 3, scaleMode: 'FILL',
+      matte: {kind: 'rect', r: 0}},
+    {name: 'Unmasked fit', x: 8.25, y: 15.75, cw: 8, ch: 10, scaleMode: 'FIT'},
+  ].map(image => ({...image, w: image.cw, h: image.ch, ext: 'png', data}));
+  initializeCanvas(undefined, undefined, (width, height) => ({
+    width, height, data: new Uint8ClampedArray(width * height * 4),
+  }));
+  const {buffer} = await buildPsdBuffer({frame: {width: 40, height: 40}, images});
+  const {children: [fill, fit]} = readPsd(buffer, {useImageData: true, skipCompositeImageData: true, skipThumbnail: true});
+  assert.deepEqual([fill.left, fill.top, fill.right, fill.bottom], [10, 11, 16, 15]);
+  const sample = (1 * fill.imageData.width + 2) * 4;
+  assert.deepEqual(Array.from(fill.imageData.data.slice(sample, sample + 4)), [46, 26, 10, 255],
+    'The 1.3× image transform must survive the rounding of both PSD layer bounds');
+  assert.deepEqual([fit.left, fit.top, fit.right, fit.bottom], [8, 17, 17, 24],
+    'FIT must center an aspect-preserving image even without a vector matte');
+}
+
 (async () => {
+  await checkImagePlacement();
   // 1. Markup, lightweight UI, zero duplicate backend, and privacy cleanliness
   const aepIdx = uiHtml.indexOf('id="export-aep"');
   const psdIdx = uiHtml.indexOf('id="export-psd"');

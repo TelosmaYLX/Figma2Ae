@@ -94,7 +94,7 @@ async function check(name, fn) {
     assert.deepEqual(ship.frame,{width:100,height:1});
   });
 
-  await check('standalone AEP expands unclipped artwork on the original pixel grid', async () => {
+  await check('standalone AEP and PSD expand unclipped artwork on the original pixel grid', async () => {
     const layout = rect(500.125, 200.375, 100.25, 60.5);
     const ink = rect(487.625, 192.125, 140, 90);
     const artwork = node('RECTANGLE', '*Overflow', {
@@ -104,16 +104,19 @@ async function check(name, fn) {
     const scene = node('FRAME', 'Canvas', {children: [artwork], absoluteBoundingBox: layout,
       absoluteRenderBounds: ink, absoluteTransform: [[1, 0, layout.x], [0, 1, layout.y]]});
     const h = harness(scene);
-    const expanded = await h.run(true, true, true, false, {target: 'aep'});
-    assert.deepEqual(expanded.ship.frame, {width: 141, height: 91});
-    assert.deepEqual(expanded.ship.nodeOrigin, {x: 487.125, y: 191.375});
-    for (const image of [...expanded.images, ...expanded.references]) {
-      assert.deepEqual([image.x, image.y], [0, 0]);
+    for (const target of ['aep', 'psd']) {
+      scene.clipsContent = false;
+      const expanded = await h.run(true, true, true, false, {target});
+      assert.deepEqual(expanded.ship.frame, {width: 141, height: 91});
+      assert.deepEqual(expanded.ship.nodeOrigin, {x: 487.125, y: 191.375});
+      for (const image of [...expanded.images, ...expanded.references]) {
+        assert.deepEqual([image.x, image.y], [0, 0]);
+      }
+      scene.clipsContent = true;
+      const clipped = await h.run(true, true, true, false, {target});
+      assert.deepEqual(clipped.ship.frame, {width: layout.width, height: layout.height});
+      assert.deepEqual(clipped.ship.nodeOrigin, {x: layout.x, y: layout.y});
     }
-    scene.clipsContent = true;
-    const clipped = await h.run(true, true, true, false, {target: 'aep'});
-    assert.deepEqual(clipped.ship.frame, {width: layout.width, height: layout.height});
-    assert.deepEqual(clipped.ship.nodeOrigin, {x: layout.x, y: layout.y});
   });
 
   await check('crop-bound changes preserve the scene origin across repeated measurements', async () => {

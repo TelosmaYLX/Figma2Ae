@@ -1508,7 +1508,7 @@ function _freshNodeBounds(n, rasterOnly) {
   return { x: minx, y: miny, w: Math.max(1, maxx - minx), h: Math.max(1, maxy - miny) };
 }
 
-function _aepCanvasBounds(node) {
+function _standaloneCanvasBounds(node) {
   var layout = node.absoluteBoundingBox;
   if (node.clipsContent === true) return layout;
   var bounds = _freshNodeBounds(node, false);
@@ -1963,7 +1963,8 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
     node = copies.length === 1 ? copies[0] : figma.group(copies, workspace);
     if (copies.length > 1) { node.name = 'f2a Export'; _temporaryExportRoot = node; }
     if (options.enableClip === false) _disableExportClipping(node, disabledClips);
-    var aepBounds = _directAep ? _aepCanvasBounds(node) : null;
+    var canvasBounds = rootBounds;
+    if (!canvasBounds && (_directAep || options.target === 'psd')) canvasBounds = _standaloneCanvasBounds(node);
     if (typeof node.exportAsync !== 'function') {
       return failure(new Error('此图层类型无法导出为 SVG。'));
     }
@@ -2194,7 +2195,6 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
       // can grow and would otherwise shift the entire board (this board moved +329,-88 px).
       try { var rb2 = node.absoluteRenderBounds; if (rb2 && typeof rb2.x === 'number') origin = { x: rb2.x, y: rb2.y }; } catch (erb2) {}
     }
-    var canvasBounds = rootBounds || aepBounds;
     if (canvasBounds) {
       if (!useNodes) { svgShift.x += canvasBounds.x - origin.x; svgShift.y += canvasBounds.y - origin.y; }
       origin = { x: canvasBounds.x, y: canvasBounds.y };

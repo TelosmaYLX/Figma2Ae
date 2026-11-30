@@ -792,41 +792,33 @@ async function buildPsdImageLayers(im, vectorMasksById, rasterMasksById) {
     }
   }
 
+  let placement;
   if (im.imageMatrix && im.imageMatrix.length === 6) {
-    const m = im.imageMatrix;
-    const c0 = [m[4], m[5]];
-    const c1 = [m[0] + m[4], m[1] + m[5]];
-    const c2 = [m[2] + m[4], m[3] + m[5]];
-    const c3 = [m[0] + m[2] + m[4], m[1] + m[3] + m[5]];
-    const minX = Math.floor(Math.min(c0[0], c1[0], c2[0], c3[0]));
-    const minY = Math.floor(Math.min(c0[1], c1[1], c2[1], c3[1]));
-    const maxX = Math.ceil(Math.max(c0[0], c1[0], c2[0], c3[0]));
-    const maxY = Math.ceil(Math.max(c0[1], c1[1], c2[1], c3[1]));
-    const outW = Math.max(1, maxX - minX);
-    const outH = Math.max(1, maxY - minY);
-    imageData = warpRgbaAffine(src, outW, outH, [m[0] / nw, m[1] / nw, m[2] / nh, m[3] / nh, m[4] - minX, m[5] - minY]);
-    left = minX; top = minY;
-  } else if (matteVectorMask || im.rotation || im.flipY) {
+    const [a, b, c, d, x, y] = im.imageMatrix;
+    placement = [a / nw, b / nw, c / nh, d / nh, x, y];
+  } else if (!im.rasterScale && !im.reference) {
     const boxW = im.cw || im.w || 1, boxH = im.ch || im.h || 1;
     const icx = im.cx != null ? im.cx : (im.x || 0) + boxW / 2;
     const icy = im.cy != null ? im.cy : (im.y || 0) + boxH / 2;
     const sc = im.scaleMode === 'FIT' ? Math.min(boxW / nw, boxH / nh) : Math.max(boxW / nw, boxH / nh);
-    const drawW = Math.max(1, nw * sc), drawH = Math.max(1, nh * sc);
     const rad = (im.rotation || 0) * Math.PI / 180;
     const cos = Math.cos(rad), sin = Math.sin(rad);
-    const outW = Math.max(1, Math.ceil(drawW * Math.abs(cos) + drawH * Math.abs(sin)));
-    const outH = Math.max(1, Math.ceil(drawW * Math.abs(sin) + drawH * Math.abs(cos)));
-    if (!im.rotation && !im.flipY) {
-      imageData = resizeRgba(src, outW, outH);
-    } else {
-      const sySign = im.flipY ? -1 : 1;
-      const a = cos * sc, b = sin * sc, c = -sin * sc * sySign, d = cos * sc * sySign;
-      const e = outW / 2 - (a * nw / 2 + c * nh / 2);
-      const f = outH / 2 - (b * nw / 2 + d * nh / 2);
-      imageData = warpRgbaAffine(src, outW, outH, [a, b, c, d, e, f]);
-    }
-    left = Math.round(icx - outW / 2);
-    top = Math.round(icy - outH / 2);
+    const sy = im.flipY ? -sc : sc;
+    const a = cos * sc, b = sin * sc, c = -sin * sy, d = cos * sy;
+    placement = [a, b, c, d, icx - (a * nw + c * nh) / 2, icy - (b * nw + d * nh) / 2];
+  }
+
+  if (placement) {
+    // PSD layers have integer bounds. Round the pixel canvas around the exact image
+    // transform without rescaling the image to the resulting width and height.
+    const [a, b, c, d, x, y] = placement;
+    const xs = [x, x + a * nw, x + c * nh, x + a * nw + c * nh];
+    const ys = [y, y + b * nw, y + d * nh, y + b * nw + d * nh];
+    left = Math.floor(Math.min(...xs) + 1e-6);
+    top = Math.floor(Math.min(...ys) + 1e-6);
+    const right = Math.ceil(Math.max(...xs) - 1e-6);
+    const bottom = Math.ceil(Math.max(...ys) - 1e-6);
+    imageData = warpRgbaAffine(src, right - left, bottom - top, [a, b, c, d, x - left, y - top]);
   } else {
     imageData = resizeRgba(src, im.w || nw, im.h || nh);
   }
