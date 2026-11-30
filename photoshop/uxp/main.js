@@ -11,6 +11,7 @@ const result = document.getElementById('result');
 const destinationPicker = document.getElementById('destination');
 const layerSizeField = document.getElementById('layer-size-field');
 const layerSizePicker = document.getElementById('layer-size');
+const shapeOption = document.getElementById('convert-shapes');
 let timer;
 let busy = false;
 let refreshing = false;
@@ -58,7 +59,7 @@ async function refresh() {
   refreshing = true;
   try {
     const receiver = await request('/target');
-    if (!receiver.canTargetComp) throw new Error('请刷新 AE 的 F2A 面板。');
+    if (!receiver.canTargetComp || !receiver.canConvertShapes) throw new Error('请刷新 AE 的 F2A 面板。');
     target = receiver;
   } catch (error) {
     target = null;
@@ -78,8 +79,10 @@ sendButton.addEventListener('click', async () => {
   const destination = choice(destinationPicker);
   const importAs = destination === 'footage' ? 'FOOTAGE' : choice(layerSizePicker);
   const compId = destination === 'current' ? receiver.id : 0;
+  const convertShapes = destination !== 'footage' && shapeOption.checked;
   let file;
   busy = sendButton.disabled = destinationPicker.disabled = layerSizePicker.disabled = true;
+  shapeOption.disabled = true;
   result.textContent = '正在发送图层…';
   try {
     const temporary = await storage.localFileSystem.getTemporaryFolder();
@@ -87,16 +90,19 @@ sendButton.addEventListener('click', async () => {
     await stage(current, file);
     let query = '/import?target=' + receiver.token + '&name=' + encodeURIComponent(current.name) + '&importAs=' + importAs;
     if (compId) query += '&compId=' + compId;
+    if (convertShapes) query += '&convertShapes=1';
     const data = await request(query, {
       method: 'POST', headers: {'Content-Type': 'application/octet-stream'},
       body: await file.read({format: storage.formats.binary}),
     });
-    result.textContent = (compId ? '已添加到「' : '已导入「') + (data.footage || data.composition) + '」';
+    const imported = (compId ? '已添加到「' : '已导入「') + (data.footage || data.composition) + '」';
+    result.textContent = convertShapes ? imported + (data.shapes ? ' · ' + data.shapes + ' 个形状' : ' · 无可转换形状') : imported;
   } catch (error) { result.textContent = error.message; }
   finally {
     if (file) await file.delete().catch(() => {});
     busy = false;
     destinationPicker.disabled = layerSizePicker.disabled = false;
+    shapeOption.disabled = false;
     await refresh();
   }
 });

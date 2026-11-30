@@ -9,10 +9,24 @@ const vm = require('node:vm');
 const {once} = require('node:events');
 const {create} = require('../client/photoshopBridge.js');
 const {start} = require('../client/mkBridgeServer.js');
+const {writePsd} = require('../scripts/psd/ag-psd.cjs');
 const {selectionTree, isolateCopy} = require('../photoshop/uxp/selection.js');
 const {files} = require('../scripts/package-dist.cjs');
 const activeCompMode = 'ACTIVE_COMP';
 const importModes = ['FOOTAGE', 'COMP', 'COMP_CROPPED_LAYERS'];
+
+function vectorPsd() {
+  const knots = [[10, 20], [40, 20], [40, 50], [10, 50]].map(([x, y]) => ({linked: true, points: [x, y, x, y, x, y]}));
+  const layer = {
+    name: '矩形', vectorFill: {type: 'color', color: {r: 255, g: 0, b: 0}},
+    vectorMask: {paths: [{operation: 'combine', fillRule: 'non-zero', knots}]},
+    vectorStroke: {
+      strokeEnabled: true, fillEnabled: true, lineWidth: {units: 'Points', value: 2}, resolution: 144,
+      lineAlignment: 'inside', lineJoinType: 'round', content: {type: 'color', color: {r: 0, g: 0, b: 255}},
+    },
+  };
+  return Buffer.from(writePsd({width: 100, height: 80, children: [layer]}));
+}
 
 async function checkSelection() {
   const leaf = id => ({id, kind: 'pixel'});
@@ -60,6 +74,7 @@ async function checkBridge() {
   psd.writeUInt16BE(1, 4);
   psd.writeUInt32BE(80, 14);
   psd.writeUInt32BE(90, 18);
+  const vector = vectorPsd();
   let job, rejectImport = false;
   const stored = [];
   const server = start({port: 0, onPhotoshop: create({
@@ -70,11 +85,24 @@ async function checkBridge() {
         return;
       }
       job = JSON.parse(script.slice(script.indexOf('F2APhotoshop.receive(') + 'F2APhotoshop.receive('.length, -1));
-      fs.readFile(job.file).then(bytes => {
-        assert.deepEqual(bytes, psd);
+      fs.readFile(job.file).then(async bytes => {
+        assert.deepEqual(bytes, job.shapeFile ? vector : psd);
+        if (job.shapeFile) {
+          assert.match(script, /host\/photoshop\/shapes\.jsx/);
+          const data = JSON.parse(await fs.readFile(job.shapeFile, 'utf8'));
+          const shape = data.layers[0].shape;
+          assert.equal(data.layers[0].name, '矩形');
+          assert.deepEqual(shape.fill, [1, 0, 0]);
+          assert.deepEqual(shape.stroke, [0, 0, 1]);
+          assert.equal(shape.strokeWidth, 4);
+          assert.equal(shape.strokeAlign, 'INSIDE');
+          assert.ok(shape.subpaths[0].closed);
+          assert.ok(Math.abs(shape.subpaths[0].verts[0][0] - 10) < 0.00001);
+        }
         const footage = job.importAs === 'FOOTAGE';
         const name = job.compId ? context.compName : footage ? '组.psd' : '组';
         const output = ['ok', encodeURIComponent(name), footage ? 'footage' : 'layers', footage ? 0 : 2];
+        if (job.shapeFile) output.push(1);
         callback(rejectImport ? 'error\t导入失败' : output.join('\t'));
       }).catch(error => callback('error\t' + encodeURIComponent(error.message)));
     },
@@ -92,12 +120,14 @@ async function checkBridge() {
     assert.match(destination.token, /^[0-9a-f]{64}$/);
     assert.deepEqual(destination.importModes, [activeCompMode, ...importModes]);
     assert.equal(destination.canTargetComp, true);
-    function submit(target, importAs, compId) {
+    assert.equal(destination.canConvertShapes, true);
+    function submit(target, importAs, compId, asShapes = false) {
       const query = new URLSearchParams({target, name: '组: 组合'});
       if (importAs !== undefined) query.set('importAs', importAs);
       if (compId !== undefined) query.set('compId', compId);
+      if (asShapes) query.set('convertShapes', '1');
       return fetch(url + '/import?' + query, {
-        method: 'POST', headers: {...headers, 'Content-Type': 'application/octet-stream'}, body: psd,
+        method: 'POST', headers: {...headers, 'Content-Type': 'application/octet-stream'}, body: asShapes ? vector : psd,
       });
     }
     context.projectFile = path.join(scratch, '另一项目.aep');
@@ -141,6 +171,10 @@ async function checkBridge() {
       assert.equal(path.basename(job.file), path.basename(delivered));
       assert.deepEqual(await imported.json(), importAs === 'FOOTAGE' ? {ok: true, footage: '组.psd', mode: 'footage'} : layered);
     }
+    const converted = await submit(destination.token, 'COMP', destination.id, true);
+    stored.push(job.file);
+    assert.deepEqual(await converted.json(), {ok: true, composition: context.compName, mode: 'layers', layers: 2, shapes: 1});
+    await assert.rejects(fs.access(job.shapeFile), {code:'ENOENT'});
     rejectImport = true;
     assert.equal((await submit(destination.token)).status, 400);
     await assert.rejects(fs.access(job.file), {code:'ENOENT'});
@@ -223,9 +257,10 @@ async function checkRestart() {
   await checkBridge();
   await checkNativeImport();
   await checkRestart();
-  for (const entry of ['photoshop/uxp/manifest.json', 'photoshop/uxp/transfer.js', 'host/photoshop/import.jsx']) {
+  for (const entry of ['photoshop/uxp/manifest.json', 'photoshop/uxp/transfer.js', 'client/photoshopShapes.js',
+    'host/photoshop/import.jsx', 'host/photoshop/shapes.jsx']) {
     assert.ok(files.includes(entry), entry);
   }
   assert.ok(files.every(entry => !entry.startsWith('photoshop/sdk/')));
-  console.log('PASS: Photoshop group selection, bridge restart, PSD storage and native AE import');
+  console.log('PASS: Photoshop selection, PSD import, vector paths and bridge restart');
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -19,10 +19,15 @@ var IMPORT_MODES = ['ACTIVE_COMP', 'FOOTAGE', 'COMP', 'COMP_CROPPED_LAYERS'];
 
 function create(options) {
   var busy = false;
-  var host = options.literal(path.join(options.extension, 'host/photoshop/import.jsx').replace(/\\/g, '/'));
-  function evaluate(call, expected) {
+  function loadScript(file) {
+    return '$.evalFile(new File(' + options.literal(path.join(options.extension, file).replace(/\\/g, '/')) + ')); ';
+  }
+  var host = loadScript('host/photoshop/import.jsx');
+  var shapes = 'if (typeof AEShapeBuilder === "undefined" || !AEShapeBuilder.addShapeGroup) {' +
+    loadScript('host/figma/aeShapeBuilder.jsx') + '} ' + loadScript('host/photoshop/shapes.jsx');
+  function evaluate(call, expected, loadShapes) {
     return new Promise(function (resolve, reject) {
-      options.evaluate('$.evalFile(new File(' + host + ')); F2APhotoshop.' + call, function (output) {
+      options.evaluate(host + (loadShapes ? shapes : '') + 'F2APhotoshop.' + call, function (output) {
         try {
           var fields = String(output || '').split('\t');
           if (fields[0] === 'error') throw new Error(decodeURIComponent(fields[1]));
@@ -52,6 +57,7 @@ function create(options) {
     var importAs = url.searchParams.get('importAs');
     if (importAs === null) importAs = 'COMP_CROPPED_LAYERS';
     if (IMPORT_MODES.indexOf(importAs) === -1) throw new Error('PSD 导入方式无效。');
+    var convertShapes = importAs !== 'FOOTAGE' && url.searchParams.get('convertShapes') === '1';
     var useActiveComp = importAs === 'ACTIVE_COMP' || url.searchParams.has('compId');
     var compId = useActiveComp ? Number(url.searchParams.get('compId')) : 0;
     if (useActiveComp && (!Number.isSafeInteger(compId) || compId <= 0 || importAs === 'FOOTAGE')) {
@@ -60,7 +66,7 @@ function create(options) {
     var name = (url.searchParams.get('name') || 'Photoshop').slice(0, 100);
     var assetName = filename(name, 'Photoshop', 100);
     busy = true;
-    var scratch, assetDir, asset, retained = false;
+    var scratch, shapeFile, assetDir, asset, retained = false;
     try {
       var destination = await target();
       var projectFile = destination.projectFile;
@@ -95,15 +101,28 @@ function create(options) {
       await fsp.copyFile(staging, asset, fs.constants.COPYFILE_EXCL);
       var job = {file: asset, projectFile: projectFile, importAs: importAs};
       if (compId) job.compId = compId;
-      var result = await evaluate('receive(' + options.literal(job) + ')', 'ok');
+      if (convertShapes) {
+        var data;
+        try { data = require('./photoshopShapes.js').readShapes(await fsp.readFile(staging)); }
+        catch (error) { console.warn('[Photoshop shapes]', error.message); }
+        if (data) {
+          shapeFile = path.join(scratch, 'shapes.json');
+          await fsp.writeFile(shapeFile, options.literal(data), 'utf8');
+          job.shapeFile = shapeFile;
+        }
+      }
+      var result = await evaluate('receive(' + options.literal(job) + ')', 'ok', !!shapeFile);
       retained = true;
       var importedName = decodeURIComponent(result[1]);
       if (result[2] === 'footage') return {ok: true, footage: importedName, mode: 'footage'};
-      return {ok: true, composition: importedName, mode: 'layers', layers: Number(result[3])};
+      var reply = {ok: true, composition: importedName, mode: 'layers', layers: Number(result[3])};
+      if (convertShapes) reply.shapes = Number(result[4]) || 0;
+      return reply;
     } finally {
       if (asset && !retained) await fsp.unlink(asset).catch(logCleanupError);
       if (assetDir && !retained) await fsp.rmdir(assetDir).catch(logCleanupError);
       if (scratch) {
+        if (shapeFile) await fsp.unlink(shapeFile).catch(logCleanupError);
         await fsp.unlink(path.join(scratch, 'selection.psd')).catch(logCleanupError);
         await fsp.rmdir(scratch).catch(logCleanupError);
       }
@@ -126,7 +145,7 @@ function create(options) {
       if (req.method === 'GET' && url.pathname === '/photoshop/target') {
         var destination = await target();
         send(res, 200, {id: destination.id, name: destination.name, token: targetToken(destination.projectFile),
-          importModes: IMPORT_MODES, canTargetComp: true});
+          importModes: IMPORT_MODES, canTargetComp: true, canConvertShapes: true});
       } else if (req.method === 'POST' && url.pathname === '/photoshop/import') {
         send(res, 200, await receive(req, url));
       } else send(res, 404, {error: '接口不存在。'});

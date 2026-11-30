@@ -14,6 +14,7 @@
     .field[hidden] { display: none; }
     .field sp-body { margin-bottom: 4px; }
     .field sp-dropdown { width: 100%; }
+    .field sp-checkbox { margin-top: 8px; }
     #result { margin-top: 8px; margin-bottom: 0; }
   </style>
 </head>
@@ -39,6 +40,7 @@
           <sp-menu-item data-value="COMP">PSD 画布大小</sp-menu-item>
         </sp-menu>
       </sp-dropdown>
+      <sp-checkbox id="convert-shapes">矢量转为形状图层</sp-checkbox>
     </div>
     <sp-button id="send" variant="cta" disabled>发送到 After Effects</sp-button>
     <sp-body id="result" role="status"></sp-body>

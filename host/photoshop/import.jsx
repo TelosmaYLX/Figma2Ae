@@ -17,8 +17,10 @@ var F2APhotoshop = (function () {
             encodeURIComponent(projectFile(project))].join('\t');
     }
 
-    function reply(kind, text, mode, count) {
-        return [kind, encodeURIComponent(text), mode || '', count || 0].join('\t');
+    function reply(kind, text, mode, count, shapes) {
+        var fields = [kind, encodeURIComponent(text), mode || '', count || 0];
+        if (shapes != null) fields.push(shapes);
+        return fields.join('\t');
     }
 
     function projectItemIds(project) {
@@ -45,15 +47,23 @@ var F2APhotoshop = (function () {
         }
     }
 
-    function appendLayers(source, destination) {
+    function convertShapes(comp, shapeFile, cropped) {
+        if (!shapeFile) return;
+        try { return F2APhotoshopShapes.convert(comp, shapeFile, cropped); }
+        catch (error) { return 0; } // The native PSD import can still be used.
+    }
+
+    function appendLayers(source, destination, shapeFile, cropped) {
         var count = source.numLayers;
         if (!count) throw Error('PSD 没有可导入的图层。');
         var before = destination.numLayers;
         var selected = destination.selectedLayers, selectedIndices = [];
+        var shapes;
         for (var s = 0; s < selected.length; s++) selectedIndices.push(selected[s].index);
         // Start the undo group after importFile, which manages its own undo history.
         app.beginUndoGroup('添加 Photoshop 图层');
         try {
+            shapes = convertShapes(source, shapeFile, cropped);
             fitDuration(source, destination.duration);
             // With an AE layer selected, copyToComp can insert above it instead of at the top.
             for (var n = 0; n < selectedIndices.length; n++) destination.layer(selectedIndices[n]).selected = false;
@@ -84,7 +94,7 @@ var F2APhotoshop = (function () {
                 for (var k = 0; k < selectedIndices.length; k++) destination.layer(selectedIndices[k] + inserted).selected = true;
             } finally { app.endUndoGroup(); }
         }
-        return reply('ok', destination.name, 'layers', count);
+        return reply('ok', destination.name, 'layers', count, shapes);
     }
 
     function receive(job) {
@@ -105,10 +115,17 @@ var F2APhotoshop = (function () {
             options.importAs = mode;
             if (destination) previousIds = projectItemIds(project);
             var item = project.importFile(options);
-            if (destination) return appendLayers(item, destination);
+            var cropped = mode === ImportAsType.COMP_CROPPED_LAYERS;
+            if (destination) return appendLayers(item, destination, job.shapeFile, cropped);
             if (mode === ImportAsType.FOOTAGE) return reply('ok', item.name, 'footage');
+            var shapes;
+            if (job.shapeFile) {
+                app.beginUndoGroup('转换 Photoshop 形状');
+                try { shapes = convertShapes(item, job.shapeFile, cropped); }
+                finally { app.endUndoGroup(); }
+            }
             item.openInViewer();
-            return reply('ok', item.name, 'layers', item.numLayers);
+            return reply('ok', item.name, 'layers', item.numLayers, shapes);
         } catch (error) {
             if (previousIds) removeImportedItems(project, previousIds);
             return reply('error', error.message || String(error));

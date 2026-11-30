@@ -2330,7 +2330,7 @@ var AEShapeBuilder = (function () {
     return out;
   }
 
-  return { withUndo: withUndo, build: build, buildText: createTextLayers, buildImages: buildImages, organize: organize,
+  return { withUndo: withUndo, addShapeGroup: addShapeGroup, build: build, buildText: createTextLayers, buildImages: buildImages, organize: organize,
     applyImageGrades: applyImageGrades,
     applyBackgroundBlurs: applyBackgroundBlurs,
     // Flat imports need the same z correction as precomposed ones, but without building groups.
