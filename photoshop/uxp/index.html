@@ -1,49 +1,57 @@
-<!-- Send is primary. Destination and layer size use Spectrum controls and host colors,
-     with 4px label spacing, 8px field spacing and 16px panel padding. -->
+<!-- Keep the primary action visible. Settings scroll when the dock is short.
+     Use Spectrum controls, host colors, and 4px and 8px gaps. -->
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
   <title>F2A</title>
   <style>
-    body { margin: 0; padding: 16px; color: var(--uxp-host-text-color, #e8e8e8); }
-    main { display: flex; flex-direction: column; align-items: stretch; }
-    sp-body { margin: 0 0 8px; }
+    body { margin: 0; color: var(--uxp-host-text-color, #e8e8e8); }
+    main { display: flex; flex-direction: column; height: 100%; box-sizing: border-box; padding: 8px 12px; }
+    .settings { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+    .settings > * { flex-shrink: 0; }
+    .actions { display: flex; flex-direction: column; flex-shrink: 0; margin-top: 8px; }
+    sp-body { margin: 0 0 4px; }
     #selection, #result { color: var(--uxp-host-text-color-secondary, #b5b5b5); }
     .field { display: flex; flex-direction: column; margin-bottom: 8px; }
+    .field:last-child { margin-bottom: 0; }
     .field[hidden] { display: none; }
-    .field sp-body { margin-bottom: 4px; }
     .field sp-dropdown { width: 100%; }
     .field sp-checkbox { margin-top: 8px; }
-    #result { margin-top: 8px; margin-bottom: 0; }
+    #result { margin-bottom: 4px; max-height: 48px; overflow-y: auto; }
+    #result:empty { display: none; }
   </style>
 </head>
 <body>
   <main>
-    <sp-body id="target">正在连接 After Effects…</sp-body>
-    <sp-body id="selection"></sp-body>
-    <div class="field">
-      <sp-body id="destination-label">导入到</sp-body>
-      <sp-dropdown id="destination" aria-labelledby="destination-label">
-        <sp-menu slot="options">
-          <sp-menu-item data-value="current" selected>当前合成</sp-menu-item>
-          <sp-menu-item data-value="new">新建合成</sp-menu-item>
-          <sp-menu-item data-value="footage">项目面板（素材）</sp-menu-item>
-        </sp-menu>
-      </sp-dropdown>
+    <div class="settings">
+      <sp-body id="target">正在连接 After Effects…</sp-body>
+      <sp-body id="selection"></sp-body>
+      <div class="field">
+        <sp-body id="destination-label">导入到</sp-body>
+        <sp-dropdown id="destination" aria-labelledby="destination-label">
+          <sp-menu slot="options">
+            <sp-menu-item data-value="current" selected>当前合成</sp-menu-item>
+            <sp-menu-item data-value="new">新建合成</sp-menu-item>
+            <sp-menu-item data-value="footage">项目面板（素材）</sp-menu-item>
+          </sp-menu>
+        </sp-dropdown>
+      </div>
+      <div class="field" id="layer-size-field">
+        <sp-body id="layer-size-label">图层尺寸</sp-body>
+        <sp-dropdown id="layer-size" aria-labelledby="layer-size-label">
+          <sp-menu slot="options">
+            <sp-menu-item data-value="COMP_CROPPED_LAYERS" selected>保留图层大小</sp-menu-item>
+            <sp-menu-item data-value="COMP">PSD 画布大小</sp-menu-item>
+          </sp-menu>
+        </sp-dropdown>
+        <sp-checkbox id="convert-shapes">矢量转为形状图层</sp-checkbox>
+      </div>
     </div>
-    <div class="field" id="layer-size-field">
-      <sp-body id="layer-size-label">图层尺寸</sp-body>
-      <sp-dropdown id="layer-size" aria-labelledby="layer-size-label">
-        <sp-menu slot="options">
-          <sp-menu-item data-value="COMP_CROPPED_LAYERS" selected>保留图层大小</sp-menu-item>
-          <sp-menu-item data-value="COMP">PSD 画布大小</sp-menu-item>
-        </sp-menu>
-      </sp-dropdown>
-      <sp-checkbox id="convert-shapes">矢量转为形状图层</sp-checkbox>
-    </div>
-    <sp-button id="send" variant="cta" disabled>发送到 After Effects</sp-button>
-    <sp-body id="result" role="status"></sp-body>
+    <footer class="actions">
+      <sp-body id="result" role="status"></sp-body>
+      <sp-button id="send" variant="cta" disabled>发送到 After Effects</sp-button>
+    </footer>
   </main>
   <script src="main.js"></script>
 </body>
