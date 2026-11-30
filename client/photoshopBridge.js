@@ -15,7 +15,7 @@ function send(res, status, value) {
 }
 
 var MAX_PSD_SIZE = 2 * 1024 * 1024 * 1024;
-var IMPORT_MODES = ['FOOTAGE', 'COMP', 'COMP_CROPPED_LAYERS'];
+var IMPORT_MODES = ['ACTIVE_COMP', 'FOOTAGE', 'COMP', 'COMP_CROPPED_LAYERS'];
 
 function create(options) {
   var busy = false;
@@ -35,7 +35,7 @@ function create(options) {
 
   async function target() {
     var fields = await evaluate('target()', 'target');
-    return decodeURIComponent(fields[3]);
+    return {id: Number(fields[1]), name: decodeURIComponent(fields[2]), projectFile: decodeURIComponent(fields[3])};
   }
 
   async function receive(req, url) {
@@ -52,13 +52,18 @@ function create(options) {
     var importAs = url.searchParams.get('importAs');
     if (importAs === null) importAs = 'COMP_CROPPED_LAYERS';
     if (IMPORT_MODES.indexOf(importAs) === -1) throw new Error('PSD 导入方式无效。');
+    var compId = importAs === 'ACTIVE_COMP' ? Number(url.searchParams.get('compId')) : 0;
     var name = (url.searchParams.get('name') || 'Photoshop').slice(0, 100);
     var assetName = filename(name, 'Photoshop', 100);
     busy = true;
     var scratch, assetDir, asset, retained = false;
     try {
-      var projectFile = await target();
+      var destination = await target();
+      var projectFile = destination.projectFile;
       if (targetToken(projectFile) !== token) throw new Error('AE 项目已切换，请重新发送。');
+      if (importAs === 'ACTIVE_COMP' && (!compId || destination.id !== compId)) {
+        throw new Error('AE 当前合成已切换，请重新发送。');
+      }
       scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'f2a-ps-ae-'));
       var staging = path.join(scratch, 'selection.psd');
       var bytes = 0;
@@ -84,7 +89,9 @@ function create(options) {
       assetDir = await fsp.mkdtemp(path.join(folder, 'PSD-'));
       asset = path.join(assetDir, assetName + '.psd');
       await fsp.copyFile(staging, asset, fs.constants.COPYFILE_EXCL);
-      var result = await evaluate('receive(' + options.literal({file: asset, projectFile: projectFile, importAs: importAs}) + ')', 'ok');
+      var job = {file: asset, projectFile: projectFile, importAs: importAs};
+      if (compId) job.compId = compId;
+      var result = await evaluate('receive(' + options.literal(job) + ')', 'ok');
       retained = true;
       var importedName = decodeURIComponent(result[1]);
       if (result[2] === 'footage') return {ok: true, footage: importedName, mode: 'footage'};
@@ -113,8 +120,8 @@ function create(options) {
     try {
       if (req.headers['x-f2a-photoshop'] !== '1') { send(res, 403, {error: '请从 Photoshop 的 F2A 面板发送。'}); return; }
       if (req.method === 'GET' && url.pathname === '/photoshop/target') {
-        var projectFile = await target();
-        send(res, 200, {id: 0, name: '', token: targetToken(projectFile), importModes: IMPORT_MODES});
+        var destination = await target();
+        send(res, 200, {id: destination.id, name: destination.name, token: targetToken(destination.projectFile), importModes: IMPORT_MODES});
       } else if (req.method === 'POST' && url.pathname === '/photoshop/import') {
         send(res, 200, await receive(req, url));
       } else send(res, 404, {error: '接口不存在。'});

@@ -11,6 +11,7 @@ const {create} = require('../client/photoshopBridge.js');
 const {start} = require('../client/mkBridgeServer.js');
 const {selectionTree, pruneCopy} = require('../photoshop/uxp/selection.js');
 const {files} = require('../scripts/package-dist.cjs');
+const activeCompMode = 'ACTIVE_COMP';
 const importModes = ['FOOTAGE', 'COMP', 'COMP_CROPPED_LAYERS'];
 
 async function checkSelection() {
@@ -21,6 +22,9 @@ async function checkSelection() {
   const partial = selectionTree(document, [11, 21]);
   assert.deepEqual(partial.map(node => node.keep), [true, true, true, false]);
   assert.deepEqual(partial[0].children.map(node => node.keep), [true, false]);
+  const additions = selectionTree(document, [10, 21], false);
+  assert.deepEqual(additions.map(node => node.keep), [true, true, false, false]);
+  assert.ok(additions[0].children.every(node => node.all));
   const wholeGroup = selectionTree(document, [10]);
   assert.deepEqual(wholeGroup.map(node => node.keep), [true, false, false, false]);
   assert.ok(wholeGroup[0].children.every(node => node.all));
@@ -28,6 +32,7 @@ async function checkSelection() {
   const passThrough = layer(10, {kind: 'group', blendMode: 'passThrough', layers: [adjustment, layer(11)]});
   const stack = {layers: [layer(100), passThrough, clipping, layer(101), layer(102, {visible: false})]};
   assert.deepEqual(selectionTree(stack, [10]).map(node => node.keep), [false, true, true, true, false]);
+  assert.deepEqual(selectionTree(stack, [10], false).map(node => node.keep), [false, true, false, false, false]);
   assert.ok(selectionTree({layers: [adjustment, layer(101)]}, [99])[1].all);
   const isolated = {...passThrough, blendMode: 'normal'};
   const selectedAdjustment = selectionTree({layers: [isolated, layer(101)]}, [99]);
@@ -47,7 +52,7 @@ async function checkSelection() {
 async function checkBridge() {
   const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'f2a-ps-bridge-test-'));
   const projectFile = path.join(scratch, '项目.aep');
-  const context = {projectFile};
+  const context = {projectFile, compId: 12, compName: '当前合成'};
   const psd = Buffer.alloc(30);
   psd.write('8BPS');
   psd.writeUInt16BE(1, 4);
@@ -59,14 +64,15 @@ async function checkBridge() {
     extension: path.resolve(__dirname, '..'), literal: JSON.stringify, imageFolder: () => '',
     evaluate(script, callback) {
       if (script.endsWith('.target()')) {
-        callback(['target', 0, '', encodeURIComponent(context.projectFile)].join('\t'));
+        callback(['target', context.compId, encodeURIComponent(context.compName), encodeURIComponent(context.projectFile)].join('\t'));
         return;
       }
       job = JSON.parse(script.slice(script.indexOf('F2APhotoshop.receive(') + 'F2APhotoshop.receive('.length, -1));
       fs.readFile(job.file).then(bytes => {
         assert.deepEqual(bytes, psd);
         const footage = job.importAs === 'FOOTAGE';
-        const output = ['ok', encodeURIComponent(footage ? '组.psd' : '组'), footage ? 'footage' : 'layers', footage ? 0 : 2];
+        const name = job.compId ? context.compName : footage ? '组.psd' : '组';
+        const output = ['ok', encodeURIComponent(name), footage ? 'footage' : 'layers', footage ? 0 : 2];
         callback(rejectImport ? 'error\t导入失败' : output.join('\t'));
       }).catch(error => callback('error\t' + encodeURIComponent(error.message)));
     },
@@ -79,12 +85,14 @@ async function checkBridge() {
     assert.equal((await fetch(url + '/target')).status, 403);
     const headers = {'X-F2A-Photoshop': '1'};
     const destination = await (await fetch(url + '/target', {headers})).json();
-    assert.equal(destination.id, 0);
+    assert.equal(destination.id, context.compId);
+    assert.equal(destination.name, context.compName);
     assert.match(destination.token, /^[0-9a-f]{64}$/);
-    assert.deepEqual(destination.importModes, importModes);
-    function submit(target, importAs) {
+    assert.deepEqual(destination.importModes, [activeCompMode, ...importModes]);
+    function submit(target, importAs, compId) {
       const query = new URLSearchParams({target, name: '组: 组合'});
       if (importAs !== undefined) query.set('importAs', importAs);
+      if (compId !== undefined) query.set('compId', compId);
       return fetch(url + '/import?' + query, {
         method: 'POST', headers: {...headers, 'Content-Type': 'application/octet-stream'}, body: psd,
       });
@@ -99,6 +107,16 @@ async function checkBridge() {
     assert.equal(unsupported.status, 400);
     assert.match((await unsupported.json()).error, /导入方式无效/);
     assert.equal(job, undefined);
+    context.compId = 13;
+    const switchedComp = await submit(destination.token, activeCompMode, destination.id);
+    assert.equal(switchedComp.status, 400);
+    assert.match((await switchedComp.json()).error, /当前合成已切换/);
+    assert.equal(job, undefined);
+    context.compId = destination.id;
+    const added = await submit(destination.token, activeCompMode, destination.id);
+    stored.push(job.file);
+    assert.deepEqual(await added.json(), {ok: true, composition: context.compName, mode: 'layers', layers: 2});
+    assert.deepEqual(job, {file: job.file, projectFile, importAs: activeCompMode, compId: destination.id});
     const response = await submit(destination.token);
     const delivered = job.file;
     stored.push(delivered);
@@ -144,7 +162,7 @@ async function checkNativeImport() {
     calls.push(options.importAs, options.file.fsName);
     return options.importAs === modes.FOOTAGE ? {name: 'Group 170.psd'} : imported;
   }};
-  const context = vm.createContext({app: {project}, File: class File { constructor(file) { this.fsName = file; } },
+  const context = vm.createContext({app: {project}, CompItem: class CompItem {}, File: class File { constructor(file) { this.fsName = file; } },
   ImportOptions: class ImportOptions {
     constructor(file) { this.file = file; }
     canImportAs(value) { return Object.values(modes).includes(value); }
@@ -152,6 +170,8 @@ async function checkNativeImport() {
   vm.runInContext(source, context);
   const host = context.F2APhotoshop;
   const job = {file: 'Group 170.psd', projectFile: 'Scene.aep'};
+  assert.match(decodeURIComponent(host.receive({...job, importAs: activeCompMode, compId: 12})), /^error\t.*当前合成已切换/);
+  assert.deepEqual(calls, []);
   for (const importAs of [undefined, ...importModes]) {
     const footage = importAs === 'FOOTAGE';
     const output = host.receive({...job, importAs});

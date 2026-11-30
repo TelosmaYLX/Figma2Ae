@@ -15,9 +15,9 @@ function selection() {
   };
 }
 
-async function stage(current, file) {
+async function stage(current, file, includeDependencies) {
   await core.executeAsModal(async () => {
-    const tree = selectionTree(current.document, current.ids);
+    const tree = selectionTree(current.document, current.ids, includeDependencies);
     const copy = await current.document.duplicate('F2A');
     try {
       await pruneCopy(copy.layers, tree);

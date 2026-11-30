@@ -6,13 +6,13 @@ const ADJUSTMENTS = new Set([
   'posterize', 'selectiveColor', 'threshold', 'vibrance',
 ]);
 
-function selectTree(layers, ids, withinSelection) {
+function selectTree(layers, ids, withinSelection, includeDependencies) {
   const tree = Array.from(layers, layer => {
     const all = withinSelection || ids.has(layer.id);
-    const children = layer.kind === 'group' ? selectTree(layer.layers, ids, all) : [];
+    const children = layer.kind === 'group' ? selectTree(layer.layers, ids, all, includeDependencies) : [];
     return {layer, all, children, keep: all || children.some(child => child.keep)};
   });
-  includeClippingStacks(tree);
+  if (includeDependencies) includeClippingStacks(tree);
   return tree;
 }
 
@@ -46,10 +46,10 @@ function includeAdjustmentBackdrops(tree, wholeGroup = false) {
   return needsBackdrop;
 }
 
-function selectionTree(document, ids) {
-  const tree = selectTree(document.layers, new Set(ids), false);
+function selectionTree(document, ids, includeDependencies = true) {
+  const tree = selectTree(document.layers, new Set(ids), false, includeDependencies);
   if (!tree.some(node => node.keep)) throw new Error('请选择要发送的 Photoshop 图层。');
-  includeAdjustmentBackdrops(tree);
+  if (includeDependencies) includeAdjustmentBackdrops(tree);
   return tree;
 }
 

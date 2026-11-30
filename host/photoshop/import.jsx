@@ -1,5 +1,10 @@
 /* Photoshop → AE using After Effects' native PSD importer. */
 var F2APhotoshop = (function () {
+    function activeComp(project) {
+        var item = project.activeItem;
+        return item instanceof CompItem ? item : null;
+    }
+
     function projectFile(project) {
         return project.file ? project.file.fsName : '';
     }
@@ -7,11 +12,71 @@ var F2APhotoshop = (function () {
     function target() {
         var project = app.project;
         if (!project) return reply('error', '请先打开 AE 项目。');
-        return ['target', 0, '', encodeURIComponent(projectFile(project))].join('\t');
+        var comp = activeComp(project);
+        return ['target', comp ? comp.id : 0, encodeURIComponent(comp ? comp.name : ''),
+            encodeURIComponent(projectFile(project))].join('\t');
     }
 
     function reply(kind, text, mode, count) {
         return [kind, encodeURIComponent(text), mode || '', count || 0].join('\t');
+    }
+
+    function projectItemIds(project) {
+        var ids = {};
+        for (var i = 1; i <= project.numItems; i++) ids[project.item(i).id] = true;
+        return ids;
+    }
+
+    function removeImportedItems(project, previousIds) {
+        var items = [];
+        for (var i = 1; i <= project.numItems; i++) {
+            var item = project.item(i);
+            if (!previousIds[item.id]) items.push(item);
+        }
+        for (var j = items.length - 1; j >= 0; j--) if (isValid(items[j])) items[j].remove();
+    }
+
+    function fitDuration(comp, duration) {
+        comp.duration = duration;
+        for (var i = 1; i <= comp.numLayers; i++) {
+            var layer = comp.layer(i);
+            if (layer.source instanceof CompItem) fitDuration(layer.source, duration);
+            layer.outPoint = duration;
+        }
+    }
+
+    function appendLayers(source, destination) {
+        var count = source.numLayers;
+        if (!count) throw Error('PSD 没有可导入的图层。');
+        var before = destination.numLayers;
+        // Start the undo group after importFile, which manages its own undo history.
+        app.beginUndoGroup('添加 Photoshop 图层');
+        try {
+            fitDuration(source, destination.duration);
+            // copyToComp prepends each layer and keeps its PSD canvas coordinates.
+            for (var i = count; i >= 1; i--) source.layer(i).copyToComp(destination);
+            for (var j = 1; j <= count; j++) {
+                var original = source.layer(j), layer = destination.layer(j);
+                if (original.parent) layer.setParentWithJump(destination.layer(original.parent.index));
+                if (original.hasTrackMatte) {
+                    if (typeof layer.setTrackMatte === 'function') {
+                        var matte = original.trackMatteLayer;
+                        var copiedMatte = destination.layer(matte.index);
+                        layer.setTrackMatte(copiedMatte, original.trackMatteType);
+                        copiedMatte.enabled = matte.enabled;
+                    } else layer.trackMatteType = original.trackMatteType;
+                }
+            }
+            source.remove();
+        } catch (error) {
+            while (destination.numLayers > before) {
+                var added = destination.layer(1);
+                added.locked = false;
+                added.remove();
+            }
+            throw error;
+        } finally { app.endUndoGroup(); }
+        return reply('ok', destination.name, 'layers', count);
     }
 
     function receive(job) {
@@ -19,17 +84,24 @@ var F2APhotoshop = (function () {
         if (!project || projectFile(project) !== job.projectFile) {
             return reply('error', 'AE 项目已切换，请重新发送。');
         }
+        var destination, previousIds;
+        if (job.importAs === 'ACTIVE_COMP') {
+            destination = activeComp(project);
+            if (!destination || destination.id !== job.compId) return reply('error', 'AE 当前合成已切换，请重新发送。');
+        }
         try {
             var options = new ImportOptions(new File(job.file));
-            var mode = ImportAsType[job.importAs || 'COMP_CROPPED_LAYERS'];
+            var mode = ImportAsType[destination ? 'COMP_CROPPED_LAYERS' : (job.importAs || 'COMP_CROPPED_LAYERS')];
             if (!mode || !options.canImportAs(mode)) throw Error('AE 无法按所选方式导入 PSD。');
             options.importAs = mode;
-            // importFile manages its own undo history and resets any script undo group.
+            if (destination) previousIds = projectItemIds(project);
             var item = project.importFile(options);
+            if (destination) return appendLayers(item, destination);
             if (mode === ImportAsType.FOOTAGE) return reply('ok', item.name, 'footage');
             item.openInViewer();
             return reply('ok', item.name, 'layers', item.numLayers);
         } catch (error) {
+            if (previousIds) removeImportedItems(project, previousIds);
             return reply('error', error.message || String(error));
         }
     }
