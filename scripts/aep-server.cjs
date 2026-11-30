@@ -59,9 +59,9 @@ function start(options = {}) {
     if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
     if (req.method === 'GET' && req.url === '/health') {
       res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({service: 'f2a-aep', version: 3, aeVersions: AE_VERSIONS, preserveImageFilters: true, preserveBackgroundBlur: true, singleLayerLabel: true, webExport: true, psdExport: true})); return;
+      res.end(JSON.stringify({service: 'f2a-aep', version: 3, aeVersions: AE_VERSIONS, preserveImageFilters: true, preserveBackgroundBlur: true, singleLayerLabel: true, webExport: true, psdExport: true, photoshopInsert: true})); return;
     }
-    if (req.method !== 'POST' || !['/export', '/export-web', '/export-psd', '/open-directory', '/open-preview'].includes(req.url)) { res.writeHead(404); res.end(); return; }
+    if (req.method !== 'POST' || !['/export', '/export-web', '/export-psd', '/send-photoshop', '/open-directory', '/open-preview'].includes(req.url)) { res.writeHead(404); res.end(); return; }
     try {
       const parts = [];
       let bytes = 0;
@@ -119,6 +119,12 @@ function start(options = {}) {
         res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
         res.end(JSON.stringify(result));
         if (!options.quiet && !result.cancelled) console.log('PSD: ' + result.file + ' (' + result.totalMs + ' ms)');
+        return;
+      }
+      if (req.url === '/send-photoshop') {
+        const result = await enqueue(() => loadPsd().sendPsdToPhotoshop(body.packet, options));
+        res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
+        res.end(JSON.stringify(result));
         return;
       }
       const result = await enqueue(async () => {

@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 const { execFileSync } = require('node:child_process');
-const { privacyIssues } = require('../scripts/package-dist.cjs');
+const { files: packageFiles, privacyIssues } = require('../scripts/package-dist.cjs');
 const { start: startAepServer } = require('../scripts/aep-server.cjs');
 const { initializeCanvas, readPsd } = require('../scripts/psd/ag-psd.cjs');
 const { buildPsdBuffer } = require('../scripts/psd/writer.cjs');
@@ -242,10 +242,13 @@ async function checkImagePlacement() {
   await checkImagePlacement();
   // 1. Markup, lightweight UI, zero duplicate backend, and privacy cleanliness
   const aepIdx = uiHtml.indexOf('id="export-aep"');
+  const sendIdx = uiHtml.indexOf('id="send-photoshop"');
   const psdIdx = uiHtml.indexOf('id="export-psd"');
   const webIdx = uiHtml.indexOf('id="export-web"');
   assert.ok(aepIdx > 0 && psdIdx > 0 && webIdx > 0);
   assert.ok(aepIdx < psdIdx && psdIdx < webIdx, 'export-psd sits above export-web and below export-aep');
+  assert.ok(aepIdx < sendIdx && sendIdx < psdIdx, 'Photoshop send sits beside PSD export');
+  assert.ok(packageFiles.includes('scripts/psd/insert-photoshop.jsx'));
   assert.equal((uiHtml.match(/<script>/g) || []).length, 1);
   assert.equal((uiHtml.match(/<\/script>/g) || []).length, 1);
   assert.ok(uiHtml.length < 80000, 'ui.html must stay lightweight (PSD writer lives in shared Node backend)');
@@ -259,6 +262,7 @@ async function checkImagePlacement() {
     'scripts/export-psd.cjs',
     'scripts/psd/writer.cjs',
     'scripts/psd/ag-psd.cjs',
+    'scripts/psd/insert-photoshop.jsx',
     'scripts/openpencil-export.cjs',
   ]) {
     const buf = fs.readFileSync(path.join(root, rel));
@@ -290,6 +294,8 @@ async function checkImagePlacement() {
   // 3. Shared aep-server.cjs + real Figma UI + real code.js end-to-end PSD export
   const tmpRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'f2a-psd-test-'));
   const openedDirs = [];
+  const photoshopTransfers = [];
+  let activePhotoshopDocument = '设计稿.psd';
   let pickIndex = 0;
   const pickPlan = [
     name => path.join(tmpRoot, name + '.psd'),
@@ -302,6 +308,18 @@ async function checkImagePlacement() {
     port: 0,
     quiet: true,
     choosePsdDestination: async ({ name }) => pickPlan[pickIndex++](name),
+    insertPsdInPhotoshop: async file => {
+      photoshopTransfers.push(file);
+      if (!activePhotoshopDocument) throw new Error('请先在 Photoshop 中打开目标文档。');
+      const data = await fsp.readFile(file);
+      const transfer = readPsd(new Uint8Array(data), {skipLayerImageData: true, skipCompositeImageData: true, skipThumbnail: true});
+      assert.equal(transfer.children.length, 1);
+      const group = transfer.children[0];
+      assert.equal(group.blendMode, 'pass through');
+      assert.ok(group.children.some(layer => layer.name === 'Title' && layer.text?.text === 'HELLO世界'));
+      assert.ok(group.children.every(layer => !layer.name.includes('原图对照')));
+      return activePhotoshopDocument;
+    },
     openDirectory: async dir => { openedDirs.push(dir); },
   });
 
@@ -313,6 +331,7 @@ async function checkImagePlacement() {
     const health = await (await fetch('http://127.0.0.1:' + port + '/health')).json();
     assert.equal(health.service, 'f2a-aep');
     assert.equal(health.psdExport, true);
+    assert.equal(health.photoshopInsert, true);
 
     const h = createFullHarness(port);
 
@@ -525,6 +544,31 @@ async function checkImagePlacement() {
     const msg4 = await waitForDone(h.elements, msg3);
     assert.equal(msg4, '已取消导出。');
     assert.equal(h.elements['open-aep-folder'].hidden, true);
+    assert.equal(photoshopTransfers.length, 0);
+
+    h.elements['text-mode'].value = 'editable';
+    h.elements['raster-vector-shapes'].checked = false;
+    h.elements['organize'].checked = false;
+    h.elements['send-photoshop'].onclick();
+    assert.equal(h.elements['send-photoshop'].disabled, true);
+    const sent = await waitForDone(h.elements, msg4);
+    assert.equal(sent, '已放入「设计稿.psd」。');
+    assert.equal(h.elements['send-photoshop'].disabled, false);
+    assert.equal(h.elements['open-aep-folder'].hidden, true);
+    assert.equal(h.elements['open-web-preview'].hidden, true);
+    const sendSettings = h.uiPosts.filter(message => message.type === 'ship-selection').at(-1);
+    assert.equal(sendSettings.target, 'psd');
+    assert.equal(sendSettings.skipReferences, true);
+    assert.equal(pickIndex, pickPlan.length, 'Photoshop send does not ask for a PSD path');
+    assert.equal(photoshopTransfers.length, 1);
+    assert.equal(fs.existsSync(path.dirname(photoshopTransfers[0])), false);
+
+    activePhotoshopDocument = '';
+    h.elements['send-photoshop'].onclick();
+    assert.equal(await waitForDone(h.elements, sent), '请先在 Photoshop 中打开目标文档。');
+    assert.equal(h.elements.msg.className.trim(), 'msg err');
+    assert.equal(photoshopTransfers.length, 2);
+    assert.equal(fs.existsSync(path.dirname(photoshopTransfers[1])), false);
 
     // 4. OpenPencil CLI (--format psd) shares the exact same export-psd.cjs backend!
     const opCliOut = path.join(tmpRoot, 'openpencil-cli.psd');
@@ -571,7 +615,7 @@ async function checkImagePlacement() {
     assert.equal(parsedCli.children[1].name, 'OpenPencilFrame_原图对照');
     assert.equal(parsedCli.children[1].hidden, true);
 
-    console.log('PASS: shared aep-server + Figma UI + OpenPencil CLI PSD export tests (' + bytes1.length + ' bytes valid 8BPS PSD)');
+    console.log('PASS: Figma and OpenPencil PSD export, Photoshop document insertion and cleanup');
   } finally {
     await new Promise(resolve => server.close(resolve));
     await fsp.rm(tmpRoot, { recursive: true, force: true });

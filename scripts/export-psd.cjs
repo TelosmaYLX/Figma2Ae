@@ -51,6 +51,45 @@ async function exportPsd(packet, outputPath, options = {}) {
   return writePsdFile(packet, finalFile, options);
 }
 
+async function insertPsdInPhotoshop(file) {
+  const script = await fs.readFile(path.join(__dirname, 'psd/insert-photoshop.jsx'), 'utf8');
+  const powershell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+  const command = [
+    "$ErrorActionPreference = 'Stop'",
+    '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)',
+    '$photoshop = New-Object -ComObject Photoshop.Application',
+    '$photoshop.DoJavaScript($env:F2A_PHOTOSHOP_JSX, @($env:F2A_PHOTOSHOP_PSD))',
+  ].join('\r\n');
+  let documentName;
+  try {
+    const {stdout} = await run(powershell, ['-NoProfile', '-NonInteractive', '-STA', '-Command', command], {
+      windowsHide: true, timeout: 60000,
+      env: {...process.env, F2A_PHOTOSHOP_JSX: script, F2A_PHOTOSHOP_PSD: file},
+    });
+    documentName = stdout.trim();
+  } catch (cause) {
+    throw new Error('无法将图层放入 Photoshop。', {cause});
+  }
+  if (!documentName) throw new Error('请先在 Photoshop 中打开目标文档。');
+  return documentName;
+}
+
+async function sendPsdToPhotoshop(packet, options = {}) {
+  if (process.platform !== 'win32' && !options.insertPsdInPhotoshop) {
+    throw new Error('发送到 Photoshop 需要 Windows。');
+  }
+  const directory = await fs.mkdtemp(path.join(path.resolve(options.tempRoot || os.tmpdir()), 'f2a-photoshop-'));
+  const file = path.join(directory, 'transfer.psd');
+  try {
+    await writePsdFile(packet, file, {photoshopTransfer: true});
+    const documentName = await (options.insertPsdInPhotoshop || insertPsdInPhotoshop)(file);
+    return {documentName};
+  } finally {
+    await fs.rm(file, {force: true});
+    await fs.rmdir(directory);
+  }
+}
+
 async function publishPsd(packet, destinationFor, options = {}) {
   const temporary = await fs.mkdtemp(path.join(path.resolve(options.tempRoot || os.tmpdir()), 'f2a-psd-'));
   try {
@@ -98,4 +137,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { exportPsd, publishPsd, choosePsdDestination };
+module.exports = { exportPsd, publishPsd, choosePsdDestination, sendPsdToPhotoshop };

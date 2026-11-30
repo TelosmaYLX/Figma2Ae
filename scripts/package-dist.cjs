@@ -47,7 +47,7 @@ const files = [
     'figma_grade.py', 'figma-image-grade-effect.bin', 'figma_blur.py', 'figma-background-blur-effect.bin',
     'render_preview.py', 'image-grade-effects.bin'].map(f => 'scripts/aep/' + f),
   ...['writer.cjs', 'choose-web-destination.ps1'].map(f => 'scripts/web/' + f),
-  ...['writer.cjs', 'ag-psd.cjs'].map(f => 'scripts/psd/' + f),
+  ...['writer.cjs', 'ag-psd.cjs', 'insert-photoshop.jsx'].map(f => 'scripts/psd/' + f),
 ];
 
 function privacyIssues(buffer, identifiers) {
