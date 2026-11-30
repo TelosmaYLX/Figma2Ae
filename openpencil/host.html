@@ -236,7 +236,7 @@
     </div>
     <div class="op-font-panel" id="op-font-panel" hidden>
       <p class="op-font-title">安装字体</p>
-      <p class="op-font-hint">文档文字里的 @font-face 会直接使用；其余字体联网匹配，也可选择 CSS / HTML（字体 URL 需完整）。</p>
+      <p class="op-font-hint">FIG 只保存字体名，不保存字体文件或链接。可联网匹配，或选择含 @font-face 的 CSS / HTML（字体 URL 需完整）。</p>
       <div class="op-font-actions">
         <button class="op-btn op-font-primary" id="op-font-provider" type="button">按文档字体安装</button>
         <button class="op-btn" id="op-font-file" type="button">选择 CSS / HTML</button>
@@ -366,7 +366,7 @@
   async function installDocumentFonts() {
     if (fontBusy) return;
     setFontBusy(true);
-    setFontStatus('正在读取文档字体与 @font-face…', '');
+    setFontStatus('正在匹配、下载并安装字体…', '');
     try {
       const result = await postFontInstall({});
       setFontStatus(fontResultMessage(result), fontResultTone(result));
