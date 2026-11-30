@@ -559,6 +559,22 @@ async function testCodeJsCompatibility() {
   const deferred = messages.filter(m => m.type === 'image-deferred');
   assert.equal(deferred.length, 2, 'Both IMAGE fills should be deferred without rasterizing identity imageTransform');
   assert.deepEqual(ship.referenceIds, ['1:1']);
+
+  const scaledPhoto = scene.nodes.get('1:11');
+  scaledPhoto.width = 60;
+  scaledPhoto.absoluteBoundingBox.width = scaledPhoto.absoluteRenderBounds.width = 60;
+  messages.length = 0;
+  await ctx.exportSelectionSVG(true, true, true, true, true, false, {
+    target: 'aep', matchSourceRendering: true, skipReferences: true, deferHashImages: true,
+  });
+  const fidelityShip = messages.find(m => m.type === 'ship');
+  assert.ok(fidelityShip, JSON.stringify(messages.filter(m => m.type === 'error')));
+  assert.ok(!fidelityShip.nodes.some(n => n.sourceId === '1:14'), 'Keep the dashed shape as an independent PNG');
+  const rasterized = messages.filter(m => m.type === 'image-chunk' && m.seq === 0).map(m => m.meta);
+  assert.ok(rasterized.some(m => m.sourceId === '1:14' && m.rasterScale === 1));
+  assert.ok(rasterized.some(m => m.sourceId === '1:11' && m.rasterScale === 1 && m.matte === null));
+  assert.deepEqual(messages.filter(m => m.type === 'image-deferred').map(m => m.meta.sourceId), ['1:12'],
+    'A pixel-aligned 1:1 image must retain its original footage');
   console.log('PASS: code.js OpenPencil compatibility (ROUNDED_RECTANGLE, imageTransform, text GROUP outline, deferred images)');
 }
 
@@ -642,7 +658,8 @@ async function testClientAndRunnerAndExport() {
     // Deduplication check: 2 IMAGE nodes share 'hash-banner', so eval calls should be 1 (main) + 1 (hash) + 1 (reference) = 3!
     const evalCalls = mock.calls.filter(c => c.command === 'eval');
     assert.equal(evalCalls.length, 3, 'Expected 3 staged eval RPCs (extract + 1 unique image hash + 1 reference), got ' + evalCalls.length);
-    assert.equal(exported.packet.images.length, 4, '2 deferred photo fills + 1 shadow + 1 reference');
+    assert.equal(exported.packet.images.length, 5, '2 deferred photo fills + dashed shape + shadow + reference');
+    assert.ok(exported.packet.images.some(im => im.sourceId === '1:14' && im.rasterScale === 1));
     assert.ok(exported.packet.images.every(im => !im.shadowBase), 'Headless shadow extraction must clear shadowBase');
     assert.ok(exported.packet.images.some(im => im.reference), 'Reference image must be appended');
     assert.equal(exported.packet.images.find(im => im.sourceId === '1:12').flipY, true, 'Deferred OpenPencil images preserve mirrored transforms');
@@ -796,7 +813,7 @@ async function testClientAndRunnerAndExport() {
       assert.equal(aepRes.result.name, 'Main Banner');
       assert.equal(aepRes.result.duration, 8);
       assert.equal(aepRes.result.frameRate, 24);
-      assert.equal(aepRes.result.images.length, 4);
+      assert.equal(aepRes.result.images.length, 5);
 
       // Host HTML + Health + WebSocket panel round-trip + topmost toggle
       const html = await fetch('http://127.0.0.1:' + bridgePort + '/').then(r => r.text());

@@ -36,6 +36,7 @@ function fixture(allText=false,offset={x:-321.5,y:4008}){
     originals.push(shape);return shape;
   }
   const filled=dashed('Rectangle 7',30,30,{fills:fill,opacity:.6,strokeAlign:'INSIDE'});
+  filled.fills = [{type:'SOLID',color:{r:1,g:0,b:0}}, {type:'SOLID',color:{r:0,g:1,b:0}}, ...fill];
   const empty=dashed('Border only',160,30,{strokeAlign:'OUTSIDE'});
   const line=dashed('Round line',30,130,{type:'LINE',height:0,fillGeometry:[],vectorPaths:[{data:'M0 0H80',windingRule:'NONZERO'}],strokeCap:'ROUND'});
   const rotated=dashed('Rotated',160,130,{absoluteTransform:[[.866,-.5,160],[.5,.866,130]],strokeWeight:.6666666865348816});
@@ -69,8 +70,9 @@ async function collect(){
   assert.deepEqual(f.h.figma.currentPage.selection,[f.root]);
   assert.ok(packet.nodes.filter(n=>n.name!=='Solid style'&&n.name!=='mask').every(n=>!n.dash&&!n.strokes.length));
   const model=normalize(packet),filled=model.shapes.find(s=>s.name==='Rectangle 7');
-  assert.ok(filled.prim&&filled.extraPaints.some(p=>p.subpaths.length===10));
-  assert.equal(filled.opacity,.6);assert.equal(filled.fillOpacity,.4);assert.equal(filled.extraPaints[0].opacity,.8);
+  assert.ok(filled.prim&&filled.extraPaints.some(p=>p.subpaths?.length===10));
+  assert.equal(filled.opacity,.6);assert.equal(filled.fillOpacity,.4);
+  assert.equal(filled.extraPaints.find(p=>p.subpaths).opacity,.8);
   assert.ok(model.shapes.find(s=>s.name==='Solid style').layerStroke);
   assert.ok(model.shapes.find(s=>s.name==='Masked dash').maskId);
   assert.ok(!model.shapes.find(s=>s.name==='Thin inside').layerStroke);

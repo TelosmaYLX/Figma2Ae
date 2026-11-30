@@ -631,7 +631,7 @@ function _shouldRasterVectorShape(n) {
     !paints.some(function (paint) { return paint.type === 'IMAGE'; });
 }
 
-function _collectRasterCandidates(root, organize) {
+function _collectRasterCandidates(root, organize, matchSourceRendering) {
   var out = [];
   _rasterByNode = {};
   _independentMasks = {};
@@ -695,6 +695,13 @@ function _collectRasterCandidates(root, organize) {
       var localEffects = visibleEffects.filter(function (e) { return e.type !== 'DROP_SHADOW'; });
       if (_isContainer(n) && localEffects.length && !organize) throw _layerError(n, '图层「' + n.name + '」的组效果需要启用预合成');
       if (!_isContainer(n) && n.type !== 'TEXT' && localEffects.length) { add(n); return; }
+    }
+    // OpenPencil's outlineStroke drops dashes, and strokeGeometry can use a
+    // different phase or an unclipped band. Keep the affected shape on its own layer.
+    if (matchSourceRendering && !_isContainer(n) && n.type !== 'TEXT' && !n.isMask &&
+        n.dashPattern && n.dashPattern.length && _needsStrokeOutline(n)) {
+      _requireRasterOption(n, 'paints', '的虚线描边需要转为图片以保留外观');
+      add(n); return;
     }
     // Filters are part of the image paint. Bake a container's fill stack independently so its
     // own stroke, child artwork, effects and masks still go through their usual export paths.
@@ -1501,6 +1508,19 @@ function _freshNodeBounds(n, rasterOnly) {
   return { x: minx, y: miny, w: Math.max(1, maxx - minx), h: Math.max(1, maxy - miny) };
 }
 
+function _aepCanvasBounds(node) {
+  var layout = node.absoluteBoundingBox;
+  if (node.clipsContent === true) return layout;
+  var bounds = _freshNodeBounds(node, false);
+  // Expand on the layout's pixel grid so existing footage and raster references
+  // stay aligned even when the selection sits at fractional document coordinates.
+  var left = Math.floor(bounds.x - layout.x + 1e-6);
+  var top = Math.floor(bounds.y - layout.y + 1e-6);
+  return { x: layout.x + left, y: layout.y + top,
+    width: Math.ceil(bounds.x + bounds.w - layout.x - 1e-6) - left,
+    height: Math.ceil(bounds.y + bounds.h - layout.y - 1e-6) - top };
+}
+
 function _containerOwnBounds(n) {
   var b = n && n.absoluteBoundingBox;
   if (!b) return null;
@@ -1943,6 +1963,7 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
     node = copies.length === 1 ? copies[0] : figma.group(copies, workspace);
     if (copies.length > 1) { node.name = 'f2a Export'; _temporaryExportRoot = node; }
     if (options.enableClip === false) _disableExportClipping(node, disabledClips);
+    var aepBounds = _directAep ? _aepCanvasBounds(node) : null;
     if (typeof node.exportAsync !== 'function') {
       return failure(new Error('此图层类型无法导出为 SVG。'));
     }
@@ -1963,9 +1984,10 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
     }
     _subtreeFlagsByNode = {};
     var blendBake = _mergeBlends ? await _bakeBlendStacks(node, !!organize) : { images: [], stats: null };
-    var rasterCandidates = _collectRasterCandidates(node, !!organize);
+    var matchSourceRendering = options.matchSourceRendering === true;
+    var rasterCandidates = _collectRasterCandidates(node, !!organize, matchSourceRendering);
     var shadowImages = _rasterOptions.effects ? await _bakeEditableShadows(node, !!organize) : [];
-    if (shadowImages.length) rasterCandidates = _collectRasterCandidates(node, !!organize);
+    if (shadowImages.length) rasterCandidates = _collectRasterCandidates(node, !!organize, matchSourceRendering);
     var maskImages = await _bakeIndependentMasks(node, !!organize);
     var rasterFillByNode = {};
     rasterCandidates.forEach(function (candidate) { if (candidate.fillOnly) rasterFillByNode[candidate.node.id] = true; });
@@ -1978,7 +2000,8 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
     var texts = collectTexts(node, { x: 0, y: 0 }, node.id, !!organize, !!useNodes);
     if ((_webTarget || options.target === 'psd') && texts.length) await _resolveWebTextAutoLineHeight(texts, workspace);
     var effects = collectEffects(node, { x: 0, y: 0 });
-    var images = await collectImages(node, node.id, !!organize, rasterFillByNode);
+    var matchImageSampling = matchSourceRendering && _rasterOptions.imageCrops && !_bicubicExport;
+    var images = await collectImages(node, node.id, !!organize, rasterFillByNode, matchImageSampling);
     images = images.concat(blendBake.images, shadowImages, maskImages);
     for (var rci = 0; rci < rasterCandidates.length; rci++) {
       var candidate = rasterCandidates[rci], rn = candidate.node;
@@ -2171,10 +2194,10 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
       // can grow and would otherwise shift the entire board (this board moved +329,-88 px).
       try { var rb2 = node.absoluteRenderBounds; if (rb2 && typeof rb2.x === 'number') origin = { x: rb2.x, y: rb2.y }; } catch (erb2) {}
     }
-    if (rootBounds) {
-      // Match the origin used when the entire marked frame is imported.
-      if (!useNodes) { svgShift.x += rootBounds.x - origin.x; svgShift.y += rootBounds.y - origin.y; }
-      origin = { x: rootBounds.x, y: rootBounds.y };
+    var canvasBounds = rootBounds || aepBounds;
+    if (canvasBounds) {
+      if (!useNodes) { svgShift.x += canvasBounds.x - origin.x; svgShift.y += canvasBounds.y - origin.y; }
+      origin = { x: canvasBounds.x, y: canvasBounds.y };
     }
     // Node mode collects absolute coordinates; re-base them on the frame exactly like the
     // other channels, so shapes, text and pictures all share one origin.
@@ -2217,7 +2240,7 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
 
     if (_preserveBackgroundBlur) _bindBackgroundBlurs(containers || [], nodeShapes, images, origin);
     _stripOwnerTags(nodeShapes); _stripOwnerTags(texts); _stripOwnerTags(images);
-    var frame = rootBounds || bbox;
+    var frame = canvasBounds || bbox;
     var newComp = options.target === 'ae';
     var frameSize = { width: frame.width, height: frame.height };
     if (newComp && !rootBounds && (originals.length !== 1 || originals[0].type !== 'FRAME')) {
@@ -2855,7 +2878,19 @@ function _imagePaintMeta(n, f, rootId, organize, editable) {
     rotation: _rotOf(n), flipY: flipY, matte: needsMatte ? m : null
   };
 }
-async function collectImages(root, rootId, organize, rasterFillByNode) {
+async function _imageNeedsSourceSampling(im) {
+  var size = await figma.getImageByHash(im.hash).getSizeAsync();
+  var scale = im.scaleMode === 'FIT' ? Math.min(im.cw / size.width, im.ch / size.height) :
+    Math.max(im.cw / size.width, im.ch / size.height);
+  var quarterTurns = Math.round(im.rotation / 90);
+  var sideways = quarterTurns % 2 !== 0;
+  var x = im.cx - (sideways ? size.height : size.width) / 2 - _rasterOrigin.x;
+  var y = im.cy - (sideways ? size.width : size.height) / 2 - _rasterOrigin.y;
+  return Math.abs(scale - 1) > 1e-6 || Math.abs(im.rotation - quarterTurns * 90) > 1e-6 ||
+    Math.abs(x - Math.round(x)) > 1e-3 || Math.abs(y - Math.round(y)) > 1e-3;
+}
+
+async function collectImages(root, rootId, organize, rasterFillByNode, matchImageSampling) {
   // METADATA ONLY. Bytes are fetched later, ONE image at a time (shipImages) — holding every
   // photo in the plugin VM at once is what blew its memory cap.
   var out = [];
@@ -2870,7 +2905,14 @@ async function collectImages(root, rootId, organize, rasterFillByNode) {
         for (var i = 0; i < n.fills.length; i++) {
           var f = n.fills[i];
           if (f.type !== 'IMAGE' || f.visible === false || !f.imageHash) continue;
-          out.push(_imagePaintMeta(n, f, rootId, organize, false));
+          var im = _imagePaintMeta(n, f, rootId, organize, false);
+          if (matchImageSampling && !im.preserveSource && (im.scaleMode === 'FILL' || im.scaleMode === 'FIT') &&
+              (!f.blendMode || f.blendMode === 'NORMAL') && await _imageNeedsSourceSampling(im)) {
+            im = _rasterFillMeta(n, root, organize);
+            im.paints = [f];
+            im.name = n.name;
+          }
+          out.push(im);
           break;                                              // one picture per node
         }
       }

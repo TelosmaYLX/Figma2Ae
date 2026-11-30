@@ -280,8 +280,6 @@ class Writer:
                 self.fail('stroke-dash', item, '暂不支持虚线描边')
         else:
             p['ADBE Vector Fill Rule'].value = (geometry if geometry is not None else item).get('fillRule', 1)
-        if geometry is not None:
-            group.move_to(0)
 
     @staticmethod
     def stroke_style(layer, stroke, fill_opacity=None):
@@ -377,17 +375,21 @@ class Writer:
             self.paint(root, item, 'fill', [1, 1, 1], None)
             self.center_anchor(layer, self.shape_rect(item))
             return layer
-        for paint in item.get('extraPaints') or []:
-            if paint.get('under'):
-                self.paint(root, item, paint['kind'], paint.get('color'), paint.get('gradient'), paint.get('opacity', 1))
-        if item.get('fill') is not None or item.get('gradient'):
-            self.paint(root, item, 'fill', item.get('fill'), item.get('gradient'), item.get('fillOpacity', 1))
-        if (item.get('stroke') is not None or item.get('strokeGradient')) and item.get('strokeWidth', 1) > 0:
-            self.paint(root, item, 'stroke', item.get('stroke'), item.get('strokeGradient'), item.get('strokeOpacity', 1))
-        for paint in item.get('extraPaints') or []:
+        # AE draws the first Contents group on top. The shared model lists extra
+        # paints bottom-first and tags the ones below the main fill.
+        extra_paints = item.get('extraPaints') or []
+        for paint in reversed(extra_paints):
             if not paint.get('under'):
                 self.paint(root, item, paint['kind'], paint.get('color'), paint.get('gradient'),
                            paint.get('opacity', 1), paint.get('width'), geometry=paint if paint.get('subpaths') else None)
+        if (item.get('stroke') is not None or item.get('strokeGradient')) and item.get('strokeWidth', 1) > 0:
+            self.paint(root, item, 'stroke', item.get('stroke'), item.get('strokeGradient'), item.get('strokeOpacity', 1))
+        if item.get('fill') is not None or item.get('gradient'):
+            self.paint(root, item, 'fill', item.get('fill'), item.get('gradient'), item.get('fillOpacity', 1))
+        for paint in reversed(extra_paints):
+            if paint.get('under'):
+                self.paint(root, item, paint['kind'], paint.get('color'), paint.get('gradient'),
+                           paint.get('opacity', 1))
         stroke_scale = self.stroke_style(layer, item.get('layerStroke'), item.get('layerFillOpacity'))
         self.center_anchor(layer, self.shape_rect(item))
         layer = self.scale_stroke_layer(layer, stroke_scale)
