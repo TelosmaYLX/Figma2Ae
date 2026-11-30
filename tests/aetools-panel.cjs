@@ -49,7 +49,7 @@ async function check() {
     createDocumentFragment: element,
   };
   const script = fs.readFileSync(path.join(__dirname, '../client/aeToolsPanel.js'), 'utf8');
-  const storage = new Map();
+  const storage = new Map([['f2a.aeToolsPage', 'tabQuickComp']]);
   const localStorage = { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) };
   vm.runInNewContext(script, { window, document, localStorage, setTimeout: fn => timers.push(fn) });
   const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -58,11 +58,13 @@ async function check() {
   assert.equal(elements.get('f2t-status').textContent, '未找到 AETools');
 
   const [nav, pages] = elements.get('f2t-workspace').children;
-  nav.children[4].onclick();
-  await flush();
-  assert.equal(storage.get('f2a.aeToolsPage'), 'tabQuickComp');
-  assert.equal(elements.get('f2t-status').textContent, '');
-  const [crop, options] = pages.children[4].children[0].children;
+  assert.equal(nav.children.length, 4);
+  assert.equal(storage.get('f2a.aeToolsPage'), 'tabExport');
+  const [quickSection, exportSection] = pages.children[0].children;
+  assert.equal(quickSection.className, 'f2t-group f2t-quickcomp');
+  assert.equal(exportSection.className, 'f2t-controls');
+  const [heading, crop, options] = quickSection.children[0].children;
+  assert.equal(heading.textContent, 'QuickComp');
   assert.equal(crop.disabled, false);
   crop.onclick({ ctrlKey: true, metaKey: false, shiftKey: false, altKey: true });
   await flush();
@@ -75,7 +77,7 @@ async function check() {
   assert.equal(options.disabled, false);
   assert.equal(timers.length, 0);
   assert.equal(bridgeCalls, 2);
-  console.log('PASS: QuickComp loads independently, forwards modifiers and unlocks after asynchronous crop');
+  console.log('PASS: QuickComp mounts before export tools and retains modifiers and crop state');
 }
 
 check().catch(error => { console.error(error); process.exitCode = 1; });

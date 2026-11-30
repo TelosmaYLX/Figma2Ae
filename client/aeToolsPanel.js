@@ -6,14 +6,13 @@
   var notice = document.getElementById('f2t-notice');
   var status = document.getElementById('f2t-status');
   var retry = document.getElementById('f2t-retry');
-  var aeTools = { label: 'AeTools', directory: 'aetools', host: 'F2AAeToolsHost', bindings: {} };
-  var quickComp = { label: 'QuickComp', directory: 'quickcomp', host: 'F2AQuickCompHost', bindings: {} };
+  var aeTools = { label: 'AeTools', directory: 'aetools', host: 'F2AAeToolsHost', bindings: {}, mounts: [] };
+  var quickComp = { label: 'QuickComp', directory: 'quickcomp', host: 'F2AQuickCompHost', bindings: {}, mounts: [] };
   var sections = [
-    ['tabExport', '动画', aeTools],
-    ['tabNewbie', '新手', aeTools],
-    ['tabTools', '辅助', aeTools],
-    ['tabSettings', '其他', aeTools],
-    ['tabQuickComp', 'QuickComp', quickComp]
+    ['tabExport', '动画'],
+    ['tabNewbie', '新手'],
+    ['tabTools', '辅助'],
+    ['tabSettings', '其他']
   ];
   var views = [];
   var activeView;
@@ -34,16 +33,16 @@
   var anchorLabels = { '↖': '左上', '↑': '上中', '↗': '右上', '←': '左中', '●': '中心', '→': '右中', '↙': '左下', '↓': '下中', '↘': '右下' };
 
   function renderStatus() {
-    var provider = activeView.provider;
-    status.textContent = provider.message || '';
-    notice.hidden = !provider.message;
-    retry.hidden = !provider.canRetry;
+    var messages = activeView.providers.map(function (provider) { return provider.message; }).filter(Boolean);
+    status.textContent = messages.join(' ');
+    notice.hidden = !messages.length;
+    retry.hidden = !activeView.providers.some(function (provider) { return provider.canRetry; });
   }
 
   function showStatus(provider, message, canRetry) {
     provider.message = message;
     provider.canRetry = canRetry;
-    if (activeView.provider === provider) renderStatus();
+    if (activeView.providers.indexOf(provider) !== -1) renderStatus();
   }
 
   function literal(value) {
@@ -208,15 +207,24 @@
       pages.scrollTop = 0;
       try { localStorage.setItem(pageStorage, selected.name); } catch (error) { }
       renderStatus();
-      load(selected.provider);
+      selected.providers.forEach(load);
     }
 
     sections.forEach(function (section, index) {
       var name = section[0], title = section[1];
       var button = element('button', 'f2o-nav-tab', title);
       var page = element('div', 'f2t-page');
-      if (section[2] === quickComp) page.classList.add('f2t-quickcomp');
-      var view = { name: name, title: title, button: button, page: page, provider: section[2] };
+      var view = { name: name, button: button, page: page, providers: [aeTools] };
+      // Keep the QuickComp actions together above the export tools with the existing card surface and spacing.
+      if (name === 'tabExport') {
+        var quickSection = element('section', 'f2t-group f2t-quickcomp');
+        view.providers.unshift(quickComp);
+        quickComp.mounts.push({ name: 'tabQuickComp', title: 'QuickComp', target: quickSection });
+        page.appendChild(quickSection);
+      }
+      var controls = element('div', 'f2t-controls');
+      aeTools.mounts.push({ name: name, title: title, target: controls });
+      page.appendChild(controls);
       button.id = 'f2t-tab-' + name;
       button.type = 'button';
       button.setAttribute('role', 'tab');
@@ -256,16 +264,16 @@
     var bridge = literal(root + '/host/' + provider.directory + '/bridge.jsx');
     evaluate('if (typeof ' + provider.host + ' === "undefined") $.evalFile(new File(' + bridge + ')); ' + provider.host + '.open();')
       .then(function (model) {
-        views.forEach(function (view) {
-          if (view.provider !== provider) return;
-          var tab = model.tabs.filter(function (node) { return node.name === view.name; })[0];
+        provider.mounts.forEach(function (mount) {
+          var tab = model.tabs.filter(function (node) { return node.name === mount.name; })[0];
           var content = document.createDocumentFragment();
+          if (provider === quickComp) content.appendChild(element('h3', 'f2t-heading', mount.title));
           tab.children.forEach(function (child) {
-            var el = render(provider, child, tab.id, view.title);
+            var el = render(provider, child, tab.id, mount.title);
             if (el) content.appendChild(el);
           });
-          view.page.textContent = '';
-          view.page.appendChild(content);
+          mount.target.textContent = '';
+          mount.target.appendChild(content);
         });
         applyState(provider, model);
         provider.ready = true;
@@ -287,6 +295,8 @@
       if (/^https?:\/\//i.test(event.data)) window.cep.util.openURLInDefaultBrowser(event.data);
     });
   }
-  retry.onclick = function () { load(activeView.provider); };
+  retry.onclick = function () {
+    activeView.providers.forEach(function (provider) { if (provider.canRetry) load(provider); });
+  };
   window.F2AAeToolsPanel = { open: open };
 })();
