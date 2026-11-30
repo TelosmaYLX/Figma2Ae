@@ -187,7 +187,10 @@ body{
 .f2t-page[hidden]{display:none;}
 .f2t-group{gap:6px; padding:8px; background:var(--bg); border-radius:var(--radius-sm);}
 .f2t-quickcomp:empty,.f2t-controls:empty{display:none;}
-.f2t-quickcomp .f2t-group{padding:0;}
+.f2t-quickcomp{flex-flow:row wrap;}
+.f2t-quickcomp > .f2t-heading,.f2t-quickcomp > .f2t-group{flex:0 0 100%;}
+.f2t-quickcomp > .f2t-row{display:contents;}
+.f2t-quickcomp > .f2t-group{padding:0;}
 .f2t-quickcomp .f2t-group .f2t-heading{color:var(--text-dim);}
 .f2t-column{gap:6px;}
 .f2t-row{display:flex; align-items:center; flex-wrap:wrap; gap:4px 6px; min-width:0;}
