@@ -770,7 +770,6 @@ async function testClientAndRunnerAndExport() {
     const topmostCalls = [];
     const popoutOpens = [];
     const iconKeeperCalls = [];
-    const fontInstallCalls = [];
     let iconKeeperStopped = false;
     const bridge = startBridge({
       port: 0,
@@ -797,14 +796,6 @@ async function testClientAndRunnerAndExport() {
       },
       stopWindowIcon: () => {
         iconKeeperStopped = true;
-      },
-      documentFontInstaller: async args => {
-        fontInstallCalls.push({ type: 'document', target: args.target });
-        return { ok: true, installed: [{ family: 'Mock Sans', style: 'Regular', file: 'mock.ttf' }], unchanged: [], unresolved: [], message: '已安装 1 个字体文件' };
-      },
-      fontFaceInstaller: async args => {
-        fontInstallCalls.push({ type: 'font-face', target: args.target, fileName: args.fileName });
-        return { ok: true, installed: [{ family: 'Linked Sans', style: 'Bold', file: 'linked.ttf' }], unchanged: [], unresolved: [], message: '已安装 1 个字体文件' };
       },
       quiet: true,
     });
@@ -849,11 +840,6 @@ async function testClientAndRunnerAndExport() {
       assert.ok(!html.includes('__F2A_WINDOW_TITLE__'));
       assert.ok(html.includes('<title>F2A · OpenPencil'));
       assert.ok(html.includes('id="op-pin"'));
-      assert.ok(html.includes('id="op-font"'), 'Font install action must be available in the OpenPencil panel');
-      assert.ok(html.includes('id="op-font-panel"'), 'Font install choices must have a compact panel');
-      assert.ok(html.includes('id="op-font-provider"'));
-      assert.ok(html.includes('id="op-font-file"'));
-      assert.ok(html.includes('@font-face'));
       assert.ok(!html.includes('id="op-doc"'), 'Document dropdown must be removed in favor of active foreground document');
       assert.ok(!html.includes('id="op-sel"'), 'Selection count badge must be removed');
       assert.ok(!html.includes('id="op-refresh"'), 'Manual refresh button must be removed');
@@ -876,22 +862,6 @@ async function testClientAndRunnerAndExport() {
       assert.equal(health.service, 'f2a-openpencil');
       assert.equal(health.connected, true);
       assert.equal(health.topmost, true);
-
-      const fontDocumentResult = await fetch('http://127.0.0.1:' + bridgePort + '/fonts/install', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({}),
-      }).then(r => r.json());
-      assert.equal(fontDocumentResult.installed[0].family, 'Mock Sans');
-      assert.equal(fontInstallCalls[0].type, 'document');
-      const fontCssResult = await fetch('http://127.0.0.1:' + bridgePort + '/fonts/install', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ cssText: '@font-face { font-family: "Linked Sans"; src: url("https://example.com/a.woff2"); }', fileName: 'fonts.css' }),
-      }).then(r => r.json());
-      assert.equal(fontCssResult.installed[0].family, 'Linked Sans');
-      assert.equal(fontInstallCalls[1].type, 'font-face');
-      assert.equal(fontInstallCalls[1].fileName, 'fonts.css');
 
       const wsMessages = [];
       await new Promise((resolve, reject) => {
@@ -997,8 +967,7 @@ async function testClientAndRunnerAndExport() {
     const identifiers = [path.basename(os.homedir()), os.hostname()];
     for (const rel of [
       'openpencil/client.cjs', 'openpencil/png.cjs', 'openpencil/runner.cjs', 'openpencil/host.html',
-      'openpencil/fonts.cjs', 'openpencil/font_install.py', 'openpencil/bridge.cjs',
-      'openpencil/window.cjs', 'openpencil/launcher.cjs', 'openpencil/set-topmost.ps1',
+      'openpencil/bridge.cjs', 'openpencil/window.cjs', 'openpencil/launcher.cjs', 'openpencil/set-topmost.ps1',
       'openpencil/window-icon.ps1', 'openpencil/start-panel.cmd', 'client/openpencilPanel.js',
       'scripts/openpencil-panel.cjs', 'scripts/openpencil-export.cjs',
     ]) {
@@ -1130,12 +1099,6 @@ async function testClientAndRunnerAndExport() {
       'op-dot': { className: '' },
       'op-status': { textContent: '', title: '' },
       'op-alert': { hidden: true, textContent: '' },
-      'op-font': { disabled: false, setAttribute() {}, addEventListener() {} },
-      'op-font-panel': { hidden: true },
-      'op-font-provider': { disabled: false, addEventListener() {} },
-      'op-font-file': { disabled: false, addEventListener() {} },
-      'op-font-input': { disabled: false, value: '', files: [], addEventListener() {}, click() {} },
-      'op-font-status': { textContent: '', setAttribute() {}, removeAttribute() {} },
       'op-pin': { hidden: true, className: '', title: '', setAttribute() {}, addEventListener() {} },
       'f2a-ui-html': { textContent: JSON.stringify('<div id="f2a-ui"></div>') },
     };
@@ -1153,7 +1116,6 @@ async function testClientAndRunnerAndExport() {
     });
     vm.runInContext(hostScriptOf(hostPage), hostCtx);
     assert.equal(hostSockets.length, 1, 'Host UI must open one bridge WebSocket');
-    assert.equal(hostDom['op-font-provider'].disabled, true, 'Online font matching must wait for an OpenPencil connection');
     const hostWs = hostSockets[0];
     hostWs.onopen();
     const pushStatus = state => hostWs.onmessage({ data: JSON.stringify({ type: 'openpencil-status', state }) });
@@ -1170,7 +1132,6 @@ async function testClientAndRunnerAndExport() {
     pushStatus({ connected: true, selectionOnly: false, documentName: 'Banner.fig', pageName: 'Page 1' });
     assert.equal(hostDom['op-alert'].hidden, true);
     assert.match(hostDom['op-status'].textContent, /Banner\.fig/);
-    assert.equal(hostDom['op-font-provider'].disabled, false, 'Connected OpenPencil must enable online font matching');
 
     console.log('PASS: OpenPencil client, 3-stage runner, Web/AEP packet, CLI, bridge panel, AE CEP integration, headless MCP relay, and privacy checks');
   } finally {
