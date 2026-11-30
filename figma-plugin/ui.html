@@ -16,7 +16,8 @@
      Colour preservation and background blur are secondary export effects, so they share the
      效果 group instead of the layer and image fieldsets; both start unchecked.
      Vector rasterization uses the existing unchecked controls under 强制转为图片.
-     Node export and mask conversion are standard behavior, not redundant visible switches. -->
+     Node export and mask conversion are standard behavior, not redundant visible switches.
+     Photoshop is a secondary action next to PSD export, using the same surface, border and 8px gap. -->
 <style>
   :root { --bg:#1e1e1e; --panel:#2a2a2a; --surface:#383838; --surface-hover:#464646; --surface-active:#303030; --line:#4b4b4b; --line-hover:#5a5a5a; --accent:#a78bfa; --text:#e8e8e8; --muted:#a3a3a3; --ok:#22c55e; --err:#ef4444; }
   html,body { margin:0; font:12px/1.4 -apple-system,"Segoe UI","Microsoft YaHei UI","Microsoft YaHei",Roboto,sans-serif; background:var(--bg); color:var(--text); color-scheme:dark; scrollbar-width:thin; }
@@ -65,11 +66,11 @@
   .locate-layer:focus-visible,.open-folder:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   .result-actions { display:flex; flex-wrap:wrap; gap:8px; }
   .web-settings { margin-top:8px; }
-  .psd-export,.web-export { border:1px solid var(--line); background:var(--surface); color:var(--text); }
-  .web-export { margin-top:8px; }
-  .psd-export:hover:not(:disabled),.web-export:hover:not(:disabled) { background:var(--surface-hover); border-color:var(--line-hover); }
-  .psd-export:active:not(:disabled),.web-export:active:not(:disabled) { background:var(--surface-active); }
-  .psd-export:focus-visible,.web-export:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .format-action { border:1px solid var(--line); background:var(--surface); color:var(--text); }
+  .format-action + .format-action { margin-top:8px; }
+  .format-action:hover:not(:disabled) { background:var(--surface-hover); border-color:var(--line-hover); }
+  .format-action:active:not(:disabled) { background:var(--surface-active); }
+  .format-action:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
   .settings { margin:16px 0 0; padding:12px; border:0; min-width:0; border-radius:8px; background:var(--panel); }
   .settings legend { padding:0 4px; font-weight:600; }
   .option { display:flex; align-items:center; gap:8px; min-height:28px; cursor:pointer; }
@@ -153,8 +154,9 @@
     <button id="export-aep" class="aep-export" disabled>导出为 AEP 工程</button>
   </div>
   <div class="settings web-settings" role="group" aria-label="其他格式导出">
-    <button id="export-psd" class="psd-export" disabled>导出为 PSD</button>
-    <button id="export-web" class="web-export" disabled>导出为 HTML 网页</button>
+    <button id="send-photoshop" class="format-action" disabled>发送到 Photoshop</button>
+    <button id="export-psd" class="format-action" disabled>导出为 PSD</button>
+    <button id="export-web" class="format-action" disabled>导出为 HTML 网页</button>
   </div>
   <div id="msg" class="msg"></div>
   <div class="result-actions">
@@ -378,6 +380,7 @@
     var settings = CHECKBOX_SETTINGS.concat(SELECT_SETTINGS);
     for (var i = 0; i < settings.length; i++) $(settings[i]).disabled = busy;
     $('export-aep').disabled = busy || selCount === 0;
+    $('send-photoshop').disabled = busy || selCount === 0;
     $('export-psd').disabled = busy || selCount === 0;
     $('export-web').disabled = busy || selCount === 0;
     $('mark-raster').disabled = $('unmark-raster').disabled = busy || selCount === 0;
@@ -460,9 +463,10 @@
   for (var toolId in toolButtons) (function (id) {
     $(id).onclick = function () { parent.postMessage({ pluginMessage: { type: 'layer-tool', action: toolButtons[id] } }, '*'); };
   })(toolId);
+  function isPsdFormat(format) { return format === 'psd' || format === 'photoshop'; }
   function exportSettings(direct, format) {
     var textMode = $('text-mode').value;
-    var target = format === 'web' ? 'web' : (format === 'psd' ? 'psd' : (direct ? 'aep' : 'ae'));
+    var target = format === 'web' ? 'web' : (isPsdFormat(format) ? 'psd' : (direct ? 'aep' : 'ae'));
     return { target: target, useNodes: true, organize: $('organize').checked,
       precompLayers: target !== 'psd' && $('precomp-layers').checked,
       rasterScale: Number($('raster-scale').value), nativeImageMasks: $('native-image-masks').value === 'separate',
@@ -535,7 +539,7 @@
         });
       }).catch(function (error) {
         if (error.name === 'TypeError' || error.name === 'SyntaxError') {
-          throw new Error((format === 'web' || format === 'psd')
+          throw new Error((format === 'web' || isPsdFormat(format))
             ? '请先启动本地导出服务（node scripts/aep-server.cjs' + (workspacePlugin ? ' --workspace' : '') + '），或打开 AE 的 F2A 面板。'
             : '请先打开 AE 的 F2A 面板，再导出 AEP。');
         }
@@ -556,7 +560,8 @@
         if (!info.webExport) throw new Error('导出 HTML 网页需要更新并重启本地导出服务' + (workspacePlugin ? '，或运行 node scripts/aep-server.cjs --workspace。' : '。'));
         return;
       }
-      if (format === 'psd') {
+      if (isPsdFormat(format)) {
+        if (format === 'photoshop' && !info.photoshopSend) throw new Error('发送到 Photoshop 需要更新并重启本地导出服务。');
         if (!info.psdExport) throw new Error('导出 PSD 需要更新并重启本地导出服务' + (workspacePlugin ? '，或运行 node scripts/aep-server.cjs --workspace。' : '。'));
         return;
       }
@@ -569,13 +574,14 @@
   function startLocalExport(format) {
     if (exporting || aepBusy || folderBusy) return;
     aepBusy = true; aepResultId = null; $('open-aep-folder').hidden = true; $('open-web-preview').hidden = true; updateButton();
-    say(format === 'psd' ? '正在连接 PSD 导出服务…' : (format === 'web' ? '正在连接网页导出服务…' : '正在连接 AEP 导出服务…'));
+    say(isPsdFormat(format) ? '正在连接 PSD 导出服务…' : (format === 'web' ? '正在连接网页导出服务…' : '正在连接 AEP 导出服务…'));
     ensureAepService(format).then(function () { beginExport(true, format); }).catch(function (err) {
       aepBusy = false; updateButton();
       say(err.message, 'err');
     });
   }
   $('export-aep').onclick = function () { startLocalExport('aep'); };
+  $('send-photoshop').onclick = function () { startLocalExport('photoshop'); };
   $('export-psd').onclick = function () { startLocalExport('psd'); };
   $('export-web').onclick = function () { startLocalExport('web'); };
   function aepRequest(route, body) {
@@ -725,7 +731,9 @@
   }
   function finishAep() {
     if (!aepPacket) return;
-    var packet = aepPacket, agent = agentAep, isWeb = !agent && exportFormat === 'web', isPsd = !agent && exportFormat === 'psd'; aepPacket = null;
+    var packet = aepPacket, agent = agentAep, isWeb = !agent && exportFormat === 'web', isPsd = !agent && isPsdFormat(exportFormat);
+    var sendToPhotoshop = !agent && exportFormat === 'photoshop';
+    aepPacket = null;
     packet.aeVersion = agent ? agent.aeVersion : $('aep-version').value;
     packet.duration = agent ? agent.duration : selectedNumber('aep-duration', 10);
     packet.frameRate = agent ? agent.frameRate : selectedNumber('aep-fps', 30);
@@ -734,14 +742,16 @@
       aepMode = aepBusy = false; updateButton();
       say('部分图片导出失败，请重试。', 'err'); return;
     }
-    say(isPsd ? '正在生成 PSD 文件…' : (isWeb ? '正在生成 HTML 前端页面…' : '正在检查并生成 AEP…'));
+    say(sendToPhotoshop ? '正在发送到 Photoshop…' : (isPsd ? '正在生成 PSD 文件…' : (isWeb ? '正在生成 HTML 前端页面…' : '正在检查并生成 AEP…')));
     var prepared = Promise.resolve();
     packet.images.forEach(function (image) {
       if (image.shadowBase || image.bicubic) prepared = prepared.then(function () { return prepareImage(image); });
     });
     prepared.then(function () {
       if (agent) { sendAgentAep(agent, packet); return; }
-      return aepRequest(isPsd ? '/export-psd' : (isWeb ? '/export-web' : '/export'), {packet:packet});
+      var request = {packet:packet};
+      if (sendToPhotoshop) request.openInPhotoshop = true;
+      return aepRequest(isPsd ? '/export-psd' : (isWeb ? '/export-web' : '/export'), request);
     })
       .then(function (result) {
         if (agent) { endAgentAep(agent); return; }
@@ -750,12 +760,17 @@
           var issue = result.warnings[0];
           throw new Error('图层「' + (issue.layer || '未知') + '」：' + (issue.detail || issue.code || '存在未导出的属性'));
         }
-        say((isPsd ? '已导出 PSD 到 ' : (isWeb ? '已导出网页到 ' : '已导出到 ')) + (isPsd ? (result.file || result.directory) : result.directory), 'ok');
+        if (sendToPhotoshop) {
+          if (result.photoshopError) say('PSD 已保存。' + result.photoshopError, 'err');
+          else say('已在 Photoshop 中打开。', 'ok');
+        } else {
+          say((isPsd ? '已导出 PSD 到 ' : (isWeb ? '已导出网页到 ' : '已导出到 ')) + (isPsd ? (result.file || result.directory) : result.directory), 'ok');
+        }
         aepResultId = result.exportId; $('open-aep-folder').hidden = false;
         $('open-web-preview').hidden = !isWeb;
       }).catch(function (err) {
         if (agent) endAgentAep(agent, err);
-        else say((isPsd ? 'PSD 导出失败：' : (isWeb ? 'HTML 导出失败：' : 'AEP 导出失败：')) + err.message, 'err', err.nodeId);
+        else say((sendToPhotoshop ? '发送失败：' : (isPsd ? 'PSD 导出失败：' : (isWeb ? 'HTML 导出失败：' : 'AEP 导出失败：'))) + err.message, 'err', err.nodeId);
       }).then(function () { if (!agent) { aepMode = aepBusy = false; updateButton(); } });
   }
 
