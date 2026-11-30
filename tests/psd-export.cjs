@@ -317,7 +317,10 @@ async function checkImagePlacement() {
       const group = transfer.children[0];
       assert.equal(group.blendMode, 'pass through');
       assert.ok(group.children.some(layer => layer.name === 'Title' && layer.text?.text === 'HELLO世界'));
-      assert.ok(group.children.every(layer => !layer.name.includes('原图对照')));
+      const reference = group.children.at(-1);
+      assert.equal(reference.name, 'Hero_Banner_01_原图对照');
+      assert.equal(reference.hidden, true);
+      assert.deepEqual([reference.left, reference.top, reference.right, reference.bottom], [0, 0, 320, 400]);
       return activePhotoshopDocument;
     },
     openDirectory: async dir => { openedDirs.push(dir); },
@@ -558,7 +561,7 @@ async function checkImagePlacement() {
     assert.equal(h.elements['open-web-preview'].hidden, true);
     const sendSettings = h.uiPosts.filter(message => message.type === 'ship-selection').at(-1);
     assert.equal(sendSettings.target, 'psd');
-    assert.equal(sendSettings.skipReferences, true);
+    assert.notEqual(sendSettings.skipReferences, true);
     assert.equal(pickIndex, pickPlan.length, 'Photoshop send does not ask for a PSD path');
     assert.equal(photoshopTransfers.length, 1);
     assert.equal(fs.existsSync(path.dirname(photoshopTransfers[0])), false);

@@ -501,7 +501,6 @@
   function beginExport(direct, format) {
     exportFormat = format || (direct ? 'aep' : 'ae');
     var settings = exportSettings(direct, exportFormat);
-    if (exportFormat === 'photoshop') settings.skipReferences = true;
     organize = settings.organize;
     aepMode = direct; aepPacket = null; imgAsm = null;
     imageTasks = Promise.resolve(); processingImages = imageProcessingFailed = false;

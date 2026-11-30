@@ -876,10 +876,7 @@ async function buildPsdBuffer(packet, { photoshopTransfer = false } = {}) {
   const refImages = [];
   for (const im of images) {
     if (!im || im.maskSource) continue;
-    if (im.reference) {
-      if (!photoshopTransfer) refImages.push(im);
-      continue;
-    }
+    if (im.reference) { refImages.push(im); continue; }
     attach({ kind: 'image', item: im, z: im.z || 0, seq: seqCounter++ }, im.path);
   }
 
@@ -928,6 +925,7 @@ async function buildPsdBuffer(packet, { photoshopTransfer = false } = {}) {
   }
 
   const psdChildren = await renderEntries(rootEntries);
+  if (photoshopTransfer && !psdChildren.length) throw new Error('所选内容没有可发送的图层。');
   for (const ref of refImages) {
     const builtRef = await buildPsdImageLayers(ref, vectorMasksById, rasterMasksById);
     for (const r of builtRef) {
@@ -937,7 +935,6 @@ async function buildPsdBuffer(packet, { photoshopTransfer = false } = {}) {
     }
   }
 
-  if (photoshopTransfer && !psdChildren.length) throw new Error('所选内容没有可发送的图层。');
   const children = photoshopTransfer
     ? [{ name: packet.name || 'F2A', blendMode: 'pass through', children: psdChildren }]
     : psdChildren;
