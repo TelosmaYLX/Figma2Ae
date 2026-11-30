@@ -10,8 +10,8 @@ var F2APhotoshop = (function () {
         return ['target', 0, '', encodeURIComponent(projectFile(project))].join('\t');
     }
 
-    function reply(kind, text, count) {
-        return [kind, encodeURIComponent(text), kind === 'ok' ? 'layers' : '', count || 0].join('\t');
+    function reply(kind, text, mode, count) {
+        return [kind, encodeURIComponent(text), mode || '', count || 0].join('\t');
     }
 
     function receive(job) {
@@ -21,12 +21,14 @@ var F2APhotoshop = (function () {
         }
         try {
             var options = new ImportOptions(new File(job.file));
-            if (!options.canImportAs(ImportAsType.COMP_CROPPED_LAYERS)) throw Error('AE 无法按合成导入 PSD。');
-            options.importAs = ImportAsType.COMP_CROPPED_LAYERS;
+            var mode = ImportAsType[job.importAs || 'COMP_CROPPED_LAYERS'];
+            if (!mode || !options.canImportAs(mode)) throw Error('AE 无法按所选方式导入 PSD。');
+            options.importAs = mode;
             // importFile manages its own undo history and resets any script undo group.
-            var comp = project.importFile(options);
-            comp.openInViewer();
-            return reply('ok', comp.name, comp.numLayers);
+            var item = project.importFile(options);
+            if (mode === ImportAsType.FOOTAGE) return reply('ok', item.name, 'footage');
+            item.openInViewer();
+            return reply('ok', item.name, 'layers', item.numLayers);
         } catch (error) {
             return reply('error', error.message || String(error));
         }

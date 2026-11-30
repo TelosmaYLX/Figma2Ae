@@ -11,6 +11,7 @@ const {create} = require('../client/photoshopBridge.js');
 const {start} = require('../client/mkBridgeServer.js');
 const {selectionTree, pruneCopy} = require('../photoshop/uxp/selection.js');
 const {files} = require('../scripts/package-dist.cjs');
+const importModes = ['FOOTAGE', 'COMP', 'COMP_CROPPED_LAYERS'];
 
 async function checkSelection() {
   const layer = (id, extra = {}) => ({id, name: String(id), kind: 'pixel', visible: true, ...extra});
@@ -64,7 +65,9 @@ async function checkBridge() {
       job = JSON.parse(script.slice(script.indexOf('F2APhotoshop.receive(') + 'F2APhotoshop.receive('.length, -1));
       fs.readFile(job.file).then(bytes => {
         assert.deepEqual(bytes, psd);
-        callback(rejectImport ? 'error\t导入失败' : ['ok', encodeURIComponent('组'), 'layers', 2].join('\t'));
+        const footage = job.importAs === 'FOOTAGE';
+        const output = ['ok', encodeURIComponent(footage ? '组.psd' : '组'), footage ? 'footage' : 'layers', footage ? 0 : 2];
+        callback(rejectImport ? 'error\t导入失败' : output.join('\t'));
       }).catch(error => callback('error\t' + encodeURIComponent(error.message)));
     },
   })});
@@ -78,8 +81,11 @@ async function checkBridge() {
     const destination = await (await fetch(url + '/target', {headers})).json();
     assert.equal(destination.id, 0);
     assert.match(destination.token, /^[0-9a-f]{64}$/);
-    function submit(target) {
-      return fetch(url + '/import?target=' + target + '&name=' + encodeURIComponent('组: 组合'), {
+    assert.deepEqual(destination.importModes, importModes);
+    function submit(target, importAs) {
+      const query = new URLSearchParams({target, name: '组: 组合'});
+      if (importAs !== undefined) query.set('importAs', importAs);
+      return fetch(url + '/import?' + query, {
         method: 'POST', headers: {...headers, 'Content-Type': 'application/octet-stream'}, body: psd,
       });
     }
@@ -89,20 +95,29 @@ async function checkBridge() {
     assert.match((await wrong.json()).error, /项目已切换/);
     assert.equal(job, undefined);
     context.projectFile = projectFile;
+    const unsupported = await submit(destination.token, 'PROJECT');
+    assert.equal(unsupported.status, 400);
+    assert.match((await unsupported.json()).error, /导入方式无效/);
+    assert.equal(job, undefined);
     const response = await submit(destination.token);
-    assert.deepEqual(await response.json(), {ok: true, composition: '组', mode: 'layers', layers: 2});
-    assert.deepEqual(job, {file: job.file, projectFile});
     const delivered = job.file;
     stored.push(delivered);
+    const layered = {ok: true, composition: '组', mode: 'layers', layers: 2};
+    assert.deepEqual(await response.json(), layered);
+    assert.deepEqual(job, {file: delivered, projectFile, importAs: 'COMP_CROPPED_LAYERS'});
     const folder = path.join(scratch, 'Assets', 'Photoshop');
     assert.equal(path.dirname(path.dirname(delivered)), folder);
     assert.doesNotMatch(path.basename(delivered), /:/);
     assert.equal(path.basename(delivered), '组_ 组合.psd');
-    assert.equal((await submit(destination.token)).status, 200);
-    const repeated = job.file;
-    stored.push(repeated);
-    assert.notEqual(repeated, delivered);
-    assert.equal(path.basename(repeated), path.basename(delivered));
+    for (const importAs of importModes) {
+      const imported = await submit(destination.token, importAs);
+      stored.push(job.file);
+      assert.equal(imported.status, 200);
+      assert.equal(job.importAs, importAs);
+      assert.notEqual(job.file, delivered);
+      assert.equal(path.basename(job.file), path.basename(delivered));
+      assert.deepEqual(await imported.json(), importAs === 'FOOTAGE' ? {ok: true, footage: '组.psd', mode: 'footage'} : layered);
+    }
     rejectImport = true;
     assert.equal((await submit(destination.token)).status, 400);
     await assert.rejects(fs.access(job.file), {code:'ENOENT'});
@@ -121,23 +136,30 @@ async function checkBridge() {
 
 async function checkNativeImport() {
   const source = await fs.readFile(path.resolve(__dirname, '../host/photoshop/import.jsx'), 'utf8');
-  const mode = Symbol('COMP_CROPPED_LAYERS');
+  const modes = Object.fromEntries(importModes.map(name => [name, Symbol(name)]));
   const calls = [];
   const existing = {name: 'Current comp', layerCount: 3};
   const imported = {name: 'Group 170', numLayers: 1, openInViewer() { calls.push('open'); }};
   const project = {file: {fsName: 'Scene.aep'}, activeItem: existing, importFile(options) {
     calls.push(options.importAs, options.file.fsName);
-    return imported;
+    return options.importAs === modes.FOOTAGE ? {name: 'Group 170.psd'} : imported;
   }};
   const context = vm.createContext({app: {project}, File: class File { constructor(file) { this.fsName = file; } },
   ImportOptions: class ImportOptions {
     constructor(file) { this.file = file; }
-    canImportAs(value) { return value === mode; }
-  }, ImportAsType: {COMP_CROPPED_LAYERS: mode}});
+    canImportAs(value) { return Object.values(modes).includes(value); }
+  }, ImportAsType: modes});
   vm.runInContext(source, context);
   const host = context.F2APhotoshop;
-  assert.equal(decodeURIComponent(host.receive({file: 'Group 170.psd', projectFile: 'Scene.aep'})), 'ok\tGroup 170\tlayers\t1');
-  assert.deepEqual(calls, [mode, 'Group 170.psd', 'open']);
+  const job = {file: 'Group 170.psd', projectFile: 'Scene.aep'};
+  for (const importAs of [undefined, ...importModes]) {
+    const footage = importAs === 'FOOTAGE';
+    const output = host.receive({...job, importAs});
+    assert.equal(decodeURIComponent(output), footage ? 'ok\tGroup 170.psd\tfootage\t0' : 'ok\tGroup 170\tlayers\t1');
+    const expected = [modes[importAs || 'COMP_CROPPED_LAYERS'], job.file];
+    if (!footage) expected.push('open');
+    assert.deepEqual(calls.splice(0), expected);
+  }
   assert.equal(project.activeItem, existing);
 }
 

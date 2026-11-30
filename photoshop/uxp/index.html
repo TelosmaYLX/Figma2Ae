@@ -10,6 +10,8 @@
     main { display: flex; flex-direction: column; align-items: stretch; }
     sp-body { margin: 0 0 8px; }
     #selection, #result { color: var(--uxp-host-text-color-secondary, #b5b5b5); }
+    #import-mode-label { margin-bottom: 4px; }
+    #import-mode { width: 100%; margin-bottom: 8px; }
     #result { margin-top: 8px; margin-bottom: 0; }
   </style>
 </head>
@@ -17,6 +19,14 @@
   <main>
     <sp-body id="target">正在连接 After Effects…</sp-body>
     <sp-body id="selection"></sp-body>
+    <sp-body id="import-mode-label">导入方式</sp-body>
+    <sp-dropdown id="import-mode" aria-labelledby="import-mode-label">
+      <sp-menu slot="options" id="import-options">
+        <sp-menu-item data-import-as="FOOTAGE">素材</sp-menu-item>
+        <sp-menu-item data-import-as="COMP">合成</sp-menu-item>
+        <sp-menu-item data-import-as="COMP_CROPPED_LAYERS" selected>合成－保留图层大小</sp-menu-item>
+      </sp-menu>
+    </sp-dropdown>
     <sp-button id="send" variant="cta" disabled>发送到 After Effects</sp-button>
     <sp-body id="result" role="status"></sp-body>
   </main>

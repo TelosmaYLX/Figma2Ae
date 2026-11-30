@@ -8,6 +8,9 @@ const sendButton = document.getElementById('send');
 const destination = document.getElementById('target');
 const selected = document.getElementById('selection');
 const result = document.getElementById('result');
+const importMode = document.getElementById('import-mode');
+const importOptions = document.getElementById('import-options');
+const defaultImport = importOptions.querySelector('[selected]');
 let timer;
 let busy = false;
 let refreshing = false;
@@ -41,8 +44,10 @@ async function refresh() {
   if (refreshing) return;
   refreshing = true;
   try {
-    target = await request('/target');
-    destination.textContent = 'AE · 导入为合成';
+    const receiver = await request('/target');
+    if (!receiver.importModes) throw new Error('请刷新 AE 的 F2A 面板。');
+    target = receiver;
+    destination.textContent = 'AE 已连接';
   } catch (error) {
     target = null;
     destination.textContent = error.message;
@@ -58,23 +63,25 @@ sendButton.addEventListener('click', async () => {
   if (!current || !current.ids.length) { await refresh(); return; }
   const receiver = target.token;
   const name = current.group ? current.group.name : current.document.name.replace(/\.(psd|psb)$/i, '');
+  const importAs = (importOptions.children[importMode.selectedIndex] || defaultImport).getAttribute('data-import-as');
   let file;
-  busy = sendButton.disabled = true;
+  busy = sendButton.disabled = importMode.disabled = true;
   result.textContent = '正在发送图层…';
   try {
     const temporary = await storage.localFileSystem.getTemporaryFolder();
     file = await temporary.createFile('f2a-' + Date.now() + '.psd');
     await stage(current, file);
-    const query = '/import?target=' + receiver + '&name=' + encodeURIComponent(name);
+    const query = '/import?target=' + receiver + '&name=' + encodeURIComponent(name) + '&importAs=' + importAs;
     const data = await request(query, {
       method: 'POST', headers: {'Content-Type': 'application/octet-stream'},
       body: await file.read({format: storage.formats.binary}),
     });
-    result.textContent = '已导入「' + data.composition + '」';
+    result.textContent = '已导入「' + (data.footage || data.composition) + '」';
   } catch (error) { result.textContent = error.message; }
   finally {
     if (file) await file.delete().catch(() => {});
     busy = false;
+    importMode.disabled = false;
     await refresh();
   }
 });

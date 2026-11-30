@@ -12,8 +12,8 @@
     "type": "panel",
     "id": "photoshopToAe",
     "label": {"default": "F2A"},
-    "minimumSize": {"width": 240, "height": 144},
-    "preferredDockedSize": {"width": 280, "height": 168},
-    "preferredFloatingSize": {"width": 300, "height": 168}
+    "minimumSize": {"width": 240, "height": 200},
+    "preferredDockedSize": {"width": 280, "height": 224},
+    "preferredFloatingSize": {"width": 300, "height": 224}
   }]
 }
