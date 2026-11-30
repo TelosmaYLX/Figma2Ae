@@ -59,8 +59,10 @@ async function checkBridge() {
         return;
       }
       job = JSON.parse(script.slice(script.indexOf('F2APhotoshop.receive(') + 'F2APhotoshop.receive('.length, -1));
-      fs.readFile(job.file).then(bytes => {
+      fs.readFile(job.file).then(async bytes => {
         assert.deepEqual(bytes, psd);
+        await fs.writeFile(path.join(job.scratch, 'frame-00001.png'), 'verification');
+        await fs.writeFile(path.join(job.scratch, 'frame-00002.png'), 'verification');
         callback(rejectImport ? 'error\t导入失败' : ['ok', encodeURIComponent('目标'), 'layers', 2].join('\t'));
       }).catch(error => callback('error\t' + encodeURIComponent(error.message)));
     },

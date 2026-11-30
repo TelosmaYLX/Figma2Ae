@@ -83,18 +83,23 @@ function create(options) {
       retained = true;
       return {ok: true, composition: decodeURIComponent(result[1]), mode: result[2], layers: Number(result[3])};
     } finally {
+      if (asset && !retained) await fsp.unlink(asset).catch(logCleanupError);
+      if (scratch) await removeScratch(scratch).catch(logCleanupError);
       busy = false;
-      if (asset && !retained) await fsp.unlink(asset).catch(ignoreMissing);
-      if (scratch) {
-        await Promise.all(['selection.psd', 'layered.png', 'composite.png'].map(function (name) {
-          return fsp.unlink(path.join(scratch, name)).catch(ignoreMissing);
-        }));
-        await fsp.rmdir(scratch);
-      }
     }
   }
 
-  function ignoreMissing(error) { if (error.code !== 'ENOENT') throw error; }
+  async function removeScratch(scratch) {
+    var temporaryFiles = await fsp.readdir(scratch);
+    await Promise.all(temporaryFiles.map(function (name) {
+      return fsp.unlink(path.join(scratch, name)).catch(logCleanupError);
+    }));
+    await fsp.rmdir(scratch);
+  }
+
+  function logCleanupError(error) {
+    if (error.code !== 'ENOENT') console.warn('[Photoshop bridge cleanup]', error.message);
+  }
 
   function targetToken(context) {
     return crypto.createHash('sha256').update(JSON.stringify([context.projectFile, context.id])).digest('hex');

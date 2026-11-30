@@ -49,44 +49,66 @@ var F2APhotoshop = (function () {
     }
 
     function renderData(file) {
-        // AE writes both PNGs with the same encoder. Equal critical chunks establish exact
-        // equality at the project bit depth, including alpha. Discard varying PNG metadata.
+        // The two frames use the same PNG encoder and output settings. Ignore metadata.
         file.encoding = 'BINARY';
-        var deadline = new Date().getTime() + 30000;
-        var ready = false;
-        while (!ready && new Date().getTime() < deadline) {
-            if (file.exists && file.length >= 45 && file.open('r')) {
-                file.seek(file.length - 12, 0);
-                ready = file.read(12) === '\x00\x00\x00\x00IEND\xae\x42\x60\x82';
-                if (ready) file.seek(0, 0);
-                else file.close();
-            }
-            if (!ready) $.sleep(40);
-        }
-        if (!ready) throw Error('读取 AE 校验帧超时。');
-        var data = [];
+        if (!file.open('r')) return null;
+        var data = [], hasPixels = false;
         try {
-            if (file.read(8) !== '\x89PNG\r\n\x1a\n') throw Error('AE 校验帧无效。');
+            if (file.read(8) !== '\x89PNG\r\n\x1a\n') return null;
             while (!file.eof) {
                 var header = file.read(8);
                 if (header.length !== 8) break;
                 var size = byteCount(header), type = header.substr(4);
-                if (type === 'IEND') return data.join('');
+                if (size + 4 > file.length - file.tell()) break;
+                if (type === 'IEND') return hasPixels && size === 0 ? data.join('') : null;
+                if (type === 'IDAT') hasPixels = true;
                 if (type === 'IHDR' || type === 'PLTE' || type === 'tRNS' || type === 'IDAT') {
                     data.push(header, file.read(size));
                 } else file.seek(size, 1);
                 file.seek(4, 1);
             }
         } finally { file.close(); }
-        throw Error('AE 校验帧不完整。');
+        return null;
     }
 
-    function matchesPhotoshop(layered, composite, scratch) {
-        var imported = new File(scratch + '/layered.png');
-        var photoshop = new File(scratch + '/composite.png');
-        layered.saveFrameToPng(0, imported);
-        composite.saveFrameToPng(0, photoshop);
-        return renderData(imported) === renderData(photoshop);
+    function matchesPhotoshop(project, layered, composite, scratch) {
+        var queue = project.renderQueue;
+        // render() runs all queued items. Leave the user's queue alone.
+        if (queue.rendering) return false;
+        for (var i = 1; i <= queue.numItems; i++) if (queue.item(i).render) return false;
+        var check, item;
+        try {
+            // Render both versions as consecutive frames of one job. AE can return
+            // between queue items while the next item is still waiting to start.
+            check = project.items.addComp('F2A Photoshop validation', layered.width, layered.height,
+                layered.pixelAspect, 2 / 30, 30);
+            check.renderer = layered.renderer;
+            check.layers.add(layered).outPoint = check.frameDuration;
+            var reference = check.layers.add(composite);
+            reference.startTime = check.frameDuration;
+            reference.inPoint = check.frameDuration;
+            reference.outPoint = check.duration;
+
+            item = queue.items.add(check);
+            item.applyTemplate('_HIDDEN X-Factor');
+            item.timeSpanStart = 0;
+            item.timeSpanDuration = check.duration;
+            var depth = project.bitsPerChannel === 8 ? 8 : 16;
+            item.outputModule(1).applyTemplate('_HIDDEN X-Factor ' + depth);
+            item.outputModule(1).file = new File(scratch + '/frame-[#####].png');
+            queue.render();
+            if (item.status !== RQItemStatus.DONE) return false;
+            var frames = new Folder(scratch).getFiles('frame-*.png');
+            if (frames.length !== 2) return false;
+            var frame = renderData(frames[0]);
+            return !!frame && frame === renderData(frames[1]);
+        } catch (error) {
+            // Without a verified match, the embedded Photoshop composite remains authoritative.
+            return false;
+        } finally {
+            if (item) item.remove();
+            if (check) check.remove();
+        }
     }
 
     function canCopyLayers(source, destination) {
@@ -150,7 +172,7 @@ var F2APhotoshop = (function () {
             var composite = project.items.addComp(job.name, layered.width, layered.height, layered.pixelAspect, 10, 30);
             var pixels = composite.layers.add(merged);
             pixels.name = 'Photoshop 合成';
-            var nativeMatch = matchesPhotoshop(layered, composite, job.scratch);
+            var nativeMatch = matchesPhotoshop(project, layered, composite, job.scratch);
             var count = layered.numLayers;
             var result = layered, mode = 'layers';
             layered.name = job.name;
