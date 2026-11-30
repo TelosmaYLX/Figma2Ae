@@ -1,5 +1,5 @@
-<!-- One primary send action. Destination and selection are secondary. Use the Photoshop
-     Spectrum controls and host text colors with 8px gaps and 16px panel padding. -->
+<!-- Send is primary. Destination and layer size use Spectrum controls and host colors,
+     with 4px label spacing, 8px field spacing and 16px panel padding. -->
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -10,8 +10,10 @@
     main { display: flex; flex-direction: column; align-items: stretch; }
     sp-body { margin: 0 0 8px; }
     #selection, #result { color: var(--uxp-host-text-color-secondary, #b5b5b5); }
-    #import-mode-label { margin-bottom: 4px; }
-    #import-mode { width: 100%; margin-bottom: 8px; }
+    .field { display: flex; flex-direction: column; margin-bottom: 8px; }
+    .field[hidden] { display: none; }
+    .field sp-body { margin-bottom: 4px; }
+    .field sp-dropdown { width: 100%; }
     #result { margin-top: 8px; margin-bottom: 0; }
   </style>
 </head>
@@ -19,15 +21,25 @@
   <main>
     <sp-body id="target">正在连接 After Effects…</sp-body>
     <sp-body id="selection"></sp-body>
-    <sp-body id="import-mode-label">导入方式</sp-body>
-    <sp-dropdown id="import-mode" aria-labelledby="import-mode-label">
-      <sp-menu slot="options" id="import-options">
-        <sp-menu-item data-import-as="ACTIVE_COMP" selected>添加到当前合成</sp-menu-item>
-        <sp-menu-item data-import-as="FOOTAGE">素材</sp-menu-item>
-        <sp-menu-item data-import-as="COMP">合成</sp-menu-item>
-        <sp-menu-item data-import-as="COMP_CROPPED_LAYERS">合成－保留图层大小</sp-menu-item>
-      </sp-menu>
-    </sp-dropdown>
+    <div class="field">
+      <sp-body id="destination-label">导入到</sp-body>
+      <sp-dropdown id="destination" aria-labelledby="destination-label">
+        <sp-menu slot="options">
+          <sp-menu-item data-value="current" selected>当前合成</sp-menu-item>
+          <sp-menu-item data-value="new">新建合成</sp-menu-item>
+          <sp-menu-item data-value="footage">项目面板（素材）</sp-menu-item>
+        </sp-menu>
+      </sp-dropdown>
+    </div>
+    <div class="field" id="layer-size-field">
+      <sp-body id="layer-size-label">图层尺寸</sp-body>
+      <sp-dropdown id="layer-size" aria-labelledby="layer-size-label">
+        <sp-menu slot="options">
+          <sp-menu-item data-value="COMP_CROPPED_LAYERS" selected>保留图层大小</sp-menu-item>
+          <sp-menu-item data-value="COMP">PSD 画布大小</sp-menu-item>
+        </sp-menu>
+      </sp-dropdown>
+    </div>
     <sp-button id="send" variant="cta" disabled>发送到 After Effects</sp-button>
     <sp-body id="result" role="status"></sp-body>
   </main>

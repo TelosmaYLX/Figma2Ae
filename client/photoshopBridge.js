@@ -52,7 +52,11 @@ function create(options) {
     var importAs = url.searchParams.get('importAs');
     if (importAs === null) importAs = 'COMP_CROPPED_LAYERS';
     if (IMPORT_MODES.indexOf(importAs) === -1) throw new Error('PSD 导入方式无效。');
-    var compId = importAs === 'ACTIVE_COMP' ? Number(url.searchParams.get('compId')) : 0;
+    var useActiveComp = importAs === 'ACTIVE_COMP' || url.searchParams.has('compId');
+    var compId = useActiveComp ? Number(url.searchParams.get('compId')) : 0;
+    if (useActiveComp && (!Number.isSafeInteger(compId) || compId <= 0 || importAs === 'FOOTAGE')) {
+      throw new Error('AE 目标合成无效。');
+    }
     var name = (url.searchParams.get('name') || 'Photoshop').slice(0, 100);
     var assetName = filename(name, 'Photoshop', 100);
     busy = true;
@@ -61,7 +65,7 @@ function create(options) {
       var destination = await target();
       var projectFile = destination.projectFile;
       if (targetToken(projectFile) !== token) throw new Error('AE 项目已切换，请重新发送。');
-      if (importAs === 'ACTIVE_COMP' && (!compId || destination.id !== compId)) {
+      if (useActiveComp && destination.id !== compId) {
         throw new Error('AE 当前合成已切换，请重新发送。');
       }
       scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'f2a-ps-ae-'));
@@ -121,7 +125,8 @@ function create(options) {
       if (req.headers['x-f2a-photoshop'] !== '1') { send(res, 403, {error: '请从 Photoshop 的 F2A 面板发送。'}); return; }
       if (req.method === 'GET' && url.pathname === '/photoshop/target') {
         var destination = await target();
-        send(res, 200, {id: destination.id, name: destination.name, token: targetToken(destination.projectFile), importModes: IMPORT_MODES});
+        send(res, 200, {id: destination.id, name: destination.name, token: targetToken(destination.projectFile),
+          importModes: IMPORT_MODES, canTargetComp: true});
       } else if (req.method === 'POST' && url.pathname === '/photoshop/import') {
         send(res, 200, await receive(req, url));
       } else send(res, 404, {error: '接口不存在。'});

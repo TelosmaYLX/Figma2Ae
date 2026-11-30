@@ -1,8 +1,8 @@
 'use strict';
 
-const {app, action, core} = require('photoshop');
+const {app, action, constants, core} = require('photoshop');
 const {storage} = require('uxp');
-const {selectionTree, pruneCopy} = require('./selection.js');
+const {selectionTree, isolateCopy} = require('./selection.js');
 
 function selection() {
   if (!app.documents.length) return null;
@@ -11,16 +11,29 @@ function selection() {
   const groups = layers.filter(layer => layer.kind === 'group');
   return {
     document, ids: layers.map(layer => layer.id), groupCount: groups.length,
-    group: layers.length === 1 && groups.length === 1 ? groups[0] : null,
+    name: layers.length === 1 ? layers[0].name : document.name.replace(/\.(psd|psb)$/i, ''),
   };
 }
 
-async function stage(current, file, includeDependencies) {
+async function removeLayer(layer) {
+  if (layer.kind !== 'group') return layer.delete();
+  // Photoshop can remove the group alone and promote its remaining children.
+  const [result] = await action.batchPlay([{
+    _obj: 'delete', _target: [{_ref: 'layer', _id: layer.id}], deleteContained: true,
+    _options: {dialogOptions: 'dontDisplay'},
+  }], {});
+  if (result._obj === 'error') throw new Error(result.message);
+}
+
+async function stage(current, file) {
   await core.executeAsModal(async () => {
-    const tree = selectionTree(current.document, current.ids, includeDependencies);
+    const tree = selectionTree(current.document, current.ids);
     const copy = await current.document.duplicate('F2A');
     try {
-      await pruneCopy(copy.layers, tree);
+      await isolateCopy(copy.layers, tree, {
+        moveBefore: (layer, before) => layer.move(before, constants.ElementPlacement.PLACEBEFORE),
+        remove: removeLayer,
+      });
       const [save] = await action.batchPlay([{
         _obj: 'save',
         as: {_obj: 'photoshop35Format', maximizeCompatibility: true},

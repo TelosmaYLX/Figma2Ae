@@ -9,44 +9,46 @@ const vm = require('node:vm');
 const {once} = require('node:events');
 const {create} = require('../client/photoshopBridge.js');
 const {start} = require('../client/mkBridgeServer.js');
-const {selectionTree, pruneCopy} = require('../photoshop/uxp/selection.js');
+const {selectionTree, isolateCopy} = require('../photoshop/uxp/selection.js');
 const {files} = require('../scripts/package-dist.cjs');
 const activeCompMode = 'ACTIVE_COMP';
 const importModes = ['FOOTAGE', 'COMP', 'COMP_CROPPED_LAYERS'];
 
 async function checkSelection() {
-  const layer = (id, extra = {}) => ({id, name: String(id), kind: 'pixel', visible: true, ...extra});
-  const group = layer(10, {kind: 'group', layers: [layer(11), layer(12)]});
-  const clipping = layer(21, {isClippingMask: true});
-  const document = {layers: [group, clipping, layer(22), layer(30)]};
-  const partial = selectionTree(document, [11, 21]);
-  assert.deepEqual(partial.map(node => node.keep), [true, true, true, false]);
-  assert.deepEqual(partial[0].children.map(node => node.keep), [true, false]);
-  const additions = selectionTree(document, [10, 21], false);
-  assert.deepEqual(additions.map(node => node.keep), [true, true, false, false]);
-  assert.ok(additions[0].children.every(node => node.all));
-  const wholeGroup = selectionTree(document, [10]);
-  assert.deepEqual(wholeGroup.map(node => node.keep), [true, false, false, false]);
-  assert.ok(wholeGroup[0].children.every(node => node.all));
-  const adjustment = layer(99, {kind: 'curves'});
-  const passThrough = layer(10, {kind: 'group', blendMode: 'passThrough', layers: [adjustment, layer(11)]});
-  const stack = {layers: [layer(100), passThrough, clipping, layer(101), layer(102, {visible: false})]};
-  assert.deepEqual(selectionTree(stack, [10]).map(node => node.keep), [false, true, true, true, false]);
-  assert.deepEqual(selectionTree(stack, [10], false).map(node => node.keep), [false, true, false, false, false]);
-  assert.ok(selectionTree({layers: [adjustment, layer(101)]}, [99])[1].all);
-  const isolated = {...passThrough, blendMode: 'normal'};
-  const selectedAdjustment = selectionTree({layers: [isolated, layer(101)]}, [99]);
-  assert.equal(selectedAdjustment[0].children[1].all, true);
-  assert.equal(selectedAdjustment[1].keep, false);
-  const deleted = [];
-  function copies(items) {
-    return items.map(item => ({allLocked: true, layers: copies(item.layers || []), delete() {
-      assert.equal(this.allLocked, false);
-      deleted.push(item.id);
-    }}));
+  const leaf = id => ({id, kind: 'pixel'});
+  const group = (id, layers) => ({id, kind: 'group', layers});
+  const nested = group(12, [leaf(13), leaf(14)]);
+  const outer = group(10, [leaf(11), nested, leaf(15)]);
+  const document = {layers: [leaf(1), outer, {...leaf(21), isClippingMask: true}, leaf(22)]};
+  async function stage(ids) {
+    const parents = new Map();
+    function copy(items) {
+      const layers = items.map(item => ({id: item.id, allLocked: true, layers: copy(item.layers || []), delete() {
+        assert.equal(this.allLocked, false);
+        layers.splice(layers.indexOf(this), 1);
+      }}));
+      for (const layer of layers) parents.set(layer, layers);
+      return layers;
+    }
+    const layers = copy(document.layers);
+    await isolateCopy(layers, selectionTree(document, ids), {
+      moveBefore(layer, anchor) {
+        assert.equal(layer.allLocked, false);
+        const old = parents.get(layer);
+        const target = parents.get(anchor);
+        old.splice(old.indexOf(layer), 1);
+        target.splice(target.indexOf(anchor), 0, layer);
+      },
+      remove: layer => layer.delete(),
+    });
+    assert.ok(layers.every(layer => layer.allLocked));
+    function stack(items) { return items.map(item => item.layers.length ? [item.id, stack(item.layers)] : item.id); }
+    return stack(layers);
   }
-  await pruneCopy(copies(document.layers), partial);
-  assert.deepEqual(deleted, [30, 12]);
+  assert.deepEqual(await stage([13]), [13]);
+  assert.deepEqual(await stage([12]), [[12, [13, 14]]]);
+  assert.deepEqual(await stage([10, 13]), [[10, [11, [12, [13, 14]], 15]]]);
+  assert.deepEqual(await stage([21, 15, 13, 11]), [11, 13, 15, 21]);
 }
 
 async function checkBridge() {
@@ -89,6 +91,7 @@ async function checkBridge() {
     assert.equal(destination.name, context.compName);
     assert.match(destination.token, /^[0-9a-f]{64}$/);
     assert.deepEqual(destination.importModes, [activeCompMode, ...importModes]);
+    assert.equal(destination.canTargetComp, true);
     function submit(target, importAs, compId) {
       const query = new URLSearchParams({target, name: '组: 组合'});
       if (importAs !== undefined) query.set('importAs', importAs);
@@ -108,15 +111,17 @@ async function checkBridge() {
     assert.match((await unsupported.json()).error, /导入方式无效/);
     assert.equal(job, undefined);
     context.compId = 13;
-    const switchedComp = await submit(destination.token, activeCompMode, destination.id);
+    const switchedComp = await submit(destination.token, 'COMP', destination.id);
     assert.equal(switchedComp.status, 400);
     assert.match((await switchedComp.json()).error, /当前合成已切换/);
     assert.equal(job, undefined);
     context.compId = destination.id;
-    const added = await submit(destination.token, activeCompMode, destination.id);
-    stored.push(job.file);
-    assert.deepEqual(await added.json(), {ok: true, composition: context.compName, mode: 'layers', layers: 2});
-    assert.deepEqual(job, {file: job.file, projectFile, importAs: activeCompMode, compId: destination.id});
+    for (const importAs of [activeCompMode, 'COMP', 'COMP_CROPPED_LAYERS']) {
+      const added = await submit(destination.token, importAs, destination.id);
+      stored.push(job.file);
+      assert.deepEqual(await added.json(), {ok: true, composition: context.compName, mode: 'layers', layers: 2});
+      assert.deepEqual(job, {file: job.file, projectFile, importAs, compId: destination.id});
+    }
     const response = await submit(destination.token);
     const delivered = job.file;
     stored.push(delivered);
@@ -156,13 +161,18 @@ async function checkNativeImport() {
   const source = await fs.readFile(path.resolve(__dirname, '../host/photoshop/import.jsx'), 'utf8');
   const modes = Object.fromEntries(importModes.map(name => [name, Symbol(name)]));
   const calls = [];
-  const existing = {name: 'Current comp', layerCount: 3};
-  const imported = {name: 'Group 170', numLayers: 1, openInViewer() { calls.push('open'); }};
-  const project = {file: {fsName: 'Scene.aep'}, activeItem: existing, importFile(options) {
+  const CompItem = class CompItem {};
+  const leaf = {copyToComp(comp) { comp.numLayers++; calls.push('copy'); }};
+  const existing = Object.assign(new CompItem(), {id: 12, name: 'Current comp', numLayers: 3,
+    duration: 15, selectedLayers: [], layer: () => leaf});
+  const imported = {name: 'Group 170', numLayers: 1, layer: () => leaf,
+    openInViewer() { calls.push('open'); }, remove() { calls.push('remove'); }};
+  const project = {file: {fsName: 'Scene.aep'}, activeItem: existing, numItems: 0, importFile(options) {
     calls.push(options.importAs, options.file.fsName);
     return options.importAs === modes.FOOTAGE ? {name: 'Group 170.psd'} : imported;
   }};
-  const context = vm.createContext({app: {project}, CompItem: class CompItem {}, File: class File { constructor(file) { this.fsName = file; } },
+  const context = vm.createContext({app: {project, beginUndoGroup() {}, endUndoGroup() {}}, CompItem,
+  File: class File { constructor(file) { this.fsName = file; } },
   ImportOptions: class ImportOptions {
     constructor(file) { this.file = file; }
     canImportAs(value) { return Object.values(modes).includes(value); }
@@ -170,7 +180,7 @@ async function checkNativeImport() {
   vm.runInContext(source, context);
   const host = context.F2APhotoshop;
   const job = {file: 'Group 170.psd', projectFile: 'Scene.aep'};
-  assert.match(decodeURIComponent(host.receive({...job, importAs: activeCompMode, compId: 12})), /^error\t.*当前合成已切换/);
+  assert.match(decodeURIComponent(host.receive({...job, importAs: 'COMP', compId: 13})), /^error\t.*当前合成已切换/);
   assert.deepEqual(calls, []);
   for (const importAs of [undefined, ...importModes]) {
     const footage = importAs === 'FOOTAGE';
@@ -179,6 +189,11 @@ async function checkNativeImport() {
     const expected = [modes[importAs || 'COMP_CROPPED_LAYERS'], job.file];
     if (!footage) expected.push('open');
     assert.deepEqual(calls.splice(0), expected);
+  }
+  for (const importAs of [activeCompMode, 'COMP', 'COMP_CROPPED_LAYERS']) {
+    assert.equal(decodeURIComponent(host.receive({...job, importAs, compId: 12})), 'ok\tCurrent comp\tlayers\t1');
+    const mode = importAs === activeCompMode ? 'COMP_CROPPED_LAYERS' : importAs;
+    assert.deepEqual(calls.splice(0), [modes[mode], job.file, 'copy', 'remove']);
   }
   assert.equal(project.activeItem, existing);
 }

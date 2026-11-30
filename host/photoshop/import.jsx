@@ -49,11 +49,14 @@ var F2APhotoshop = (function () {
         var count = source.numLayers;
         if (!count) throw Error('PSD 没有可导入的图层。');
         var before = destination.numLayers;
+        var selected = destination.selectedLayers, selectedIndices = [];
+        for (var s = 0; s < selected.length; s++) selectedIndices.push(selected[s].index);
         // Start the undo group after importFile, which manages its own undo history.
         app.beginUndoGroup('添加 Photoshop 图层');
         try {
             fitDuration(source, destination.duration);
-            // copyToComp prepends each layer and keeps its PSD canvas coordinates.
+            // With an AE layer selected, copyToComp can insert above it instead of at the top.
+            for (var n = 0; n < selectedIndices.length; n++) destination.layer(selectedIndices[n]).selected = false;
             for (var i = count; i >= 1; i--) source.layer(i).copyToComp(destination);
             for (var j = 1; j <= count; j++) {
                 var original = source.layer(j), layer = destination.layer(j);
@@ -75,7 +78,12 @@ var F2APhotoshop = (function () {
                 added.remove();
             }
             throw error;
-        } finally { app.endUndoGroup(); }
+        } finally {
+            try {
+                var inserted = destination.numLayers - before;
+                for (var k = 0; k < selectedIndices.length; k++) destination.layer(selectedIndices[k] + inserted).selected = true;
+            } finally { app.endUndoGroup(); }
+        }
         return reply('ok', destination.name, 'layers', count);
     }
 
@@ -85,13 +93,14 @@ var F2APhotoshop = (function () {
             return reply('error', 'AE 项目已切换，请重新发送。');
         }
         var destination, previousIds;
-        if (job.importAs === 'ACTIVE_COMP') {
+        var legacyActiveComp = job.importAs === 'ACTIVE_COMP';
+        if (legacyActiveComp || job.compId) {
             destination = activeComp(project);
             if (!destination || destination.id !== job.compId) return reply('error', 'AE 当前合成已切换，请重新发送。');
         }
         try {
             var options = new ImportOptions(new File(job.file));
-            var mode = ImportAsType[destination ? 'COMP_CROPPED_LAYERS' : (job.importAs || 'COMP_CROPPED_LAYERS')];
+            var mode = ImportAsType[legacyActiveComp ? 'COMP_CROPPED_LAYERS' : (job.importAs || 'COMP_CROPPED_LAYERS')];
             if (!mode || !options.canImportAs(mode)) throw Error('AE 无法按所选方式导入 PSD。');
             options.importAs = mode;
             if (destination) previousIds = projectItemIds(project);
