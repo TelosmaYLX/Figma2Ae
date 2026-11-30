@@ -1,0 +1,116 @@
+'use strict';
+
+var fs = require('fs');
+var fsp = fs.promises;
+var os = require('os');
+var path = require('path');
+var crypto = require('crypto');
+var stream = require('stream');
+var pipeline = require('util').promisify(stream.pipeline);
+var filename = require('../host/figma/aeFilename.js');
+
+function send(res, status, value) {
+  res.writeHead(status, {'Content-Type': 'application/json; charset=utf-8'});
+  res.end(JSON.stringify(value));
+}
+
+var MAX_PSD_SIZE = 2 * 1024 * 1024 * 1024;
+
+function create(options) {
+  var busy = false;
+  var host = options.literal(path.join(options.extension, 'host/photoshop/import.jsx').replace(/\\/g, '/'));
+  function evaluate(call, expected) {
+    return new Promise(function (resolve, reject) {
+      options.evaluate('$.evalFile(new File(' + host + ')); F2APhotoshop.' + call, function (output) {
+        try {
+          var fields = String(output || '').split('\t');
+          if (fields[0] === 'error') throw new Error(decodeURIComponent(fields[1]));
+          if (fields[0] !== expected) throw new Error('AE 未能执行 Photoshop 导入。');
+          resolve(fields);
+        } catch (error) { reject(error); }
+      });
+    });
+  }
+
+  async function target() {
+    var fields = await evaluate('target()', 'target');
+    return {id: Number(fields[1]), name: decodeURIComponent(fields[2]), projectFile: decodeURIComponent(fields[3])};
+  }
+
+  async function receive(req, url) {
+    if (busy) throw new Error('正在导入 Photoshop 图层，请稍候。');
+    if (req.headers['content-type'] !== 'application/octet-stream') throw new Error('请发送分层 PSD。');
+    var size = req.headers['content-length'];
+    if (size != null && (!Number.isSafeInteger(Number(size)) || Number(size) < 26 || Number(size) > MAX_PSD_SIZE)) {
+      throw new Error('PSD 文件大小超出支持范围。');
+    }
+    var token = url.searchParams.get('target');
+    if (!token || !/^[0-9a-f]{64}$/.test(token)) {
+      throw new Error('AE 目标合成无效。');
+    }
+    var name = filename(url.searchParams.get('name') || 'Photoshop', 'Photoshop', 100);
+    busy = true;
+    var scratch, asset, retained = false;
+    try {
+      var context = await target();
+      if (targetToken(context) !== token) throw new Error('AE 的目标已切换，请重新发送。');
+      scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'f2a-ps-ae-'));
+      var staging = path.join(scratch, 'selection.psd');
+      var bytes = 0;
+      var measure = new stream.Transform({transform: function (chunk, encoding, done) {
+        bytes += chunk.length;
+        if (bytes > MAX_PSD_SIZE) done(new Error('PSD 文件大小超出支持范围。'));
+        else done(null, chunk);
+      }});
+      await pipeline(req, measure, fs.createWriteStream(staging, {flags: 'wx'}));
+      if (bytes < 26) throw new Error('PSD 文件不完整。');
+      var header = Buffer.alloc(26);
+      var file = await fsp.open(staging, 'r');
+      try { await file.read(header, 0, header.length, 0); }
+      finally { await file.close(); }
+      if (header.toString('ascii', 0, 4) !== '8BPS' || header.readUInt16BE(4) !== 1 ||
+          header.readUInt32BE(14) < 1 || header.readUInt32BE(14) > 30000 ||
+          header.readUInt32BE(18) < 1 || header.readUInt32BE(18) > 30000) throw new Error('PSD 画布无效或超出 AE 的尺寸范围。');
+      var base = context.projectFile ? path.join(path.dirname(context.projectFile), 'Assets') :
+        (options.imageFolder() || path.join(process.env.LOCALAPPDATA || os.homedir(), 'F2A', 'Assets'));
+      var folder = path.join(base, 'Photoshop');
+      await fsp.mkdir(folder, {recursive: true});
+      asset = path.join(folder, name + ' ' + crypto.randomBytes(6).toString('hex') + '.psd');
+      await fsp.copyFile(staging, asset, fs.constants.COPYFILE_EXCL);
+      var result = await evaluate('receive(' + options.literal({file: asset, scratch: scratch, name: name,
+        targetId: context.id, projectFile: context.projectFile}) + ')', 'ok');
+      retained = true;
+      return {ok: true, composition: decodeURIComponent(result[1]), mode: result[2], layers: Number(result[3])};
+    } finally {
+      busy = false;
+      if (asset && !retained) await fsp.unlink(asset).catch(ignoreMissing);
+      if (scratch) {
+        await Promise.all(['selection.psd', 'layered.png', 'composite.png'].map(function (name) {
+          return fsp.unlink(path.join(scratch, name)).catch(ignoreMissing);
+        }));
+        await fsp.rmdir(scratch);
+      }
+    }
+  }
+
+  function ignoreMissing(error) { if (error.code !== 'ENOENT') throw error; }
+
+  function targetToken(context) {
+    return crypto.createHash('sha256').update(JSON.stringify([context.projectFile, context.id])).digest('hex');
+  }
+
+  return async function (req, res) {
+    var url = new URL(req.url, 'http://127.0.0.1');
+    try {
+      if (req.headers['x-f2a-photoshop'] !== '1') { send(res, 403, {error: '请从 Photoshop 的 F2A 面板发送。'}); return; }
+      if (req.method === 'GET' && url.pathname === '/photoshop/target') {
+        var context = await target();
+        send(res, 200, {id: context.id, name: context.name, token: targetToken(context)});
+      } else if (req.method === 'POST' && url.pathname === '/photoshop/import') {
+        send(res, 200, await receive(req, url));
+      } else send(res, 404, {error: '接口不存在。'});
+    } catch (error) { if (!res.destroyed) send(res, 400, {error: error.message}); }
+  };
+}
+
+module.exports = {create: create};

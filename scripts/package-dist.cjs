@@ -33,7 +33,7 @@ const skillFiles = existsSync(skillsRoot) ? readdirSync(skillsRoot, {withFileTyp
 const files = [
   'version.json',
   'CSXS/manifest.xml',
-  ...['client', 'figma-plugin', 'host/figma', 'host/motion', 'motion-library', 'openpencil'].flatMap(runtimeFiles),
+  ...['client', 'figma-plugin', 'host/figma', 'host/motion', 'host/photoshop', 'motion-library', 'openpencil', 'photoshop/uxp'].flatMap(runtimeFiles),
   'host/aetools/bridge.jsx', 'host/aetools/AETools.jsx',
   'host/quickcomp/bridge.jsx', 'host/quickcomp/QuickComp.jsx',
   ...skillFiles,

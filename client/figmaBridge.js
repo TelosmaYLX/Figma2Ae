@@ -454,6 +454,9 @@
     var bridge = require(ext + "/client/mkBridgeServer.js");
     bridge.start({
       port: PORT,
+      onPhotoshop: require(ext + '/client/photoshopBridge.js').create({
+        extension: ext, evaluate: evalES, literal: esLiteral, imageFolder: getImageFolder
+      }),
       onGetImageFolder: getImageFolder,
       onChooseImageFolder: MKFigma.selectImageFolder,
       onStartAep: function (callback) { log("Figma 请求启动 AEP 导出组件…"); require(ext + '/client/aepLauncher.js').start(callback); },

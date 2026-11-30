@@ -1,0 +1,25 @@
+<!-- One primary send action. Destination and selection are secondary. Use the Photoshop
+     Spectrum controls and host text colors with 8px gaps and 16px panel padding. -->
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>F2A</title>
+  <style>
+    body { margin: 0; padding: 16px; color: var(--uxp-host-text-color, #e8e8e8); }
+    main { display: flex; flex-direction: column; align-items: stretch; }
+    sp-body { margin: 0 0 8px; }
+    #selection, #result { color: var(--uxp-host-text-color-secondary, #b5b5b5); }
+    #result { margin-top: 8px; margin-bottom: 0; }
+  </style>
+</head>
+<body>
+  <main>
+    <sp-body id="target">正在连接 After Effects…</sp-body>
+    <sp-body id="selection"></sp-body>
+    <sp-button id="send" variant="cta" disabled>发送到 After Effects</sp-button>
+    <sp-body id="result" role="status"></sp-body>
+  </main>
+  <script src="main.js"></script>
+</body>
+</html>

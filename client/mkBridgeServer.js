@@ -93,6 +93,10 @@ function start(opts) {
   var onStatus = opts.onStatus || function () {};
 
   var server = http.createServer(function (req, res) {
+    if (req.url.indexOf('/photoshop/') === 0 && opts.onPhotoshop) {
+      opts.onPhotoshop(req, res);
+      return;
+    }
     if (req.method === 'OPTIONS') {
       res.writeHead(204, {'Access-Control-Allow-Origin':'*','Access-Control-Allow-Methods':'GET, POST, OPTIONS','Access-Control-Allow-Headers':'Content-Type','Access-Control-Allow-Private-Network':'true'});
       res.end(); return;
