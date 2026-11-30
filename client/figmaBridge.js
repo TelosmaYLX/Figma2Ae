@@ -99,6 +99,9 @@
   function evalES(script, cb) { window.__adobe_cep__.evalScript(script, cb || noop); }
 
   var ext = extPath();
+  MKFigma.restartExportService = function (callback) {
+    require(ext + '/client/aepLauncher.js').restart(callback);
+  };
   var host = (ext + "/host/figma").replace(/\\/g, "/");
   var lastImageFolder = "";       // remembered across imports and panel restarts
   try { lastImageFolder = localStorage.getItem("f2a.imageFolder") || ""; } catch (eLs) {}

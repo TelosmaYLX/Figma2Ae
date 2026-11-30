@@ -3,7 +3,18 @@
   "use strict";
 
   var refresh = document.getElementById("mk-refresh");
-  if (refresh) refresh.onclick = function () { window.location.reload(); };
+  if (refresh) refresh.onclick = function () {
+    if (refresh.disabled) return;
+    var restartExportService = window.MKFigma && window.MKFigma.restartExportService;
+    if (!restartExportService) { window.location.reload(); return; }
+    refresh.disabled = true;
+    logLine("正在重启本地导出服务…");
+    restartExportService(function (error) {
+      if (!error) { window.location.reload(); return; }
+      logLine(error.message, "err");
+      refresh.disabled = false;
+    });
+  };
 
   // ---- Live log ------------------------------------------------------------
   // One timestamped line per event. The bridge modules report through MKReport, so the console

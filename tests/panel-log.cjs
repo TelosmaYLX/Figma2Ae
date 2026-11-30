@@ -13,9 +13,8 @@ class Node{
   get innerHTML(){return this._html||'';}
   addEventListener(){}
 }
-function panel(){
+function panel(window={}){
   const nodes={},document={getElementById(id){return nodes[id]||(nodes[id]=new Node('div'));},createElement(tag){return new Node(tag);},addEventListener(){}};
-  const window={};
   vm.runInNewContext(fs.readFileSync(path.join(root,'client/main.js'),'utf8'),{window,document,console,setTimeout(){},clearTimeout(){},Date,navigator:{platform:'win32'}});
   return {nodes,window};
 }
@@ -129,6 +128,22 @@ const check=()=>{
   assert.ok(!/\.mk-status|\.mk-main|\.mk-btn|\.mk-overlay|\.mk-popup/.test(css),'their styles go with the markup');
   assert.equal(window.MKToast,undefined,'messages no longer surface as a bubble');
   assert.match(css,/\.mk-figbar\{[^}]*margin:2px 14px 4px/,'the two status lines sit 6px apart');
+
+  let reloads=0, restarts=0, restarted;
+  const refreshing=panel({location:{reload(){reloads++;}},MKFigma:{restartExportService(callback){restarts++;restarted=callback;}}});
+  const refresh=refreshing.nodes['mk-refresh'];
+  refresh.onclick();
+  refresh.onclick();
+  assert.equal(restarts,1);
+  assert.equal(reloads,0);
+  assert.equal(refresh.disabled,true);
+  restarted(new Error('导出服务重启失败。'));
+  assert.equal(reloads,0);
+  assert.equal(refresh.disabled,false);
+  assert.match(refreshing.nodes['mk-log'].children.at(-1).className,/\berr\b/);
+  refresh.onclick();
+  restarted(null);
+  assert.equal(reloads,1);
   console.log('PASS: timestamped panel log, tone classes, report hook, 200-line cap, literal text, clear button, script order and a toast-free panel');
 };
 check();

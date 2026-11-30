@@ -19,4 +19,19 @@ function start(callback) {
   });
 }
 
-module.exports = {start:start};
+function restart(callback) {
+  if (process.platform !== 'win32') { callback(new Error('导出服务重启仅支持 Windows x64。')); return; }
+  var powershell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+  var script = path.join(__dirname, '..', 'scripts', 'start-aep-export.ps1');
+  // The detached service may retain inherited handles. Wait for the script's exit, not for its pipes.
+  var child = childProcess.spawn(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+    '-WindowStyle', 'Hidden', '-File', script, '-Restart'], {windowsHide:true, stdio:'ignore'});
+  child.once('error', callback);
+  child.once('exit', function (code) {
+    if (code === 0) callback(null);
+    else if (code === 3) callback(new Error('本地导出服务仍在运行，请稍后再刷新。'));
+    else callback(new Error('本地导出服务重启失败。'));
+  });
+}
+
+module.exports = {start:start,restart:restart};

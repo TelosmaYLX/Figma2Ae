@@ -2,16 +2,24 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs');
 const path=require('node:path');
 const vm=require('node:vm');
-const {once}=require('node:events');
+const {EventEmitter,once}=require('node:events');
 const {start}=require('../client/mkBridgeServer.js');
 const source=fs.readFileSync(path.join(__dirname,'../client/aepLauncher.js'),'utf8');
-function launcher({platform='win32',failure,stderr=''}={}){
+function launcher({platform='win32',failure,stderr='',exitCode=0}={}){
   const module={exports:{}},calls=[];
-  vm.runInNewContext(source,{module,process:{platform,env:{SystemRoot:'C:/Windows'}},require(name){
-    if(name==='child_process')return{execFile(file,args,options,callback){calls.push({file,args,options});callback(failure,'',stderr);}};
+  vm.runInNewContext(source,{module,__dirname:path.join(__dirname,'../client'),process:{platform,env:{SystemRoot:'C:/Windows'}},require(name){
+    if(name==='child_process')return{
+      execFile(file,args,options,callback){calls.push({file,args,options});callback(failure,'',stderr);},
+      spawn(file,args,options){
+        calls.push({file,args,options});
+        const child=new EventEmitter();
+        queueMicrotask(()=>child.emit('exit',exitCode));
+        return child;
+      },
+    };
     return require(name);
   }});
-  return{calls,start:module.exports.start};
+  return{calls,start:module.exports.start,restart:module.exports.restart};
 }
 async function check(){
   const success=launcher();let result;
@@ -24,6 +32,13 @@ async function check(){
   const rejected=launcher({failure:new Error('exit 1'),stderr:'Access denied\r\nPS stack'});
   rejected.start(error=>result=error);assert.equal(result.message,'AEP 组件启动失败：Access denied');
   const other=launcher({platform:'darwin'});other.start(error=>result=error);assert.match(result.message,/Windows x64/);assert.equal(other.calls.length,0);
+  const restarted=launcher();assert.equal(await new Promise(resolve=>restarted.restart(resolve)),null);
+  const restartCommand=restarted.calls[0];
+  assert.deepEqual(Array.from(restartCommand.args.slice(-3)),['-File',path.join(__dirname,'../scripts/start-aep-export.ps1'),'-Restart']);
+  assert.equal(restartCommand.options.windowsHide,true);
+  assert.equal(restartCommand.options.stdio,'ignore');
+  const timedOut=launcher({exitCode:3});
+  assert.match((await new Promise(resolve=>timedOut.restart(resolve))).message,/仍在运行/);
   // Use the actual CEP client callback, HTTP server and launcher source together.
   const {harness}=require('./client-import-queue.cjs'),panel=harness();
   const server=start({port:0,onStartAep:panel.callbacks.onStartAep});await once(server,'listening');

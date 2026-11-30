@@ -257,8 +257,14 @@ async function check() {
       assert.equal(earlyResponse, null, earlyResponse && await earlyResponse.text());
       const closed = once(service, 'close');
       await fs.writeFile(updateSignal, 'test');
-      for (let attempt = 0; attempt < 30 && service.listening; attempt++) await new Promise(resolve => setTimeout(resolve, 100));
-      assert.equal(service.listening, false, 'Update stops accepting requests while the active export completes');
+      let draining = false;
+      for (let attempt = 0; attempt < 30 && !draining; attempt++) {
+        await new Promise(resolve => setTimeout(resolve, 100));
+        draining = (await (await fetch(base + '/health')).json()).draining;
+      }
+      assert.equal(draining, true, 'Health stays online while the active export drains');
+      const rejected = await fetch(base + '/export', {method: 'POST', body: '{}'});
+      assert.match((await rejected.json()).error, /正在刷新/);
       releasePicker();
       const response = await exporting;
       assert.equal(response.status, 200, await response.clone().text());

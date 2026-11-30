@@ -565,7 +565,7 @@
         return;
       }
       if (format === 'photoshop') {
-        if (!info.photoshopInsert) throw new Error('发送到 Photoshop 需要更新并重启本地导出服务。');
+        if (!info.photoshopInsert) throw new Error('请点击 AE 的 F2A 面板右上角的刷新，再发送到 Photoshop。');
         return;
       }
       if (!info.aeVersions || info.aeVersions.indexOf($('aep-version').value) === -1) throw new Error('请更新 AEP 导出组件后重启服务。');

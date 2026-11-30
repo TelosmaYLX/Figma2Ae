@@ -442,8 +442,12 @@ function startBridge(options = {}) {
     if (embeddedAepServer) return targetPort;
     try {
       const { start: startAep } = require('../scripts/aep-server.cjs');
-      embeddedAepServer = startAep({ port: targetPort, quiet: !!options.quiet });
-      embeddedAepServer.on('error', () => { embeddedAepServer = null; });
+      const embedded = startAep({ port: targetPort, quiet: !!options.quiet,
+        updateSignal: path.resolve(__dirname, '../.f2a-update-aep') });
+      embeddedAepServer = embedded;
+      const release = () => { if (embeddedAepServer === embedded) embeddedAepServer = null; };
+      embedded.once('error', release);
+      embedded.once('close', release);
       return targetPort;
     } catch {
       return null;

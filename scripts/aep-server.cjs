@@ -2,7 +2,7 @@
 
 const http = require('node:http');
 const fs = require('node:fs/promises');
-const {watchFile, unwatchFile} = require('node:fs');
+const {existsSync, watchFile, unwatchFile} = require('node:fs');
 const path = require('node:path');
 const {execFile} = require('node:child_process');
 const {promisify} = require('node:util');
@@ -47,7 +47,9 @@ loadPsd();
 function start(options = {}) {
   const exports = new Map();
   let queue = Promise.resolve();
+  let draining = null;
   function enqueue(task) {
+    if (draining) throw new Error('本地导出服务正在刷新，请稍后重试。');
     const job = queue.then(task);
     queue = job.catch(() => {});
     return job;
@@ -59,7 +61,7 @@ function start(options = {}) {
     if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
     if (req.method === 'GET' && req.url === '/health') {
       res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({service: 'f2a-aep', version: 3, aeVersions: AE_VERSIONS, preserveImageFilters: true, preserveBackgroundBlur: true, singleLayerLabel: true, webExport: true, psdExport: true, photoshopInsert: true})); return;
+      res.end(JSON.stringify({service: 'f2a-aep', version: 3, aeVersions: AE_VERSIONS, preserveImageFilters: true, preserveBackgroundBlur: true, singleLayerLabel: true, webExport: true, psdExport: true, photoshopInsert: true, draining: !!draining})); return;
     }
     if (req.method !== 'POST' || !['/export', '/export-web', '/export-psd', '/send-photoshop', '/open-directory', '/open-preview'].includes(req.url)) { res.writeHead(404); res.end(); return; }
     try {
@@ -148,11 +150,22 @@ function start(options = {}) {
     if (!options.quiet) console.log('F2A AEP: http://127.0.0.1:' + server.address().port + '\n导出时选择位置和名称');
   });
   if (options.updateSignal) {
-    // Drain the queued exports before the installer replaces the writer on disk.
-    watchFile(options.updateSignal, {interval: 250, persistent: false}, current => {
-      if (current.nlink && server.listening) server.close();
-    });
-    server.once('close', () => unwatchFile(options.updateSignal));
+    // Keep the health check online until queued exports have finished. The launcher
+    // can then bind the same port without overlapping two export queues.
+    const onSignal = current => {
+      if (!current.nlink) { draining = null; return; }
+      if (draining || !server.listening) return;
+      const pending = draining = queue;
+      pending.then(() => {
+        if (draining !== pending) return;
+        if (existsSync(options.updateSignal) && server.listening) server.close();
+        else draining = null;
+      });
+    };
+    watchFile(options.updateSignal, {interval: 250, persistent: false}, onSignal);
+    const stopWatching = () => unwatchFile(options.updateSignal, onSignal);
+    server.once('close', stopWatching);
+    server.once('error', stopWatching);
   }
   return server;
 }
