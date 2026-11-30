@@ -42,7 +42,7 @@ F2A 现已原生适配开源设计工具 **OpenPencil** 桌面端（无需修改
 
 - **前提**：在 OpenPencil 桌面端打开设计稿，并确认 **Settings → MCP → Local server** 已开启，且**关闭**了“Share only the selection（仅共享选区）”选项。
 - **文字模式提示**：OpenPencil 的文字转矢量依赖本机已安装对应字体；若导入的 `.fig` 包含未安装字体，可在面板中切换为 **可编辑文字** 或 **PNG 图片** 模式（或安装对应字体后再转矢量）。
-- **安装缺失字体**：F2A 面板顶部点 **安装字体**，可按当前文档的字体名从在线字体源下载并转换成 TTF/OTF，安装到当前 Windows 用户；自定义字体可选择含 `@font-face` 链接的 CSS/HTML。`.fig` 本身只保存字体名，不保存字体文件或链接；安装后重启 OpenPencil 和 AE。
+- **安装缺失字体**：F2A 面板顶部点 **安装字体**，会直接读取文档文字图层里的 `@font-face`；未覆盖的字体再从在线字体源匹配，转换成 TTF/OTF 安装到当前 Windows 用户。也可选择含 `@font-face` 链接的 CSS/HTML；安装后重启 OpenPencil 和 AE。
 - **方式一：直接在 AE 的 F2A 面板中使用（最省心，零手动跑脚本）**
   - 打开 After Effects 的「窗口 → 扩展 → F2A」后，面板会自动在后台拉起 OpenPencil 桥接服务。
   - 点击面板顶部的 **OpenPencil** 标签页，即可在 AE 面板内部直接使用完整 F2A 导出功能（支持切换文档、发送到当前合成、导出 AEP/HTML、图层工具、错误定位图层）；单屏场景下也可以直接点右侧 **弹出小窗**，分离出独立置顶浮窗贴在 OpenPencil 旁边操作。

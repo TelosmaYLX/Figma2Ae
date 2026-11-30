@@ -8,11 +8,13 @@ const path = require('node:path');
 const { promisify } = require('node:util');
 
 const {
+  COLLECT_FONTS_SCRIPT,
   weightForStyle,
   parseFontFaceRules,
   collectFontFaceRules,
   findPython,
   resolveProviderJobs,
+  installDocumentFonts,
   installFontFaces,
 } = require('../openpencil/fonts.cjs');
 
@@ -28,6 +30,25 @@ function responseText(text) {
 }
 
 async function main() {
+  const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+  const collect = new AsyncFunction('figma', COLLECT_FONTS_SCRIPT);
+  const collectedDocument = await collect({
+    mixed: Symbol('mixed'),
+    loadAllPagesAsync: async () => {},
+    root: {
+      children: [{
+        type: 'PAGE',
+        children: [{
+          type: 'TEXT',
+          fontName: { family: 'Arial', style: 'Regular' },
+          characters: '@font-face { font-family: "Arial"; src: url("https://example.com/arial.woff2"); }',
+        }],
+      }],
+    },
+  });
+  assert.equal(collectedDocument.faces[0].family, 'Arial');
+  assert.equal(collectedDocument.fontFaceTexts.length, 1);
+
   assert.equal(weightForStyle('Thin'), 100);
   assert.equal(weightForStyle('ExtraLight'), 200);
   assert.equal(weightForStyle('DemiLight'), 300);
@@ -167,11 +188,43 @@ async function main() {
     assert.equal(repeated.ok, true);
     assert.equal(repeated.installed.length, 0, JSON.stringify({ result, repeated }));
     assert.equal(repeated.unchanged.length, 1, JSON.stringify({ result, repeated }));
+
+    let documentFetchCalls = 0;
+    const embedded = await installDocumentFonts({
+      client: {
+        async evalCode(code) {
+          assert.match(code, /fontFaceTexts/);
+          return {
+            result: {
+              faces: [{ family: 'Arial', style: 'Regular', nodes: 1 }],
+              nodeCount: 1,
+              fontFaceTexts: [`@font-face {
+                font-family: "Arial";
+                font-style: normal;
+                font-weight: 400;
+                src: url("data:font/woff2;base64,${woff2Bytes.toString('base64')}") format("woff2");
+              }`],
+            },
+          };
+        },
+      },
+      target: {},
+      fetchImpl: async () => {
+        documentFetchCalls += 1;
+        throw new Error('unexpected provider request');
+      },
+      convertOnly: true,
+      installDir: path.join(temp, 'embedded'),
+    });
+    assert.equal(documentFetchCalls, 0);
+    assert.equal(embedded.source, 'document');
+    assert.equal(embedded.fontFaces, 1);
+    assert.equal(embedded.installed.length, 1);
   } finally {
     await fs.rm(temp, { recursive: true, force: true });
   }
 
-  console.log('PASS: @font-face parsing, linked stylesheet discovery, WOFF2/TTF conversion, and isolated font installation');
+  console.log('PASS: document and linked @font-face discovery, WOFF2/TTF conversion, and isolated font installation');
 }
 
 main().catch(error => {

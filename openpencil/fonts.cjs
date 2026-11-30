@@ -17,6 +17,8 @@ const CONCURRENCY = 4;
 const COLLECT_FONTS_SCRIPT = `
 await figma.loadAllPagesAsync();
 const faces = new Map();
+const fontFaceTexts = [];
+const seenFontFaceTexts = new Set();
 const stack = [];
 for (const page of figma.root.children) {
   if (page.type === 'PAGE') stack.push(...page.children);
@@ -37,6 +39,13 @@ while (stack.length) {
   if (!node || node.removed) continue;
   nodeCount += 1;
   if (node.type === 'TEXT') {
+    try {
+      const characters = String(node.characters || '');
+      if (/@font-face\\s*\\{/i.test(characters) && !seenFontFaceTexts.has(characters)) {
+        seenFontFaceTexts.add(characters);
+        fontFaceTexts.push(characters);
+      }
+    } catch {}
     try { add(node.fontName); } catch {}
     try {
       if (typeof node.getStyledTextSegments === 'function') {
@@ -48,7 +57,7 @@ while (stack.length) {
     if (node.children && node.children.length) stack.push(...node.children);
   } catch {}
 }
-return { faces: [...faces.values()].sort((a, b) => a.family.localeCompare(b.family) || a.style.localeCompare(b.style)), nodeCount };
+return { faces: [...faces.values()].sort((a, b) => a.family.localeCompare(b.family) || a.style.localeCompare(b.style)), fontFaceTexts, nodeCount };
 `;
 
 function faceKey(face) {
@@ -308,6 +317,7 @@ async function scanDocumentFonts(client, target) {
   const result = response && response.result ? response.result : {};
   return {
     faces: uniqueFaces(result.faces),
+    fontFaceTexts: Array.isArray(result.fontFaceTexts) ? result.fontFaceTexts : [],
     nodeCount: Number(result.nodeCount) || 0,
   };
 }
@@ -736,26 +746,34 @@ async function installDocumentFonts(options) {
   const { client, target } = options;
   const scanned = await scanDocumentFonts(client, target);
   if (!scanned.faces.length) throw new Error('当前文档没有文字图层');
-  options.onProgress?.('正在匹配在线字体…');
-  const providerJobs = await resolveProviderJobs(scanned.faces, options);
-  const matchedKeys = new Set(providerJobs.map(job => faceKey({ family: job.family, style: job.style })));
+  const embeddedRules = scanned.fontFaceTexts.flatMap(text => parseFontFaceRules(text, ''));
+  const embedded = rulesToJobs(embeddedRules, scanned.faces);
+  const embeddedKeys = new Set(embedded.jobs.map(job => faceKey(job)));
+  const remainingFaces = scanned.faces.filter(face => !embeddedKeys.has(faceKey(face)));
+  if (remainingFaces.length) options.onProgress?.('正在匹配在线字体…');
+  const providerJobs = remainingFaces.length ? await resolveProviderJobs(remainingFaces, options) : [];
+  const jobs = [...embedded.jobs, ...providerJobs];
+  const matchedKeys = new Set(jobs.map(job => faceKey(job)));
   const unresolved = scanned.faces
     .filter(face => !matchedKeys.has(faceKey(face)))
-    .map(face => ({ family: face.family, style: face.style, reason: '在线字体源中没有该字体' }));
-  if (!providerJobs.length) {
+    .map(face => ({ family: face.family, style: face.style, reason: '文档 @font-face 与在线字体源中都未找到' }));
+  if (!jobs.length) {
     return {
       ok: false,
-      source: 'provider',
+      source: 'document',
       scanned: scanned.faces.length,
+      fontFaces: embeddedRules.length,
       installed: [],
       unchanged: [],
       unresolved,
-      message: '没有找到可下载的在线字体源',
+      message: scanned.fontFaceTexts.length
+        ? '文档 @font-face 与在线字体源中都没有可下载字体'
+        : '没有找到可下载的在线字体源',
     };
   }
   options.onProgress?.('正在下载并转换字体…');
-  const result = await installResolvedJobs(providerJobs, { ...options, unresolved });
-  return { ...result, source: 'provider', scanned: scanned.faces.length };
+  const result = await installResolvedJobs(jobs, { ...options, unresolved });
+  return { ...result, source: 'document', scanned: scanned.faces.length, fontFaces: embeddedRules.length };
 }
 
 async function installFontFaces(options) {
