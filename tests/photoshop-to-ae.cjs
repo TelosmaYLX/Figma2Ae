@@ -5,6 +5,7 @@ const fs = require('node:fs/promises');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const vm = require('node:vm');
 const {once} = require('node:events');
 const {create} = require('../client/photoshopBridge.js');
 const {start} = require('../client/mkBridgeServer.js');
@@ -44,26 +45,26 @@ async function checkSelection() {
 
 async function checkBridge() {
   const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'f2a-ps-bridge-test-'));
-  const context = {projectFile: path.join(scratch, '项目.aep'), target: 23};
+  const projectFile = path.join(scratch, '项目.aep');
+  const context = {projectFile};
   const psd = Buffer.alloc(30);
   psd.write('8BPS');
   psd.writeUInt16BE(1, 4);
   psd.writeUInt32BE(80, 14);
   psd.writeUInt32BE(90, 18);
   let job, rejectImport = false;
+  const stored = [];
   const server = start({port: 0, onPhotoshop: create({
     extension: path.resolve(__dirname, '..'), literal: JSON.stringify, imageFolder: () => '',
     evaluate(script, callback) {
       if (script.endsWith('.target()')) {
-        callback(['target', context.target, encodeURIComponent('目标'), encodeURIComponent(context.projectFile)].join('\t'));
+        callback(['target', 0, '', encodeURIComponent(context.projectFile)].join('\t'));
         return;
       }
       job = JSON.parse(script.slice(script.indexOf('F2APhotoshop.receive(') + 'F2APhotoshop.receive('.length, -1));
-      fs.readFile(job.file).then(async bytes => {
+      fs.readFile(job.file).then(bytes => {
         assert.deepEqual(bytes, psd);
-        await fs.writeFile(path.join(job.scratch, 'frame-00001.png'), 'verification');
-        await fs.writeFile(path.join(job.scratch, 'frame-00002.png'), 'verification');
-        callback(rejectImport ? 'error\t导入失败' : ['ok', encodeURIComponent('目标'), 'layers', 2].join('\t'));
+        callback(rejectImport ? 'error\t导入失败' : ['ok', encodeURIComponent('组'), 'layers', 2].join('\t'));
       }).catch(error => callback('error\t' + encodeURIComponent(error.message)));
     },
   })});
@@ -75,40 +76,69 @@ async function checkBridge() {
     assert.equal((await fetch(url + '/target')).status, 403);
     const headers = {'X-F2A-Photoshop': '1'};
     const destination = await (await fetch(url + '/target', {headers})).json();
-    assert.equal(destination.id, 23);
-    assert.equal(destination.name, '目标');
+    assert.equal(destination.id, 0);
     assert.match(destination.token, /^[0-9a-f]{64}$/);
     function submit(target) {
-      return fetch(url + '/import?target=' + target + '&name=' + encodeURIComponent('组: 组合') + '&group=1', {
+      return fetch(url + '/import?target=' + target + '&name=' + encodeURIComponent('组: 组合'), {
         method: 'POST', headers: {...headers, 'Content-Type': 'application/octet-stream'}, body: psd,
       });
     }
-    context.target = 24;
+    context.projectFile = path.join(scratch, '另一项目.aep');
     const wrong = await submit(destination.token);
     assert.equal(wrong.status, 400);
-    assert.match((await wrong.json()).error, /目标已切换/);
-    context.target = 23;
+    assert.match((await wrong.json()).error, /项目已切换/);
+    assert.equal(job, undefined);
+    context.projectFile = projectFile;
     const response = await submit(destination.token);
-    assert.deepEqual(await response.json(), {ok: true, composition: '目标', mode: 'layers', layers: 2});
-    assert.equal(job.targetId, 23);
-    assert.equal(job.group, true);
-    assert.equal(job.name, '组: 组合');
+    assert.deepEqual(await response.json(), {ok: true, composition: '组', mode: 'layers', layers: 2});
+    assert.deepEqual(job, {file: job.file, projectFile});
     const delivered = job.file;
+    stored.push(delivered);
     const folder = path.join(scratch, 'Assets', 'Photoshop');
-    assert.equal(path.dirname(delivered), folder);
+    assert.equal(path.dirname(path.dirname(delivered)), folder);
     assert.doesNotMatch(path.basename(delivered), /:/);
-    await assert.rejects(fs.access(job.scratch), {code:'ENOENT'});
+    assert.equal(path.basename(delivered), '组_ 组合.psd');
+    assert.equal((await submit(destination.token)).status, 200);
+    const repeated = job.file;
+    stored.push(repeated);
+    assert.notEqual(repeated, delivered);
+    assert.equal(path.basename(repeated), path.basename(delivered));
     rejectImport = true;
     assert.equal((await submit(destination.token)).status, 400);
     await assert.rejects(fs.access(job.file), {code:'ENOENT'});
-    await assert.rejects(fs.access(job.scratch), {code:'ENOENT'});
-    await fs.unlink(delivered);
-    await fs.rmdir(folder);
-    await fs.rmdir(path.dirname(folder));
+    await assert.rejects(fs.access(path.dirname(job.file)), {code:'ENOENT'});
   } finally {
     await new Promise(resolve => server.stop(resolve));
-    await fs.rmdir(scratch);
+    for (const file of stored) {
+      await fs.unlink(file);
+      await fs.rmdir(path.dirname(file));
+    }
+    for (const dir of [path.join(scratch, 'Assets', 'Photoshop'), path.join(scratch, 'Assets'), scratch]) {
+      await fs.rmdir(dir).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    }
   }
+}
+
+async function checkNativeImport() {
+  const source = await fs.readFile(path.resolve(__dirname, '../host/photoshop/import.jsx'), 'utf8');
+  const mode = Symbol('COMP_CROPPED_LAYERS');
+  const calls = [];
+  const existing = {name: 'Current comp', layerCount: 3};
+  const imported = {name: 'Group 170', numLayers: 1, openInViewer() { calls.push('open'); }};
+  const project = {file: {fsName: 'Scene.aep'}, activeItem: existing, importFile(options) {
+    calls.push(options.importAs, options.file.fsName);
+    return imported;
+  }};
+  const context = vm.createContext({app: {project}, File: class File { constructor(file) { this.fsName = file; } },
+  ImportOptions: class ImportOptions {
+    constructor(file) { this.file = file; }
+    canImportAs(value) { return value === mode; }
+  }, ImportAsType: {COMP_CROPPED_LAYERS: mode}});
+  vm.runInContext(source, context);
+  const host = context.F2APhotoshop;
+  assert.equal(decodeURIComponent(host.receive({file: 'Group 170.psd', projectFile: 'Scene.aep'})), 'ok\tGroup 170\tlayers\t1');
+  assert.deepEqual(calls, [mode, 'Group 170.psd', 'open']);
+  assert.equal(project.activeItem, existing);
 }
 
 async function checkRestart() {
@@ -134,10 +164,11 @@ async function checkRestart() {
 (async () => {
   await checkSelection();
   await checkBridge();
+  await checkNativeImport();
   await checkRestart();
   for (const entry of ['photoshop/uxp/manifest.json', 'photoshop/uxp/transfer.js', 'host/photoshop/import.jsx']) {
     assert.ok(files.includes(entry), entry);
   }
   assert.ok(files.every(entry => !entry.startsWith('photoshop/sdk/')));
-  console.log('PASS: Photoshop groups, adjustment and clipping dependencies, bridge restart, asset cleanup and packaging');
+  console.log('PASS: Photoshop group selection, bridge restart, PSD storage and native AE import');
 })().catch(error => { console.error(error); process.exitCode = 1; });

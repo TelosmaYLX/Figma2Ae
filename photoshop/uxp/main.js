@@ -42,7 +42,7 @@ async function refresh() {
   refreshing = true;
   try {
     target = await request('/target');
-    destination.textContent = target.id ? 'AE · ' + target.name : 'AE · 新建合成';
+    destination.textContent = 'AE · 导入为合成';
   } catch (error) {
     target = null;
     destination.textContent = error.message;
@@ -65,13 +65,12 @@ sendButton.addEventListener('click', async () => {
     const temporary = await storage.localFileSystem.getTemporaryFolder();
     file = await temporary.createFile('f2a-' + Date.now() + '.psd');
     await stage(current, file);
-    const query = '/import?target=' + receiver + '&name=' + encodeURIComponent(name) + (current.group ? '&group=1' : '');
+    const query = '/import?target=' + receiver + '&name=' + encodeURIComponent(name);
     const data = await request(query, {
       method: 'POST', headers: {'Content-Type': 'application/octet-stream'},
       body: await file.read({format: storage.formats.binary}),
     });
-    result.textContent = '已放入「' + data.composition + '」' +
-      (data.mode === 'composite' ? ' · 保真预合成' : current.group ? '' : ' · ' + data.layers + ' 个图层');
+    result.textContent = '已导入「' + data.composition + '」';
   } catch (error) { result.textContent = error.message; }
   finally {
     if (file) await file.delete().catch(() => {});

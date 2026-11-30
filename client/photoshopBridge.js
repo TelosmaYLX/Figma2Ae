@@ -34,7 +34,7 @@ function create(options) {
 
   async function target() {
     var fields = await evaluate('target()', 'target');
-    return {id: Number(fields[1]), name: decodeURIComponent(fields[2]), projectFile: decodeURIComponent(fields[3])};
+    return decodeURIComponent(fields[3]);
   }
 
   async function receive(req, url) {
@@ -51,10 +51,10 @@ function create(options) {
     var name = (url.searchParams.get('name') || 'Photoshop').slice(0, 100);
     var assetName = filename(name, 'Photoshop', 100);
     busy = true;
-    var scratch, asset, retained = false;
+    var scratch, assetDir, asset, retained = false;
     try {
-      var context = await target();
-      if (targetToken(context) !== token) throw new Error('AE 的目标已切换，请重新发送。');
+      var projectFile = await target();
+      if (targetToken(projectFile) !== token) throw new Error('AE 项目已切换，请重新发送。');
       scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'f2a-ps-ae-'));
       var staging = path.join(scratch, 'selection.psd');
       var bytes = 0;
@@ -72,37 +72,34 @@ function create(options) {
       if (header.toString('ascii', 0, 4) !== '8BPS' || header.readUInt16BE(4) !== 1 ||
           header.readUInt32BE(14) < 1 || header.readUInt32BE(14) > 30000 ||
           header.readUInt32BE(18) < 1 || header.readUInt32BE(18) > 30000) throw new Error('PSD 画布无效或超出 AE 的尺寸范围。');
-      var base = context.projectFile ? path.join(path.dirname(context.projectFile), 'Assets') :
+      var base = projectFile ? path.join(path.dirname(projectFile), 'Assets') :
         (options.imageFolder() || path.join(process.env.LOCALAPPDATA || os.homedir(), 'F2A', 'Assets'));
       var folder = path.join(base, 'Photoshop');
       await fsp.mkdir(folder, {recursive: true});
-      asset = path.join(folder, assetName + ' ' + crypto.randomBytes(6).toString('hex') + '.psd');
+      // AE names the composition from the PSD. Keep the filename and isolate repeated sends.
+      assetDir = await fsp.mkdtemp(path.join(folder, 'PSD-'));
+      asset = path.join(assetDir, assetName + '.psd');
       await fsp.copyFile(staging, asset, fs.constants.COPYFILE_EXCL);
-      var result = await evaluate('receive(' + options.literal({file: asset, scratch: scratch, name: name,
-        group: url.searchParams.get('group') === '1', targetId: context.id, projectFile: context.projectFile}) + ')', 'ok');
+      var result = await evaluate('receive(' + options.literal({file: asset, projectFile: projectFile}) + ')', 'ok');
       retained = true;
       return {ok: true, composition: decodeURIComponent(result[1]), mode: result[2], layers: Number(result[3])};
     } finally {
       if (asset && !retained) await fsp.unlink(asset).catch(logCleanupError);
-      if (scratch) await removeScratch(scratch).catch(logCleanupError);
+      if (assetDir && !retained) await fsp.rmdir(assetDir).catch(logCleanupError);
+      if (scratch) {
+        await fsp.unlink(path.join(scratch, 'selection.psd')).catch(logCleanupError);
+        await fsp.rmdir(scratch).catch(logCleanupError);
+      }
       busy = false;
     }
-  }
-
-  async function removeScratch(scratch) {
-    var temporaryFiles = await fsp.readdir(scratch);
-    await Promise.all(temporaryFiles.map(function (name) {
-      return fsp.unlink(path.join(scratch, name)).catch(logCleanupError);
-    }));
-    await fsp.rmdir(scratch);
   }
 
   function logCleanupError(error) {
     if (error.code !== 'ENOENT') console.warn('[Photoshop bridge cleanup]', error.message);
   }
 
-  function targetToken(context) {
-    return crypto.createHash('sha256').update(JSON.stringify([context.projectFile, context.id])).digest('hex');
+  function targetToken(projectFile) {
+    return crypto.createHash('sha256').update(projectFile).digest('hex');
   }
 
   return async function (req, res) {
@@ -110,8 +107,8 @@ function create(options) {
     try {
       if (req.headers['x-f2a-photoshop'] !== '1') { send(res, 403, {error: '请从 Photoshop 的 F2A 面板发送。'}); return; }
       if (req.method === 'GET' && url.pathname === '/photoshop/target') {
-        var context = await target();
-        send(res, 200, {id: context.id, name: context.name, token: targetToken(context)});
+        var projectFile = await target();
+        send(res, 200, {id: 0, name: '', token: targetToken(projectFile)});
       } else if (req.method === 'POST' && url.pathname === '/photoshop/import') {
         send(res, 200, await receive(req, url));
       } else send(res, 404, {error: '接口不存在。'});
