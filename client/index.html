@@ -24,9 +24,8 @@
     <div id="mk-update-notes" class="mk-update-notes" role="region" aria-label="更新内容" tabindex="0"></div>
   </details>
 
-  <!-- Primary workspace switcher: OpenPencil panel or Motion Library -->
   <div class="f2o-nav" role="tablist" aria-label="面板工作区">
-    <div class="f2o-nav-tab f2o-nav-tab-op" id="f2o-tab-openpencil" role="tab" tabindex="0" aria-selected="false">
+    <div class="f2o-nav-tab f2o-nav-tab-op" id="f2o-tab-openpencil" role="tab" tabindex="0" aria-selected="false" aria-controls="f2o-shell">
       <span class="f2o-tab-main">
         <span class="f2o-dot" id="f2o-dot" aria-hidden="true"></span>
         <span>OpenPencil</span>
@@ -37,11 +36,12 @@
         </svg>
       </button>
     </div>
-    <button type="button" class="f2o-nav-tab active" id="f2o-tab-motion" role="tab" aria-selected="true">动效库</button>
+    <button type="button" class="f2o-nav-tab" id="f2o-tab-aetools" role="tab" aria-selected="false" aria-controls="f2t-shell">AeTools</button>
+    <button type="button" class="f2o-nav-tab active" id="f2o-tab-motion" role="tab" aria-selected="true" aria-controls="f2m-shell">动效库</button>
   </div>
 
   <!-- Visual Motion Library workspace (managed by motionPanel.js) -->
-  <section class="f2m-shell" aria-label="动画库">
+  <section class="f2m-shell" id="f2m-shell" role="tabpanel" aria-labelledby="f2o-tab-motion">
     <div class="f2m-ctx">
       <div class="f2m-ctx-left">
         <span class="f2m-ctx-title">动效库</span>
@@ -119,12 +119,21 @@
   </section>
 
   <!-- Embedded OpenPencil panel workspace (managed by openpencilPanel.js) -->
-  <section class="f2o-shell" id="f2o-shell" aria-label="OpenPencil 面板" hidden>
+  <section class="f2o-shell" id="f2o-shell" role="tabpanel" aria-labelledby="f2o-tab-openpencil" hidden>
     <div class="f2o-notice" id="f2o-notice" hidden>
       <span class="f2o-notice-text" id="f2o-notice-text"></span>
       <button type="button" class="f2o-retry" id="f2o-retry">重试</button>
     </div>
     <iframe id="f2o-frame" class="f2o-frame" title="F2A OpenPencil 面板"></iframe>
+  </section>
+
+  <!-- The export button is primary. Editing actions, options, and help use the panel's existing surfaces and 4–10px spacing. -->
+  <section class="f2t-shell" id="f2t-shell" role="tabpanel" aria-labelledby="f2o-tab-aetools" hidden>
+    <div class="f2o-notice" id="f2t-notice" hidden>
+      <span class="f2o-notice-text" id="f2t-status" role="status"></span>
+      <button type="button" class="f2o-retry" id="f2t-retry" hidden>重试</button>
+    </div>
+    <div class="f2t-workspace" id="f2t-workspace"></div>
   </section>
 
   <!-- Live log: every bridge, MCP and import message lands here with a timestamp.
@@ -151,6 +160,7 @@
   <script src="updatePanel.js"></script>
   <script src="motionPreview.js"></script>
   <script src="motionPanel.js"></script>
+  <script src="aeToolsPanel.js"></script>
   <script src="openpencilPanel.js"></script>
 </body>
 </html>

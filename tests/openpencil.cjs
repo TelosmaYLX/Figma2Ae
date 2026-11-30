@@ -1000,7 +1000,7 @@ async function testClientAndRunnerAndExport() {
     const mkEl = id => {
       const cls = new Set();
       return {
-        id, hidden: id === 'f2o-shell' || id === 'f2o-notice', className: '', textContent: '', src: '', attrs: {},
+        id, hidden: ['f2o-shell', 'f2t-shell', 'f2o-notice'].includes(id), className: '', textContent: '', src: '', attrs: {},
         classList: {
           toggle(name, force) { const on = force == null ? !cls.has(name) : !!force; if (on) cls.add(name); else cls.delete(name); return on; },
           contains(name) { return cls.has(name); },
@@ -1008,9 +1008,13 @@ async function testClientAndRunnerAndExport() {
         setAttribute(k, v) { this.attrs[k] = v; },
       };
     };
+    const motionShellEl = mkEl('f2m-shell');
     const dom = {
       'f2o-tab-motion': mkEl('f2o-tab-motion'),
       'f2o-tab-openpencil': mkEl('f2o-tab-openpencil'),
+      'f2o-tab-aetools': mkEl('f2o-tab-aetools'),
+      'f2m-shell': motionShellEl,
+      'f2t-shell': mkEl('f2t-shell'),
       'f2o-dot': mkEl('f2o-dot'),
       'f2o-popout': mkEl('f2o-popout'),
       'f2o-shell': mkEl('f2o-shell'),
@@ -1019,18 +1023,17 @@ async function testClientAndRunnerAndExport() {
       'f2o-notice-text': mkEl('f2o-notice-text'),
       'f2o-retry': mkEl('f2o-retry'),
     };
-    const motionShellEl = mkEl('motion-shell');
     const lsStore = new Map();
-    let ensureCalls = 0, popoutCalls = 0;
+    let ensureCalls = 0, popoutCalls = 0, aeToolsOpens = 0;
     const logs = [];
     const aeCtx = vm.createContext({
       window: {
         __adobe_cep__: { getSystemPath: () => 'file:///ext' },
+        F2AAeToolsPanel: { open() { aeToolsOpens++; } },
         MKLog: (t, tone) => logs.push({ t, tone }),
       },
       document: {
         getElementById: id => dom[id] || null,
-        querySelector: sel => sel === '.f2m-shell' ? motionShellEl : null,
       },
       localStorage: {
         getItem: k => lsStore.has(k) ? lsStore.get(k) : null,
@@ -1055,10 +1058,19 @@ async function testClientAndRunnerAndExport() {
     assert.equal(motionShellEl.hidden, false, 'Default workspace remains Motion Library');
     assert.equal(dom['f2o-shell'].hidden, true);
     assert.equal(dom['f2o-frame'].src, '', 'Iframe stays lazy until OpenPencil tab is opened');
+    assert.equal(aeToolsOpens, 0, 'AeTools also loads on demand');
+
+    dom['f2o-tab-aetools'].onclick();
+    assert.equal(aeToolsOpens, 1);
+    assert.equal(dom['f2t-shell'].hidden, false);
+    assert.equal(motionShellEl.hidden, true);
+    assert.equal(dom['f2o-shell'].hidden, true);
+    assert.equal(lsStore.get('f2a.activeWorkspace'), 'aetools');
 
     dom['f2o-tab-openpencil'].onclick();
     assert.equal(motionShellEl.hidden, true);
     assert.equal(dom['f2o-shell'].hidden, false);
+    assert.equal(dom['f2t-shell'].hidden, true);
     assert.equal(dom['f2o-frame'].src, 'http://127.0.0.1:7369/?embed=ae');
     assert.equal(lsStore.get('f2a.activeWorkspace'), 'openpencil');
 

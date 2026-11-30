@@ -142,8 +142,8 @@ body{
 .f2o-popout-ico:focus-visible{outline:2px solid var(--accent); outline-offset:1px;}
 .f2o-popout-ico:disabled{opacity:.45; cursor:default;}
 .f2o-svg-ico{width:12px; height:12px; display:block;}
-.f2m-shell[hidden],.f2o-shell[hidden]{display:none;}
-.f2o-shell{
+.f2m-shell[hidden],.f2o-shell[hidden],.f2t-shell[hidden]{display:none;}
+.f2o-shell,.f2t-shell{
   flex:1 1 auto; min-height:0; min-width:0;
   display:flex; flex-direction:column;
   margin:6px 14px 8px;
@@ -170,6 +170,45 @@ body{
 .f2o-retry:hover{background:var(--surface-hi);}
 .f2o-frame{
   flex:1 1 auto; width:100%; height:100%; min-height:0; border:0; display:block; background:var(--bg);
+}
+
+/* ---------- AeTools ---------- */
+.f2t-workspace{flex:1 1 auto; min-height:0; display:flex; flex-direction:column;}
+.f2t-tabs{display:flex; flex:0 0 auto; gap:4px; padding:6px 8px; border-bottom:1px solid var(--border-soft);}
+.f2t-tabs .f2o-nav-tab{color:var(--text-dim);}
+.f2t-tabs .f2o-nav-tab.active{color:var(--text);}
+.f2t-pages{flex:1 1 auto; min-height:0; overflow:auto;}
+.f2t-page,.f2t-group,.f2t-column{display:flex; flex-direction:column; min-width:0;}
+.f2t-page{gap:8px; padding:8px;}
+.f2t-page[hidden]{display:none;}
+.f2t-group{gap:6px; padding:8px; background:var(--bg); border-radius:var(--radius-sm);}
+.f2t-column{gap:6px;}
+.f2t-row{display:flex; align-items:center; flex-wrap:wrap; gap:4px 6px; min-width:0;}
+.f2t-heading{margin:0 0 2px; color:var(--text); font:inherit; font-weight:600;}
+.f2t-label{color:var(--text-dim); overflow-wrap:break-word;}
+.f2t-button,.f2t-field{
+  min-height:25px; min-width:0; max-width:100%; padding:4px 8px;
+  border:1px solid var(--border); border-radius:var(--radius-sm);
+  color:var(--text); font:inherit; font-size:11px;
+}
+.f2t-button{background:var(--surface-2); cursor:pointer;}
+.f2t-button:hover:not(:disabled){background:var(--surface-hi);}
+.f2t-button:disabled,.f2t-field:disabled,.f2t-choice input:disabled + span{opacity:.55;}
+.f2t-button:disabled{cursor:default;}
+.f2t-help,.f2t-anchor{flex:0 0 25px; padding:0;}
+.f2t-help{color:var(--text-dim); border-color:transparent; background:transparent;}
+.f2t-primary{flex:1 1 auto; background:var(--sel-bg); color:var(--sel-text); font-weight:600;}
+.f2t-primary:hover:not(:disabled){background:var(--text-dim);}
+.f2t-field{width:15em; background:var(--bg-2);}
+.f2t-number{width:4em;}
+.f2t-choice{display:inline-flex; align-items:center; gap:4px; color:var(--text-dim);}
+.f2t-choice input{margin:0; accent-color:var(--accent);}
+.f2t-button:focus-visible,.f2t-choice input:focus-visible,.f2t-field:focus-visible,.f2t-page:focus-visible{
+  outline:2px solid var(--accent); outline-offset:1px;
+}
+@media (min-width:720px){
+  .f2t-page{display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); align-items:start;}
+  .f2t-page > .f2t-row,.f2t-page > .f2t-label{grid-column:1 / -1;}
 }
 
 /* ---------- Visual Motion Library (.f2m-*) ---------- */

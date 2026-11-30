@@ -27,6 +27,10 @@
 .\install.cmd -InstallDirectory "C:\Program Files (x86)\Common Files\Adobe\CEP\extensions\F2A"
 ```
 
+## AeTools
+
+在 AE 的 F2A 面板打开 **AeTools**，即可使用 AETools 4.6.7 的动画导出、标记和图层工具。将 `AETools4.6.7.jsx` 放在当前 AE 安装目录的 `Scripts/ScriptUI Panels` 中。裁切功能需要安装 Auto Crop。
+
 ## 在 OpenPencil 中使用
 
 F2A 现已原生适配开源设计工具 **OpenPencil** 桌面端（无需修改或重编 OpenPencil），复用 OpenPencil 内置的本地自动化 RPC（自动读取系统目录中的 `OpenPencil/mcp.json`）与 F2A 完整转换管线：

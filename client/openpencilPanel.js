@@ -10,18 +10,18 @@
   var TAB_STORAGE_KEY = 'f2a.activeWorkspace';
   var CEP = (typeof window.__adobe_cep__ !== 'undefined');
 
-  var tabMotion = document.getElementById('f2o-tab-motion');
-  var tabOpenPencil = document.getElementById('f2o-tab-openpencil');
+  var workspaces = {
+    openpencil: [document.getElementById('f2o-tab-openpencil'), document.getElementById('f2o-shell')],
+    aetools: [document.getElementById('f2o-tab-aetools'), document.getElementById('f2t-shell')],
+    motion: [document.getElementById('f2o-tab-motion'), document.getElementById('f2m-shell')]
+  };
+  var tabOpenPencil = workspaces.openpencil[0];
   var dotEl = document.getElementById('f2o-dot');
   var popoutBtn = document.getElementById('f2o-popout');
-  var motionShell = document.querySelector('.f2m-shell');
-  var opShell = document.getElementById('f2o-shell');
   var opFrame = document.getElementById('f2o-frame');
   var opNotice = document.getElementById('f2o-notice');
   var opNoticeText = document.getElementById('f2o-notice-text');
   var opRetryBtn = document.getElementById('f2o-retry');
-
-  if (!tabMotion || !tabOpenPencil || !opShell) return;
 
   var activeTab = 'motion';
   var serverReady = false;
@@ -83,20 +83,22 @@
   }
 
   function setTab(next, persist) {
-    activeTab = (next === 'openpencil') ? 'openpencil' : 'motion';
-    var isOp = activeTab === 'openpencil';
-    tabMotion.classList.toggle('active', !isOp);
-    tabOpenPencil.classList.toggle('active', isOp);
-    tabMotion.setAttribute('aria-selected', isOp ? 'false' : 'true');
-    tabOpenPencil.setAttribute('aria-selected', isOp ? 'true' : 'false');
-    if (motionShell) motionShell.hidden = isOp;
-    opShell.hidden = !isOp;
+    activeTab = Object.prototype.hasOwnProperty.call(workspaces, next) ? next : 'motion';
+    Object.keys(workspaces).forEach(function (key) {
+      var selected = key === activeTab;
+      var view = workspaces[key];
+      view[0].classList.toggle('active', selected);
+      view[0].setAttribute('aria-selected', String(selected));
+      view[1].hidden = !selected;
+    });
     if (persist) {
       try { if (typeof localStorage !== 'undefined') localStorage.setItem(TAB_STORAGE_KEY, activeTab); } catch (e) {}
     }
-    if (isOp) {
+    if (activeTab === 'openpencil') {
       if (serverReady) mountFrameIfNeeded();
       else ensureBridge(true);
+    } else if (activeTab === 'aetools') {
+      window.F2AAeToolsPanel.open();
     }
   }
 
@@ -184,11 +186,12 @@
     }, 3000);
   }
 
-  tabMotion.onclick = function () { setTab('motion', true); };
-  tabOpenPencil.onclick = function () { setTab('openpencil', true); };
+  Object.keys(workspaces).forEach(function (key) {
+    workspaces[key][0].onclick = function () { setTab(key, true); };
+  });
   tabOpenPencil.onkeydown = function (ev) {
-    if (ev && (ev.key === 'Enter' || ev.key === ' ')) {
-      if (ev.preventDefault) ev.preventDefault();
+    if (ev.target === tabOpenPencil && (ev.key === 'Enter' || ev.key === ' ')) {
+      ev.preventDefault();
       setTab('openpencil', true);
     }
   };

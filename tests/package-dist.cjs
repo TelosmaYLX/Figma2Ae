@@ -104,6 +104,8 @@ async function check() {
     assert.ok(packaged.includes('scripts/aep/figma_grade.py'));
     assert.ok(packaged.includes('scripts/aep/figma-image-grade-effect.bin'));
     assert.ok(packaged.includes('client/figmaImageGradeEffect.js'));
+    assert.ok(packaged.includes('client/aeToolsPanel.js'));
+    assert.ok(packaged.includes('host/aetools/bridge.jsx'));
     assert.ok(packaged.includes('scripts/install-ae-plugins.ps1'));
     assert.ok(packaged.includes('scripts/install-f2a.ps1'));
     assert.ok(packaged.includes('scripts/update-f2a.ps1'));
