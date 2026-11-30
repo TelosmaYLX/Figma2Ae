@@ -52,7 +52,8 @@ function createMockOpenPencilScene() {
   })();
   const cleanShadowPng = solidPng(10, 10, 255, 255, 255, 255);
 
-  const images = new Map([['hash-banner', imgA]]);
+  const imageB = solidPng(40, 20, 50, 210, 80);
+  const images = new Map([['hash-banner', imgA], ['hash-banner-alt', imageB]]);
   let tempRectCreated = 0;
 
   function makeNode(type, name, props = {}) {
@@ -665,6 +666,23 @@ async function testClientAndRunnerAndExport() {
     assert.equal(exported.packet.images.find(im => im.sourceId === '1:12').flipY, true, 'Deferred OpenPencil images preserve mirrored transforms');
     assert.equal(exported.packet.images.find(im => im.sourceId === '1:11').flipY, false);
 
+    const alternate = scene.nodes.get('1:12');
+    const originalFills = alternate.fills;
+    try {
+      alternate.fills = [{...originalFills[0], imageHash: 'hash-banner-alt'}];
+      mock.calls.length = 0;
+      const distinct = await runner.exportSelection({
+        target: 'aep', useNodes: true, skipReferences: true,
+        rasterize: {imageCrops: false},
+      }, {documentId: 'tab-1'}, {throwOnError: true});
+      assert.equal(mock.calls.filter(c => c.command === 'eval').length, 2,
+        'Two small original images should share one RPC after extraction');
+      assert.notEqual(distinct.packet.images.find(im => im.sourceId === '1:11').data,
+        distinct.packet.images.find(im => im.sourceId === '1:12').data);
+    } finally {
+      alternate.fills = originalFills;
+    }
+
     const rasterShapes = await runner.exportSelection({
       target:'ae', selectionIds:['1:10','1:11'], rasterVectorShapes:true, rasterScale:2,
       skipReferences:true, rasterize:{imageCrops:false},
@@ -1145,26 +1163,86 @@ async function testExportBatches() {
   }
   let closed = 0;
   const bitmap = async () => ({close() { closed++; }});
-  const tiled = new AsyncFunction('figma', 'OffscreenCanvas', 'createImageBitmap',
+  const tiled = new AsyncFunction('figma', 'OffscreenCanvas', 'createImageBitmap', 'plainImage',
     buildEvalScript([
       'const boxes = [];',
       'const png = await __f2aRasterScheduler.renderTiles(1024, 2500, async (...box) => {',
       '  boxes.push(box); return new Uint8Array([1]);',
-      '});',
+      '}, plainImage);',
       'figma.ui.postMessage({ boxes, bytes: Array.from(png) });',
     ].join('\n'), {exportJobKey: key}));
-  let tileBatch = await tiled(figma, CanvasMock, bitmap);
-  while (!tileBatch.done) tileBatch = await globalThis[key].advance();
-  assert.deepEqual(tileBatch.messages.find(m => m.boxes).boxes, [[0, 0, 1024, 1088], [0, 960, 1024, 1152], [0, 1984, 1024, 516]]);
-  assert.deepEqual(draws.map(box => box.slice(4)), [[0, 0, 1024, 1024], [0, 1024, 1024, 1024], [0, 2048, 1024, 452]]);
+  const renderBoxes = [[0, 0, 1024, 1088], [0, 960, 1024, 1152], [0, 1984, 1024, 516]];
+  const drawBoxes = [[0, 0, 1024, 1024], [0, 1024, 1024, 1024], [0, 2048, 1024, 452]];
+  let tileBatch = await tiled(figma, CanvasMock, bitmap, false);
+  for (let batch = 0; batch < 4; batch++) {
+    assert.equal(tileBatch.done, false);
+    tileBatch = await globalThis[key].advance();
+  }
+  assert.equal(tileBatch.done, true);
+  assert.deepEqual(tileBatch.messages.find(m => m.boxes).boxes, renderBoxes);
+  assert.deepEqual(draws.map(box => box.slice(4)), drawBoxes);
   assert.equal(closed, 3);
   assert.equal(globalThis[key], undefined);
+  draws.length = 0;
+  tileBatch = await tiled(figma, CanvasMock, bitmap, true);
+  assert.equal(tileBatch.done, false, 'The final PNG encoding still starts a fresh batch');
+  assert.equal(closed, 6, 'All three isolated image tiles rendered in the first batch');
+  tileBatch = await globalThis[key].advance();
+  assert.equal(tileBatch.done, true);
+  assert.deepEqual(tileBatch.messages.find(m => m.boxes).boxes, renderBoxes);
+  assert.deepEqual(draws.map(box => box.slice(4)), drawBoxes);
+  assert.equal(globalThis[key], undefined);
   console.log('PASS: OpenPencil export resumes and cleans up batches, retaining the pixel grid across raster tiles');
+}
+
+async function testTiledReferenceBackdrop() {
+  const { figma, page } = createMockOpenPencilScene();
+  const root = figma.createFrame();
+  root.layoutMode = 'NONE';
+  root.resizeWithoutConstraints(1024, 3000);
+  const names = ['Top', 'Glass section', 'Bottom'];
+  names.forEach((name, index) => {
+    const child = figma.createFrame();
+    child.name = name;
+    child.absoluteRenderBounds = { x: 0, y: index * 1024, width: 1024, height: 800 };
+    root.appendChild(child);
+  });
+  const glass = figma.createRectangle();
+  glass.effects = [{ type: 'GLASS', visible: true }];
+  root.children[1].appendChild(glass);
+  const originalPageChildren = page.children.slice();
+  const renders = [];
+  const createFrame = figma.createFrame.bind(figma);
+  figma.createFrame = () => {
+    const frame = createFrame();
+    frame.exportAsync = async () => {
+      renders.push(frame.children[0].children.map(child => child.name));
+      return new Uint8Array([1]);
+    };
+    return frame;
+  };
+  const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+  const run = new AsyncFunction('figma', 'root', buildEvalScript([
+    '_rasterScheduler = { checkpoint: async () => {}, shouldTile: () => true,',
+    '  async renderTiles(width, height, render) {',
+    '    for (const [y, h] of [[0, 900], [964, 1144], [1984, 1016], [0, 900]]) await render(0, y, width, h);',
+    '    return new Uint8Array([1]);',
+    '  } };',
+    'const reference = _rasterMeta(root, root, false);',
+    'reference.reference = true;',
+    'return _exportRasterPng(reference);',
+  ].join('\n')));
+  await run(figma, root);
+  assert.deepEqual(renders, [['Top'], names, ['Bottom'], ['Top']],
+    'A tile with glass keeps all backdrop sections in their original order');
+  assert.deepEqual(root.children.map(child => child.name), names);
+  assert.deepEqual(page.children, originalPageChildren);
 }
 
 (async () => {
   await testCodeJsCompatibility();
   await testExportBatches();
+  await testTiledReferenceBackdrop();
   await testPngHelper();
   await testClientAndRunnerAndExport();
 })().catch(error => {

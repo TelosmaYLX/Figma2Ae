@@ -83,14 +83,15 @@ function createRasterScheduler(checkpoint) {
       return typeof OffscreenCanvas !== 'undefined' && typeof createImageBitmap === 'function' &&
         width * height > 2 * maxTilePixels && width * height <= 8192 * 8192;
     },
-    async renderTiles(width, height, render) {
+    async renderTiles(width, height, render, plainImage) {
       const canvas = new OffscreenCanvas(width, height);
       const ctx = canvas.getContext('2d');
       const tileW = Math.min(width, 2048);
       const tileH = Math.min(2048, Math.floor(maxTilePixels / tileW));
       for (let y = 0; y < height; y += tileH) {
         for (let x = 0; x < width; x += tileW) {
-          await checkpoint(true);
+          // Isolated image fills can share a batch without changing tile coordinates.
+          await checkpoint(!plainImage);
           const w = Math.min(tileW, width - x), h = Math.min(tileH, height - y);
           const left = Math.max(0, x - overlap), top = Math.max(0, y - overlap);
           const right = Math.min(width, x + w + overlap), bottom = Math.min(height, y + h + overlap);
@@ -189,12 +190,11 @@ function buildEvalScript(bodySource, { includeMcp = false, selectionIds = null, 
 
 function hydrateDeferredImage(deferred, fetched) {
   const b64 = fetched.b64 || '';
-  const bytes = Buffer.from(b64, 'base64');
-  const ext = detectImageExt(bytes);
+  const ext = detectImageExt(Buffer.from(b64.slice(0, 16), 'base64'));
   let natW = fetched.size && fetched.size.width ? fetched.size.width : 0;
   let natH = fetched.size && fetched.size.height ? fetched.size.height : 0;
   if (!(natW > 0 && natH > 0)) {
-    const dims = readImageDimensions(bytes);
+    const dims = readImageDimensions(Buffer.from(b64, 'base64'));
     if (dims) {
       natW = dims.width || 0;
       natH = dims.height || 0;
@@ -273,6 +273,17 @@ function assembleImagesFromMessages(messages) {
   return assembled;
 }
 
+// Runs in OpenPencil. Keep large image responses within the same byte budget
+// used for the rendered PNGs.
+async function shipRemoteImage(ui, checkpoint, index, meta, data, chunkSize) {
+  const parts = Math.max(1, Math.ceil(data.length / chunkSize));
+  for (let seq = 0; seq < parts; seq++) {
+    ui.postMessage({ type: 'image-chunk', index, seq, parts,
+      meta: seq === 0 ? meta : null, dataPart: data.slice(seq * chunkSize, (seq + 1) * chunkSize) });
+    await checkpoint();
+  }
+}
+
 function createRunner(client, runnerOptions = {}) {
   const workspacePlugin = !!runnerOptions.workspacePlugin;
 
@@ -291,7 +302,7 @@ function createRunner(client, runnerOptions = {}) {
           finished = true;
           return messages;
         }
-        progress();
+        progress(batch.messages);
         ({ result: batch } = await client.evalCode('return ' + remote + '?.advance();', target));
       }
     } finally {
@@ -317,19 +328,27 @@ function createRunner(client, runnerOptions = {}) {
     };
   }
 
-  async function fetchImageByHash(hash, target) {
-    const code = [
-      'return (async () => {',
-      'const img = figma.getImageByHash(' + JSON.stringify(hash) + ');',
-      'if (!img) throw new Error("图片素材缺失：" + ' + JSON.stringify(hash) + ');',
-      'const bytes = await img.getBytesAsync();',
-      'let size = null;',
-      'try { size = await img.getSizeAsync(); } catch {}',
-      'return { b64: figma.base64Encode(bytes), size };',
-      '})();',
+  async function fetchImagesByHash(hashes, target, progress) {
+    if (!hashes.length) return new Map();
+    const body = [
+      'const hashes = ' + JSON.stringify(hashes) + ';',
+      'const ship = ' + shipRemoteImage.toString() + ';',
+      'for (let index = 0; index < hashes.length; index++) {',
+      '  await __f2aRasterScheduler.checkpoint();',
+      '  const hash = hashes[index];',
+      '  const img = figma.getImageByHash(hash);',
+      '  if (!img) throw new Error("图片素材缺失：" + hash);',
+      '  const bytes = await img.getBytesAsync();',
+      '  let size = null;',
+      '  try { size = await img.getSizeAsync(); } catch {}',
+      '  await ship(figma.ui, __f2aRasterScheduler.checkpoint, index, { hash, size }, figma.base64Encode(bytes), ' + IMAGE_CHUNK_SIZE + ');',
+      '}',
     ].join('\n');
-    const { result } = await client.evalCode(code, target);
-    return result;
+    const messages = await runExportBatches(body, target, {}, progress);
+    const error = messages.find(message => message.type === 'error');
+    if (error) throw new Error(error.message);
+    return new Map(assembleImagesFromMessages(messages).map(({ meta, data }) =>
+      [meta.hash, { size: meta.size, b64: data }]));
   }
 
   async function exportReference(nodeId, origin, rasterOrigin, rasterScale, bicubicExport, target, progress) {
@@ -341,13 +360,8 @@ function createRunner(client, runnerOptions = {}) {
       JSON.stringify(!!bicubicExport) + ', __f2aRasterScheduler);';
     const body = [
       render,
-      'const chunkSize = ' + IMAGE_CHUNK_SIZE + ';',
-      'const parts = Math.max(1, Math.ceil(image.data.length / chunkSize));',
-      'for (let seq = 0; seq < parts; seq++) {',
-      '  figma.ui.postMessage({ type: "image-chunk", index: 0, seq, parts,',
-      '    meta: seq === 0 ? image.meta : null, dataPart: image.data.slice(seq * chunkSize, (seq + 1) * chunkSize) });',
-      '  await __f2aRasterScheduler.checkpoint();',
-      '}',
+      'const ship = ' + shipRemoteImage.toString() + ';',
+      'await ship(figma.ui, __f2aRasterScheduler.checkpoint, 0, image.meta, image.data, ' + IMAGE_CHUNK_SIZE + ');',
     ].join('\n');
     const messages = await runExportBatches(body, target, {}, progress);
     const error = messages.find(message => message.type === 'error');
@@ -444,16 +458,18 @@ function createRunner(client, runnerOptions = {}) {
         }
       }
 
-      const hashCache = new Map();
-      for (let hi = 0; hi < uniqueHashes.length; hi++) {
-        const hash = uniqueHashes[hi];
-        const status = '正在读取原图素材 ' + (hi + 1) + '/' + uniqueHashes.length + '…';
+      const reportAssetProgress = count => {
+        const status = '正在读取原图素材 ' + count + '/' + uniqueHashes.length + '…';
         onProgress(status);
         emit({ type: 'progress', message: status });
-        if (commandId) emit({ type: 'command_progress', commandId });
-        const fetched = await fetchImageByHash(hash, effectiveTarget);
-        hashCache.set(hash, fetched);
-      }
+        heartbeat();
+      };
+      if (uniqueHashes.length) reportAssetProgress(0);
+      let loaded = 0;
+      const hashCache = await fetchImagesByHash(uniqueHashes, effectiveTarget, messages => {
+        loaded += messages.filter(message => message.type === 'image-chunk' && message.seq === message.parts - 1).length;
+        reportAssetProgress(loaded);
+      });
 
       const finalImages = [];
       for (const entry of rawImages) {
@@ -666,7 +682,6 @@ function createRunner(client, runnerOptions = {}) {
     runLayerTool,
     locateLayer,
     executeMcpCommand,
-    fetchImageByHash,
     exportReference,
   };
 }

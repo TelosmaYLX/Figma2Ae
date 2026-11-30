@@ -1252,6 +1252,23 @@ function _rasterNeedsBackdrop(n) {
   if ((n.effects || []).some(function (e) { return e.visible !== false && (e.type === 'BACKGROUND_BLUR' || e.type === 'GLASS'); })) return true;
   return !!(n.children && n.children.some(_rasterNeedsBackdrop));
 }
+
+function _referenceRasterSections(n, needsBackdrop) {
+  // A fixed frame can omit independent sections that draw entirely outside a
+  // padded tile. Keep the complete subtree when sibling layout or masks matter.
+  if (n.type !== 'FRAME' || n.layoutMode !== 'NONE' || !n.children || n.children.length < 2 ||
+      (n.effects || []).some(function (e) { return e.visible !== false; })) return null;
+  function hasConnector(child) {
+    return child.type === 'CONNECTOR' || !!(child.children && child.children.some(hasConnector));
+  }
+  var sections = n.children.map(function (child) {
+    return { bounds: child.absoluteRenderBounds, needsBackdrop: needsBackdrop && _rasterNeedsBackdrop(child),
+      independent: !child.isMask &&
+      /^(FRAME|COMPONENT|INSTANCE)$/.test(child.type) && !hasConnector(child) };
+  });
+  return sections.every(function (section) { return section.bounds && section.independent; }) ? sections : null;
+}
+
 async function _exportRasterPng(im) {
   if (_rasterScheduler) await _rasterScheduler.checkpoint();
   var n = im.rasterNode, b = n.absoluteRenderBounds || n.absoluteBoundingBox;
@@ -1269,12 +1286,14 @@ async function _exportRasterPng(im) {
       Math.ceil(b.height * _rasterRenderScale) === Math.round(height * _rasterRenderScale))
     return n.exportAsync({ format: 'PNG', constraint: { type: 'SCALE', value: _rasterRenderScale } });
   var frame = figma.createFrame();
+  var parking = null;
   try {
     frame.name = 'F2A 切图'; frame.fills = []; frame.clipsContent = true;
     var transform = n.absoluteTransform.map(function (row) { return row.slice(); });
     var size = { width: n.width, height: n.height };
     var parent = null;
-    if (_rasterNeedsBackdrop(n)) {
+    var needsBackdrop = _rasterNeedsBackdrop(n);
+    if (needsBackdrop) {
       // A page-top canvas would sample later siblings, including foreground text.
       // Render immediately BEFORE the source so it sees the same earlier backdrop,
       // without sampling a second copy of the source itself.
@@ -1283,22 +1302,58 @@ async function _exportRasterPng(im) {
       if (parent.layoutMode && parent.layoutMode !== 'NONE') frame.layoutPositioning = 'ABSOLUTE';
     }
     var copy = null;
+    var sections = tiled && im.reference ? _referenceRasterSections(n, needsBackdrop) : null;
+    var plainImage = im.fillOnly && _isRect(n) && n.fills && n.fills.length === 1 && n.fills[0].type === 'IMAGE';
     function render(x, y, w, h) {
       var l = left + x / _rasterRenderScale, t = top + y / _rasterRenderScale;
       frame.resizeWithoutConstraints(w / _rasterRenderScale, h / _rasterRenderScale);
       if (parent) frame.relativeTransform = _relativeTransformForParent(parent, [[1, 0, l], [0, 1, t]]);
       else { frame.x = l; frame.y = t; }
-      if (!copy) { copy = n.clone(); frame.appendChild(copy); }
+      if (!copy) {
+        copy = n.clone();
+        frame.appendChild(copy);
+        if (sections) {
+          copy.children.forEach(function (child, index) {
+            sections[index].node = child;
+            sections[index].transform = child.relativeTransform.map(function (row) { return row.slice(); });
+          });
+          parking = figma.createFrame();
+          parking.name = 'F2A 切图';
+          parking.visible = false;
+        }
+      }
       if ((copy.width !== size.width || copy.height !== size.height) && typeof copy.resizeWithoutConstraints === 'function')
         copy.resizeWithoutConstraints(size.width, size.height);
       copy.relativeTransform = _matrixProduct(_inverseMatrix(frame.absoluteTransform), transform);
+      if (parking) {
+        var r = l + w / _rasterRenderScale, btm = t + h / _rasterRenderScale, next = 0;
+        var visible = sections.map(function (s) {
+          var box = s.bounds;
+          return box.x <= r && box.y <= btm && box.x + box.width >= l && box.y + box.height >= t;
+        });
+        // Glass and background blur may read pixels outside the padded tile.
+        var fullBackdrop = sections.some(function (s, index) { return visible[index] && s.needsBackdrop; });
+        for (var i = 0; i < sections.length; i++) {
+          var s = sections[i];
+          if (fullBackdrop || visible[i]) {
+            if (s.node.parent === parking) {
+              copy.insertChild(next, s.node);
+              s.node.relativeTransform = s.transform;
+            }
+            next++;
+          } else if (s.node.parent === copy) parking.appendChild(s.node);
+        }
+      }
       return frame.exportAsync({ format: 'PNG', useAbsoluteBounds: true,
         constraint: { type: 'SCALE', value: _rasterRenderScale } });
     }
-    var bytes = tiled ? await _rasterScheduler.renderTiles(pixelW, pixelH, render) : await render(0, 0, pixelW, pixelH);
+    var bytes = tiled ? await _rasterScheduler.renderTiles(pixelW, pixelH, render, plainImage) : await render(0, 0, pixelW, pixelH);
     _updateRasterBounds(im, { x: left, y: top, width: width, height: height });
     return bytes;
-  } finally { frame.remove(); }
+  } finally {
+    if (parking) parking.remove();
+    frame.remove();
+  }
 }
 
 async function _exportRasterFill(im) {
@@ -2334,6 +2389,7 @@ async function _exportReferenceNode(nodeId, origin, rasterOrigin, rasterScale, b
       copy.relativeTransform = _matrixProduct(_inverseMatrix(workspace.absoluteTransform), transform);
     } catch (cloneError) { if (!copy.removed) copy.remove(); throw cloneError; }
     var reference = _rasterMeta(copy, copy, false);
+    reference.reference = true;
     var bytes;
     try { bytes = await _exportRasterPng(reference); }
     catch (referenceError) { throw _layerError(original, '图层「' + original.name + '」原图导出失败：' + referenceError.message); }
@@ -2894,8 +2950,9 @@ function _imagePaintMeta(n, f, rootId, organize, editable) {
     rotation: _rotOf(n), flipY: flipY, matte: needsMatte ? m : null
   };
 }
-async function _imageNeedsSourceSampling(im) {
-  var size = await figma.getImageByHash(im.hash).getSizeAsync();
+async function _imageNeedsSourceSampling(im, imageSizes) {
+  var size = imageSizes[im.hash];
+  if (!size) size = imageSizes[im.hash] = await figma.getImageByHash(im.hash).getSizeAsync();
   var scale = im.scaleMode === 'FIT' ? Math.min(im.cw / size.width, im.ch / size.height) :
     Math.max(im.cw / size.width, im.ch / size.height);
   var quarterTurns = Math.round(im.rotation / 90);
@@ -2910,6 +2967,7 @@ async function collectImages(root, rootId, organize, rasterFillByNode, matchImag
   // METADATA ONLY. Bytes are fetched later, ONE image at a time (shipImages) — holding every
   // photo in the plugin VM at once is what blew its memory cap.
   var out = [];
+  var imageSizes = Object.create(null);
   var stack = [root];
   while (stack.length) {
     var n = stack.pop();
@@ -2923,7 +2981,7 @@ async function collectImages(root, rootId, organize, rasterFillByNode, matchImag
           if (f.type !== 'IMAGE' || f.visible === false || !f.imageHash) continue;
           var im = _imagePaintMeta(n, f, rootId, organize, false);
           if (matchImageSampling && !im.preserveSource && (im.scaleMode === 'FILL' || im.scaleMode === 'FIT') &&
-              (!f.blendMode || f.blendMode === 'NORMAL') && await _imageNeedsSourceSampling(im)) {
+              (!f.blendMode || f.blendMode === 'NORMAL') && await _imageNeedsSourceSampling(im, imageSizes)) {
             im = _rasterFillMeta(n, root, organize);
             im.paints = [f];
             im.name = n.name;
