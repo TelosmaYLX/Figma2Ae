@@ -13,6 +13,7 @@
   versionLabel.textContent = 'v' + installed;
 
   var button = document.getElementById('mk-update');
+  var refresh = document.getElementById('mk-refresh');
   var notice = document.getElementById('mk-update-notice');
   var noticeTitle = document.getElementById('mk-update-title');
   var notes = document.getElementById('mk-update-notes');
@@ -43,6 +44,7 @@
   button.onclick = async function () {
     if (!pending) { await check(true); return; }
     button.disabled = true;
+    refresh.disabled = true;
     button.textContent = '更新中…';
     try {
       await updater.install(extension, pending);
@@ -54,6 +56,8 @@
       button.textContent = '更新到 ' + pending.version;
       button.disabled = false;
       report(error.userMessage || '安装失败，请重试。', true);
+    } finally {
+      refresh.disabled = false;
     }
   };
   check(false);

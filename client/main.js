@@ -2,6 +2,9 @@
 (function () {
   "use strict";
 
+  var refresh = document.getElementById("mk-refresh");
+  if (refresh) refresh.onclick = function () { window.location.reload(); };
+
   // ---- Live log ------------------------------------------------------------
   // One timestamped line per event. The bridge modules report through MKReport, so the console
   // shows what they are doing from the first tick, including updater progress.

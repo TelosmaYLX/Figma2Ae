@@ -49,13 +49,16 @@ body{
 .mk-brand > * + *{margin-left:9px;}
 .mk-name{margin:0; font-size:14px; font-weight:700; letter-spacing:.2px; color:var(--text);}
 .mk-ver{font-size:11px; font-weight:600; color:var(--text-mute); letter-spacing:.3px; margin-left:7px;}
-.mk-update{
+.mk-header-actions{display:flex; gap:4px;}
+.mk-header-button{
   padding:2px 7px; border:1px solid var(--border); border-radius:var(--radius-sm);
   background:var(--surface); color:var(--text-dim); font:inherit; font-size:11px; cursor:pointer;
 }
-.mk-update:hover:not(:disabled){background:var(--surface-hi); color:var(--text);}
-.mk-update:focus-visible{outline:2px solid var(--accent); outline-offset:2px;}
-.mk-update:disabled{cursor:default; opacity:.65;}
+.mk-header-button:hover:not(:disabled){background:var(--surface-hi); color:var(--text);}
+.mk-header-button:focus-visible{outline:2px solid var(--accent); outline-offset:2px;}
+.mk-header-button:disabled{cursor:default; opacity:.65;}
+.mk-refresh{display:grid; place-items:center; width:22px; min-height:22px; padding:0;}
+.mk-refresh svg{width:12px; height:12px; display:block;}
 
 /* thin scrollbar */
 ::-webkit-scrollbar{width:7px;height:7px;}

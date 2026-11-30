@@ -21,9 +21,9 @@ async function verifyPanel() {
   ]) {
     const update = !!release;
     const canInstall = installedPackage && update;
-    const button = {hidden: true, textContent: '检查更新'}, notice = {hidden: true, open: false};
+    const button = {hidden: true, textContent: '检查更新'}, notice = {hidden: true, open: false}, refresh = {disabled: false};
     const version = {}, title = {}, notes = {set innerHTML(_) { assert.fail('Release notes must be plain text'); }};
-    const elements = {'mk-update': button, 'mk-update-notice': notice, 'mk-version': version,
+    const elements = {'mk-update': button, 'mk-refresh': refresh, 'mk-update-notice': notice, 'mk-version': version,
       'mk-update-title': title, 'mk-update-notes': notes};
     const reports = [], checks = [];
     let installations = 0, checkError;
@@ -42,7 +42,11 @@ async function verifyPanel() {
           checks.push(installed);
           if (checkError) throw checkError;
           return release;
-        }, install: async (_, pending) => { assert.equal(pending, release); installations++; }};
+        }, install: async (_, pending) => {
+          assert.equal(pending, release);
+          assert.equal(refresh.disabled, true);
+          installations++;
+        }};
       }
     });
     assert.equal(button.hidden, false, 'The update entry is visible in both package and source panels');
@@ -62,6 +66,7 @@ async function verifyPanel() {
     assert.equal(button.textContent, canInstall ? '更新到 1.2.0' : '检查更新');
     if (canInstall) notice.open = true;
     await button.onclick();
+    assert.equal(refresh.disabled, false);
     assert.equal(installations, canInstall ? 1 : 0);
     if (canInstall) {
       assert.match(reports[1], /已更新到 1\.2\.0/);
