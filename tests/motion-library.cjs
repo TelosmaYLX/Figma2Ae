@@ -384,7 +384,14 @@ async function check() {
   // 2. ExtendScript ES3 safety & JSON polyfill check
   const engineSrc = fs.readFileSync(path.join(root, 'host/motion/motionEngine.jsx'), 'utf8');
   assert.doesNotMatch(engineSrc, /\b(?:const|let)\s+\w|=>/, 'motionEngine.jsx stays pure ES3 for AE ExtendScript');
-  const sandbox = { JSON: undefined, Array, Object, String, Number, Math, RegExp, isFinite, Error };
+  // Cross-realm arrays from this test must satisfy ExtendScript's `instanceof Array` checks.
+  const vmArray = function RealmArray() {};
+  Object.defineProperty(vmArray, Symbol.hasInstance, { value: Array.isArray });
+  const sandbox = {
+    JSON: undefined, Array: vmArray, Object, String, Number, Math, RegExp, isFinite, Error,
+    KeyframeInterpolationType: { LINEAR: 1, BEZIER: 2, HOLD: 3 },
+    PropertyType: { PROPERTY: 1 },
+  };
   vm.runInNewContext(engineSrc, sandbox);
   assert.equal(typeof sandbox.JSON.stringify, 'function');
   assert.equal(typeof sandbox.JSON.parse, 'function');
@@ -392,6 +399,55 @@ async function check() {
   const serialized = sandbox.JSON.stringify(sampleObj);
   assert.deepEqual(JSON.parse(serialized), sampleObj);
   assert.deepEqual(JSON.parse(sandbox.JSON.stringify(sandbox.JSON.parse(serialized))), sampleObj);
+
+  function makeMotionProp(initial) {
+    const state = { numKeys: 0, values: [] };
+    return {
+      get numKeys() { return state.numKeys; },
+      values: state.values,
+      valueAtTime() { return Array.isArray(initial) ? initial.slice() : initial; },
+      setValueAtTime(time, value) {
+        state.values.push([time, Array.isArray(value) ? value.slice() : value]);
+        state.numKeys = state.values.length;
+      },
+      nearestKeyIndex() { return state.numKeys; },
+      setInterpolationTypeAtKey() {},
+      removeKey() { state.numKeys -= 1; },
+    };
+  }
+  const linear = { inInterp: 'linear', outInterp: 'linear' };
+  const savedScale = { path: [['ADBE Transform Group', 1], ['ADBE Scale', 1]], type: 'TwoD', keys: [
+    Object.assign({ time: 0, value: [100, 100, 100] }, linear),
+    Object.assign({ time: 1.1, value: [132, 132, 100] }, linear),
+  ] };
+  const savedScaleProp = makeMotionProp([100, 100, 100]);
+  const savedScaleEdit = sandbox._mkMotionPlacement(savedScaleProp, savedScale, 'TwoD',
+    { position_anchor: 'end', time_scale: 1, scale_relative: false, rotation_relative: false }, 0);
+  sandbox._mkMotionApplyTrack(savedScaleEdit, { time_scale: 1, replaceTracks: false }, 0);
+  assert.deepEqual(JSON.parse(JSON.stringify(savedScaleProp.values.map(item => item[1]))),
+    [[100, 100, 100], [132, 132, 100]], 'saved clips keep their authored scale key values');
+
+  const savedRotate = { path: [['ADBE Transform Group', 1], ['ADBE Rotate Z', 1]], type: 'OneD', keys: [
+    Object.assign({ time: 0, value: 0 }, linear),
+    Object.assign({ time: 0.5, value: 45 }, linear),
+  ] };
+  const savedRotateProp = makeMotionProp(0);
+  const savedRotateEdit = sandbox._mkMotionPlacement(savedRotateProp, savedRotate, 'OneD',
+    { position_anchor: 'end', time_scale: 1, scale_relative: false, rotation_relative: false }, 0);
+  sandbox._mkMotionApplyTrack(savedRotateEdit, { time_scale: 1, replaceTracks: false }, 0);
+  assert.deepEqual(JSON.parse(JSON.stringify(savedRotateProp.values.map(item => item[1]))), [0, 45],
+    'saved clips keep their authored rotation key values');
+
+  const builtinScale = { path: [['ADBE Transform Group', 1], ['ADBE Scale', 1]], type: 'TwoD', keys: [
+    Object.assign({ time: 0, value: [0, 0, 100] }, linear),
+    Object.assign({ time: 0.5, value: [100, 100, 100] }, linear),
+  ] };
+  const builtinScaleProp = makeMotionProp([50, 50, 100]);
+  const builtinScaleEdit = sandbox._mkMotionPlacement(builtinScaleProp, builtinScale, 'TwoD',
+    { position_anchor: 'end', time_scale: 1, scale_relative: true, rotation_relative: true }, 0);
+  sandbox._mkMotionApplyTrack(builtinScaleEdit, { time_scale: 1, replaceTracks: false }, 0);
+  assert.deepEqual(JSON.parse(JSON.stringify(builtinScaleProp.values.map(item => item[1]))),
+    [[0, 0, 100], [50, 50, 100]], 'built-in clips still scale relative to the target layer');
   console.log('PASS: host/motion/motionEngine.jsx is ES3-clean and its JSON polyfill round-trips Unicode');
 
   // 3. Template pack scanner + MOGRT nested ZIP extractor + User clip CRUD
@@ -699,6 +755,8 @@ async function check() {
   assert.match(panelCss, /\.f2m-actions\{[^}]*flex-direction:column/, 'saved-clip actions stack vertically');
   assert.match(panelSrc, /function exportUserClipDialog\(item\)/, 'saved clips can be exported from the panel');
   assert.match(panelSrc, /scanner\.exportUserClip\(item\.id, target\)/, 'export writes through the storage module');
+  assert.match(panelSrc, /scale_relative:\s*item\.source !== "user"/, 'saved clips apply authored scale values');
+  assert.match(panelSrc, /rotation_relative:\s*item\.source !== "user"/, 'saved clips apply authored rotation values');
   assert.match(panelSrc, /name === "download"/, 'the export action has a download glyph');
   assert.ok(panelSrc.indexOf('var exportBtn') < panelSrc.indexOf('var delBtn'), 'export sits above delete in the stacked pair');
   assert.match(panelCss, /\.f2m-actions \.f2m-del\{[^}]*height:16px/, 'the stacked icons keep a compact row');

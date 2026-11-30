@@ -404,7 +404,7 @@ function _mkMotionPlacement(prop, track, type, options, start) {
   var anchorMode = options.position_anchor || "end";
   var stretch = options.time_scale || 1;
   var relativePos = anchorMode !== "absolute" && _mkMotionIsPosition(track);
-  var relativeRot = anchorMode !== "absolute" && _mkMotionIsRotation(track);
+  var relativeRot = options.rotation_relative !== false && anchorMode !== "absolute" && _mkMotionIsRotation(track);
   var relativeScale = options.scale_relative !== false && anchorMode !== "absolute" && _mkMotionIsScale(track);
   var anchor = anchorMode === "start" ? first : last;
   var sampleTime = start + ((relativePos || relativeRot || relativeScale) && anchor ? anchor.time * stretch : 0);
@@ -567,6 +567,7 @@ function mkMotionApplyClip(jobPath) {
       time_scale: stretch,
       position_anchor: job.position_anchor || "end",
       scale_relative: job.scale_relative !== false,
+      rotation_relative: job.rotation_relative !== false,
       replaceTracks: job.replaceTracks !== false
     };
 

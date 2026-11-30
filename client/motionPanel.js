@@ -484,7 +484,8 @@
         clip: item.clip,
         time_scale: timeScale,
         position_anchor: anchor,
-        scale_relative: true,
+        scale_relative: item.source !== "user",
+        rotation_relative: item.source !== "user",
         replaceTracks: replaceTracks
       }, "clip");
       evalES("mkMotionApplyClip(" + esLiteral(jobPath) + ")", function (raw) {
