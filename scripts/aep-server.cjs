@@ -59,7 +59,7 @@ function start(options = {}) {
     if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
     if (req.method === 'GET' && req.url === '/health') {
       res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({service: 'f2a-aep', version: 3, aeVersions: AE_VERSIONS, preserveImageFilters: true, preserveBackgroundBlur: true, singleLayerLabel: true, webExport: true, psdExport: true, photoshopSend: true})); return;
+      res.end(JSON.stringify({service: 'f2a-aep', version: 3, aeVersions: AE_VERSIONS, preserveImageFilters: true, preserveBackgroundBlur: true, singleLayerLabel: true, webExport: true, psdExport: true})); return;
     }
     if (req.method !== 'POST' || !['/export', '/export-web', '/export-psd', '/open-directory', '/open-preview'].includes(req.url)) { res.writeHead(404); res.end(); return; }
     try {
@@ -107,26 +107,15 @@ function start(options = {}) {
         return;
       }
       if (req.url === '/export-psd') {
-        const sendToPhotoshop = body.openInPhotoshop === true;
-        const {publishPsd, choosePsdDestination, photoshopPsdDestination, openPsdInPhotoshop} = loadPsd();
-        const destinationFor = sendToPhotoshop
-          ? options.photoshopDestination || photoshopPsdDestination
-          : name => (options.choosePsdDestination || options.chooseDestination || choosePsdDestination)({...options, name});
         const result = await enqueue(async () => {
-          const prepared = await publishPsd(body.packet, destinationFor, options);
+          const {publishPsd, choosePsdDestination} = loadPsd();
+          const prepared = await publishPsd(body.packet,
+            name => (options.choosePsdDestination || options.chooseDestination || choosePsdDestination)({...options, name}), options);
           if (prepared.cancelled) return prepared;
           const exportId = randomUUID();
           exports.set(exportId, {directory: prepared.directory, entry: prepared.file});
           return {...prepared, exportId};
         });
-        if (sendToPhotoshop && !result.cancelled) {
-          try {
-            await (options.openPhotoshop || openPsdInPhotoshop)(result.file);
-          } catch (error) {
-            if (!options.quiet) console.error('Photoshop:', error.stderr || error.message);
-            result.photoshopError = '无法在 Photoshop 中打开。';
-          }
-        }
         res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
         res.end(JSON.stringify(result));
         if (!options.quiet && !result.cancelled) console.log('PSD: ' + result.file + ' (' + result.totalMs + ' ms)');

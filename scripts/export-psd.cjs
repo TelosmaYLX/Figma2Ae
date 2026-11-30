@@ -1,7 +1,6 @@
 'use strict';
 
 const fs = require('node:fs/promises');
-const { constants } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
@@ -14,15 +13,15 @@ function outputName(name) {
   return aeFilename(name, 'Figma', 100);
 }
 
-async function copyToUniquePsdPath(source, parent, name) {
+async function createUniquePsdPath(parent, name) {
   const base = outputName(String(name || '').replace(/\.psd$/i, ''));
   for (let index = 1; ; index++) {
     const candidate = path.join(parent, base + (index === 1 ? '' : ' (' + index + ')') + '.psd');
     try {
-      await fs.copyFile(source, candidate, constants.COPYFILE_EXCL);
-      return candidate;
+      await fs.access(candidate);
     } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
+      if (error.code === 'ENOENT') return candidate;
+      throw error;
     }
   }
 }
@@ -43,31 +42,6 @@ async function choosePsdDestination(options = {}) {
     },
   });
   return JSON.parse(stdout.trim()).directory;
-}
-
-function runPhotoshopPowerShell(command, options) {
-  const powershell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
-  return run(powershell, ['-NoProfile', '-NonInteractive', '-STA', '-Command', command], {
-    windowsHide: true, timeout: 60000, ...options,
-  });
-}
-
-async function photoshopPsdDestination(name) {
-  if (process.platform !== 'win32') throw new Error('发送到 Photoshop 需要 Windows。');
-  const { stdout } = await runPhotoshopPowerShell(
-    "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); [Environment]::GetFolderPath('MyDocuments', 'DoNotVerify')",
-  );
-  const documents = stdout.trim();
-  if (!path.isAbsolute(documents)) throw new Error('找不到 Windows 的文档文件夹。');
-  return path.join(documents, 'F2A', 'Photoshop', outputName(name) + '.psd');
-}
-
-async function openPsdInPhotoshop(file) {
-  await runPhotoshopPowerShell([
-    "$ErrorActionPreference = 'Stop'",
-    '$photoshop = New-Object -ComObject Photoshop.Application',
-    '$null = $photoshop.Open($env:F2A_PHOTOSHOP_FILE)',
-  ].join('\r\n'), {env: {...process.env, F2A_PHOTOSHOP_FILE: file}});
 }
 
 async function exportPsd(packet, outputPath, options = {}) {
@@ -92,8 +66,9 @@ async function publishPsd(packet, destinationFor, options = {}) {
     const target = path.resolve(destination);
     const parent = path.dirname(target);
     await fs.mkdir(parent, { recursive: true });
-    const finalFile = await copyToUniquePsdPath(tempFile, parent, path.basename(target));
+    const finalFile = await createUniquePsdPath(parent, path.basename(target));
     try {
+      await fs.copyFile(tempFile, finalFile);
       options.signal?.throwIfAborted();
       return {
         ...prepared,
@@ -123,4 +98,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { exportPsd, publishPsd, choosePsdDestination, photoshopPsdDestination, openPsdInPhotoshop };
+module.exports = { exportPsd, publishPsd, choosePsdDestination };
