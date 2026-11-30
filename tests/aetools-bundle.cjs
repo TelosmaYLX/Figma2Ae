@@ -14,7 +14,9 @@ function check(script, version) {
   let sourceReads = 0;
   let projectReads = 0;
   let standaloneChecks = 0;
+  let activeItem = null;
   const alerts = [];
+  function CompItem() {}
   class ExtendScriptError extends Error {
     constructor(message) {
       super(message);
@@ -32,8 +34,13 @@ function check(script, version) {
     _pystr: undefined,
     _pyvalue: undefined,
     File,
+    CompItem,
     Error: ExtendScriptError,
-    app: { project: { get activeItem() { projectReads++; return null; } } },
+    app: {
+      project: { get activeItem() { projectReads++; return activeItem; } },
+      beginUndoGroup() {},
+      endUndoGroup() {},
+    },
     Socket: function () { standaloneChecks++; throw new Error('Unexpected AETools update check'); },
     alert: message => alerts.push(message),
   });
@@ -42,20 +49,50 @@ function check(script, version) {
   const raw = host.open();
   assert.ok(raw.startsWith('{'), raw);
   const model = JSON.parse(raw);
-  assert.deepEqual(model.tabs.map(tab => tab.name), ['tabExport', 'tabNewbie', 'tabTools', 'tabSettings']);
+  assert.deepEqual(model.tabs.map(tab => tab.name), ['tabExport', 'tabTools', 'tabSettings']);
   const controls = node => [node, ...node.children.flatMap(controls)];
+  const auxiliaryControls = controls(model.tabs[1]);
+  assert.ok(!auxiliaryControls.some(node => node.name === 'panelAnchorHelper' || node.name === 'btnAnchorExtract'));
   const exportControls = controls(model.tabs[0]);
   assert.equal(exportControls.find(node => node.name === 'version').text, version);
+  const exportTools = exportControls.find(node => node.name === 'panel1');
+  const anchorRow = exportTools.children.find(node => node.name === 'anchorLeft');
+  assert.equal(anchorRow.row, true);
+  assert.deepEqual(anchorRow.children.map(node => node.name), ['btnAnchorExtract', 'btnAnchorApply']);
+
+  const atlasControls = controls(model.tabs[2]);
+  const rectangle = atlasControls.find(node => node.name === 'rectangleRadio');
+  const pixelSquare = atlasControls.find(node => node.name === 'pixelSquareRadio');
+  assert.equal(model.state[rectangle.id].value, false);
+  assert.equal(model.state[pixelSquare.id].value, true);
+  host.invoke(rectangle.id, true);
+  const changed = JSON.parse(host.open()).state;
+  assert.equal(changed[rectangle.id].value, true);
+  assert.equal(changed[pixelSquare.id].value, false);
+
   const exportButton = exportControls.find(node => node.name === 'exportButton');
   assert.equal(JSON.parse(host.invoke(exportButton.id, null)).error, undefined);
   assert.equal(sourceReads, 1);
   assert.equal(standaloneChecks, 0);
   assert.ok(projectReads > 0, 'Export must reach the original project validation');
   assert.equal(alerts.length, 1);
+
+  activeItem = new CompItem();
+  activeItem.time = 0.25;
+  activeItem.selectedLayers = [{ name: 'Anchor source', anchorPoint: { value: [12, 34] } }];
+  const [copy, paste] = anchorRow.children;
+  assert.equal(JSON.parse(host.invoke(copy.id, null)).error, undefined);
+  let applied;
+  activeItem.selectedLayers = [{ anchorPoint: {
+    isTimeVarying: true,
+    setValueAtTime(time, value) { applied = [time, ...value]; },
+  } }];
+  assert.equal(JSON.parse(host.invoke(paste.id, null)).error, undefined);
+  assert.deepEqual(applied, [0.25, 12, 34]);
 }
 
 const versionPattern = /var VERSION_STRING = ['"](v\d+\.\d+\.\d+)['"]/;
 check(source, source.match(versionPattern)[1]);
 check(source.replace(versionPattern, "var VERSION_STRING = 'v99.1.2'")
   .replace(/AETools\d+_buildUI/g, 'AETools9912_buildUI'), 'v99.1.2');
-console.log('PASS: bundled AETools runs from F2A, uses the script version and skips the standalone update check');
+console.log('PASS: bundled AETools layout, pixel-square atlas default, anchor copy/paste and F2A update ownership');

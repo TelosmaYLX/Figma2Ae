@@ -203,8 +203,7 @@ body{
 .f2t-button:hover:not(:disabled){background:var(--surface-hi);}
 .f2t-button:disabled,.f2t-field:disabled,.f2t-choice input:disabled + span{opacity:.55;}
 .f2t-button:disabled{cursor:default;}
-.f2t-help,.f2t-anchor{flex:0 0 25px; padding:0;}
-.f2t-help{color:var(--text-dim); border-color:transparent; background:transparent;}
+.f2t-help{flex:0 0 25px; padding:0; color:var(--text-dim); border-color:transparent; background:transparent;}
 .f2t-primary{flex:1 1 auto; background:var(--sel-bg); color:var(--sel-text); font-weight:600;}
 .f2t-primary:hover:not(:disabled){background:var(--text-dim);}
 .f2t-field{width:15em; background:var(--bg-2);}

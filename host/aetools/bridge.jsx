@@ -57,16 +57,35 @@ var F2AAeToolsHost = (function () {
       return node;
     }
 
+    function findControl(name) {
+      for (var i = 0; i < controls.length; i++) {
+        if (controls[i].name === name) return controls[i];
+      }
+    }
+
     var root = control("root", null);
     var widgets = tools.build(root);
     widgets.version.text = tools.version;
-    // Cocos and Canvas disable web options in the novice page. Keep its format selector enabled.
-    var noviceOptions = widgets.webSettingPanelNewbie.children;
-    for (var i = 0; i < noviceOptions.length; i++) {
-      if (noviceOptions[i].name === "detailSettingPanelNewbie") widgets.webSettingPanelNewbie = noviceOptions[i];
-    }
     tools.bind(widgets);
     var tabs = root.children[0];
+
+    widgets.rectangleRadio.value = false;
+    widgets.pixelSquareRadio.value = true;
+    findControl("tabNewbie").visible = false;
+
+    var anchorActions = widgets.btnAnchorExtract.parent;
+    var previousSiblings = anchorActions.parent.children;
+    for (var i = 0; i < previousSiblings.length; i++) {
+      if (previousSiblings[i] === anchorActions) {
+        previousSiblings.splice(i, 1);
+        break;
+      }
+    }
+    var exportTools = findControl("panel1");
+    anchorActions.parent = exportTools;
+    anchorActions.orientation = "row";
+    exportTools.children.push(anchorActions);
+    findControl("panelAnchorHelper").visible = false;
 
     function describe(node) {
       var children = [];

@@ -10,7 +10,6 @@
   var quickComp = { label: 'QuickComp', directory: 'quickcomp', host: 'F2AQuickCompHost', bindings: {}, mounts: [] };
   var sections = [
     ['tabExport', '动画'],
-    ['tabNewbie', '新手'],
     ['tabTools', '辅助'],
     ['tabSettings', '其他']
   ];
@@ -30,7 +29,6 @@
     inputHeadTailOverlap: '重叠时长（秒）',
     autoInputTool: '自动清理间隔（分钟）'
   };
-  var anchorLabels = { '↖': '左上', '↑': '上中', '↗': '右上', '←': '左中', '●': '中心', '→': '右中', '↙': '左下', '↓': '下中', '↘': '右下' };
   var quickCompCropLabels = {
     '单帧': '单帧裁切', '全片': '全片裁切', '蒙版': '蒙版裁切',
     'Single Frame': 'Single Frame Crop', 'Full Range': 'Full Range Crop', 'Mask': 'Mask Crop'
@@ -154,10 +152,7 @@
         if (node.text === '?') {
           control.classList.add('f2t-help');
           label = heading + '帮助';
-        } else if (anchorLabels[node.text]) {
-          control.classList.add('f2t-anchor');
-          label = '锚点移到' + anchorLabels[node.text];
-        } else if (node.name === 'exportButton' || node.name === 'exportButtonNewbie') {
+        } else if (node.name === 'exportButton') {
           control.classList.add('f2t-primary');
         }
         control.onclick = function (event) {
