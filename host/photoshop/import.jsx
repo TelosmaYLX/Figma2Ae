@@ -175,7 +175,8 @@ var F2APhotoshop = (function () {
                 destination.openInViewer();
             } else {
                 fitTiming(project, before, destination);
-                if (nativeMatch && canCopyLayers(layered, destination)) {
+                var needsGroupComp = job.group && (count !== 1 || !(layered.layer(1).source instanceof CompItem));
+                if (nativeMatch && !needsGroupComp && canCopyLayers(layered, destination)) {
                     for (var i = layered.numLayers; i >= 1; i--) {
                         layered.layer(i).copyToComp(destination);
                         inserts.push(destination.layer(1));

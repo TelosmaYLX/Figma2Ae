@@ -93,7 +93,7 @@ function start(opts) {
   var onStatus = opts.onStatus || function () {};
 
   var server = http.createServer(function (req, res) {
-    if (req.url.indexOf('/photoshop/') === 0 && opts.onPhotoshop) {
+    if (opts.onPhotoshop && req.url.indexOf('/photoshop/') === 0) {
       opts.onPhotoshop(req, res);
       return;
     }
@@ -138,6 +138,18 @@ function start(opts) {
     res.writeHead(200, { 'Content-Type': 'text/plain', 'Access-Control-Allow-Origin': '*' });
     res.end('f2a bridge up on ' + port);
   });
+
+  var sockets = new Set();
+  server.on('connection', function (socket) {
+    sockets.add(socket);
+    socket.once('close', function () { sockets.delete(socket); });
+  });
+  server.stop = function (callback) {
+    if (imgTimer) { clearTimeout(imgTimer); imgTimer = null; }
+    server.close(callback);
+    // CEP's Node does not close idle HTTP connections or upgraded WebSockets here.
+    sockets.forEach(function (socket) { socket.destroy(); });
+  };
 
   server.on('upgrade', function (req, socket) {
     var key = req.headers['sec-websocket-key'];

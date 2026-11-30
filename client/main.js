@@ -5,12 +5,17 @@
   var refresh = document.getElementById("mk-refresh");
   if (refresh) refresh.onclick = function () {
     if (refresh.disabled) return;
-    var restartExportService = window.MKFigma && window.MKFigma.restartExportService;
-    if (!restartExportService) { window.location.reload(); return; }
+    var bridge = window.MKFigma;
+    function reload() { window.location.reload(); }
+    function reloadPanel() {
+      if (bridge && bridge.stopBridge) bridge.stopBridge(reload);
+      else reload();
+    }
+    if (!bridge || !bridge.restartExportService) { reloadPanel(); return; }
     refresh.disabled = true;
     logLine("正在重启本地导出服务…");
-    restartExportService(function (error) {
-      if (!error) { window.location.reload(); return; }
+    bridge.restartExportService(function (error) {
+      if (!error) { reloadPanel(); return; }
       logLine(error.message, "err");
       refresh.disabled = false;
     });

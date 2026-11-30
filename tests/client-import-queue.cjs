@@ -18,8 +18,8 @@ function harness({rememberFolder = true, failImages = false, lockedImageName, sh
     }
     return fs.writeFileSync(file, data, encoding);
   };
-  const bridge = {start(opts) { callbacks = opts; }, saveTemp(svg) { const file = path.join(dir, 'source-' + (++svgId) + '.svg'); fs.writeFileSync(file, svg); return file; }};
-  const window = {MKReport(m) { messages.push(m); }, __adobe_cep__: {
+  const bridge = {start(opts) { callbacks = opts; return {stop(callback) { if (callback) callback(); }}; }, saveTemp(svg) { const file = path.join(dir, 'source-' + (++svgId) + '.svg'); fs.writeFileSync(file, svg); return file; }};
+  const window = {addEventListener() {}, MKReport(m) { messages.push(m); }, __adobe_cep__: {
     getSystemPath() { return root.replaceAll('\\', '/'); },
     evalScript(script, callback) {
       if (script.startsWith('runImportBatch(')) {

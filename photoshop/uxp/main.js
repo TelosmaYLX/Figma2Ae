@@ -17,15 +17,28 @@ async function request(url, options) {
   let response;
   const headers = {'X-F2A-Photoshop': '1', ...options?.headers};
   try { response = await fetch(base + url, {...options, headers}); }
-  catch (error) { throw new Error('请打开 AE 的 F2A 面板。'); }
+  catch (error) { throw new Error('AE 未连接，请打开或刷新 F2A。'); }
   const data = await response.json().catch(() => null);
   if (!data) throw new Error('请更新并刷新 AE 的 F2A 面板。');
   if (!response.ok) throw new Error(data.error);
   return data;
 }
 
+function updateSelection() {
+  const current = selection();
+  const groups = current ? current.groupCount : 0;
+  const layers = current ? current.ids.length - groups : 0;
+  const counts = [];
+  if (groups) counts.push(groups + ' 个组');
+  if (layers) counts.push(layers + ' 个图层');
+  selected.textContent = counts.length ? '已选 ' + counts.join('、') : '请选择图层或组';
+  sendButton.disabled = busy || !target || !counts.length;
+}
+
 async function refresh() {
-  if (busy || refreshing) return;
+  if (busy) return;
+  updateSelection();
+  if (refreshing) return;
   refreshing = true;
   try {
     target = await request('/target');
@@ -33,11 +46,10 @@ async function refresh() {
   } catch (error) {
     target = null;
     destination.textContent = error.message;
-  } finally { refreshing = false; }
-  const current = selection();
-  const count = current ? current.ids.length : 0;
-  selected.textContent = count ? '已选 ' + count + ' 个图层' : '请选择 Photoshop 图层';
-  sendButton.disabled = busy || !target || !count;
+  } finally {
+    refreshing = false;
+    updateSelection();
+  }
 }
 
 sendButton.addEventListener('click', async () => {
@@ -45,7 +57,7 @@ sendButton.addEventListener('click', async () => {
   const current = selection();
   if (!current || !current.ids.length) { await refresh(); return; }
   const receiver = target.token;
-  const name = current.document.name.replace(/\.(psd|psb)$/i, '');
+  const name = current.group ? current.group.name : current.document.name.replace(/\.(psd|psb)$/i, '');
   let file;
   busy = sendButton.disabled = true;
   result.textContent = '正在发送图层…';
@@ -53,12 +65,13 @@ sendButton.addEventListener('click', async () => {
     const temporary = await storage.localFileSystem.getTemporaryFolder();
     file = await temporary.createFile('f2a-' + Date.now() + '.psd');
     await stage(current, file);
-    const data = await request('/import?target=' + receiver + '&name=' + encodeURIComponent(name), {
+    const query = '/import?target=' + receiver + '&name=' + encodeURIComponent(name) + (current.group ? '&group=1' : '');
+    const data = await request(query, {
       method: 'POST', headers: {'Content-Type': 'application/octet-stream'},
       body: await file.read({format: storage.formats.binary}),
     });
     result.textContent = '已放入「' + data.composition + '」' +
-      (data.mode === 'composite' ? ' · 保真预合成' : ' · ' + data.layers + ' 个图层');
+      (data.mode === 'composite' ? ' · 保真预合成' : current.group ? '' : ' · ' + data.layers + ' 个图层');
   } catch (error) { result.textContent = error.message; }
   finally {
     if (file) await file.delete().catch(() => {});

@@ -48,7 +48,8 @@ function create(options) {
     if (!token || !/^[0-9a-f]{64}$/.test(token)) {
       throw new Error('AE 目标合成无效。');
     }
-    var name = filename(url.searchParams.get('name') || 'Photoshop', 'Photoshop', 100);
+    var name = (url.searchParams.get('name') || 'Photoshop').slice(0, 100);
+    var assetName = filename(name, 'Photoshop', 100);
     busy = true;
     var scratch, asset, retained = false;
     try {
@@ -75,10 +76,10 @@ function create(options) {
         (options.imageFolder() || path.join(process.env.LOCALAPPDATA || os.homedir(), 'F2A', 'Assets'));
       var folder = path.join(base, 'Photoshop');
       await fsp.mkdir(folder, {recursive: true});
-      asset = path.join(folder, name + ' ' + crypto.randomBytes(6).toString('hex') + '.psd');
+      asset = path.join(folder, assetName + ' ' + crypto.randomBytes(6).toString('hex') + '.psd');
       await fsp.copyFile(staging, asset, fs.constants.COPYFILE_EXCL);
       var result = await evaluate('receive(' + options.literal({file: asset, scratch: scratch, name: name,
-        targetId: context.id, projectFile: context.projectFile}) + ')', 'ok');
+        group: url.searchParams.get('group') === '1', targetId: context.id, projectFile: context.projectFile}) + ')', 'ok');
       retained = true;
       return {ok: true, composition: decodeURIComponent(result[1]), mode: result[2], layers: Number(result[3])};
     } finally {

@@ -452,7 +452,7 @@
   // 3) Start the localhost bridge (Figma plugin connects here)
   try {
     var bridge = require(ext + "/client/mkBridgeServer.js");
-    bridge.start({
+    var server = bridge.start({
       port: PORT,
       onPhotoshop: require(ext + '/client/photoshopBridge.js').create({
         extension: ext, evaluate: evalES, literal: esLiteral, imageFolder: getImageFolder
@@ -571,6 +571,8 @@
         return { ok: false, error: '没有等待图片的导入任务' };
       }
     });
+    MKFigma.stopBridge = function (callback) { server.stop(callback); };
+    window.addEventListener('pagehide', function () { if (server.listening) server.stop(); });
   } catch (e) {
     setBase("桥接服务启动失败：" + (e && e.message ? e.message : e));
   }

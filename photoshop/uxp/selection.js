@@ -12,7 +12,11 @@ function selectTree(layers, ids, withinSelection) {
     const children = layer.kind === 'group' ? selectTree(layer.layers, ids, all) : [];
     return {layer, all, children, keep: all || children.some(child => child.keep)};
   });
+  includeClippingStacks(tree);
+  return tree;
+}
 
+function includeClippingStacks(tree) {
   // A Photoshop clipping stack is one visual unit. Keep the base and the consecutive clips.
   for (let first = 0; first < tree.length; first++) {
     if (!tree[first].layer.isClippingMask) continue;
@@ -23,33 +27,29 @@ function selectTree(layers, ids, withinSelection) {
     }
     first = base;
   }
-  return tree;
 }
 
-function validateDependencies(tree, wholeGroup = false, omittedBackdrop = false) {
-  let visibleOmittedBelow = omittedBackdrop;
-  for (let i = tree.length - 1; i >= 0; i--) {
-    const node = tree[i];
-    const layer = node.layer;
+function includeAdjustmentBackdrops(tree, wholeGroup = false) {
+  let needsBackdrop = false;
+  for (const node of tree) {
+    const {layer} = node;
     if (!layer.visible) continue;
-    if (!wholeGroup && !node.keep) { visibleOmittedBelow = true; continue; }
-    if (visibleOmittedBelow && !layer.isClippingMask && ADJUSTMENTS.has(layer.kind)) {
-      throw new Error('请一并选中「' + layer.name + '」影响的下方图层。');
-    }
-    if (node.children.length) {
-      const passThrough = layer.blendMode === 'passThrough';
-      const omittedInGroup = validateDependencies(node.children, wholeGroup || node.all,
-        passThrough && !layer.isClippingMask && visibleOmittedBelow);
-      visibleOmittedBelow = visibleOmittedBelow || (passThrough && omittedInGroup);
-    }
+    if (needsBackdrop) node.all = node.keep = true;
+    if (!wholeGroup && !node.keep) continue;
+
+    const childNeedsBackdrop = node.children.length &&
+      includeAdjustmentBackdrops(node.children, wholeGroup || node.all);
+    if (!layer.isClippingMask && (ADJUSTMENTS.has(layer.kind) ||
+        (layer.blendMode === 'passThrough' && childNeedsBackdrop))) needsBackdrop = true;
   }
-  return visibleOmittedBelow;
+  includeClippingStacks(tree);
+  return needsBackdrop;
 }
 
 function selectionTree(document, ids) {
   const tree = selectTree(document.layers, new Set(ids), false);
   if (!tree.some(node => node.keep)) throw new Error('请选择要发送的 Photoshop 图层。');
-  validateDependencies(tree);
+  includeAdjustmentBackdrops(tree);
   return tree;
 }
 

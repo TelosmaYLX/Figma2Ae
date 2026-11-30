@@ -7,7 +7,12 @@ const {selectionTree, pruneCopy} = require('./selection.js');
 function selection() {
   if (!app.documents.length) return null;
   const document = app.activeDocument;
-  return {document, ids: Array.from(document.activeLayers, layer => layer.id)};
+  const layers = Array.from(document.activeLayers);
+  const groups = layers.filter(layer => layer.kind === 'group');
+  return {
+    document, ids: layers.map(layer => layer.id), groupCount: groups.length,
+    group: layers.length === 1 && groups.length === 1 ? groups[0] : null,
+  };
 }
 
 async function stage(current, file) {
