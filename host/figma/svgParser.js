@@ -1039,7 +1039,19 @@ var SVGParser = (function () {
     return { width: width, height: height, shapes: layerStyleStrokes(shapes) };
   }
 
-  return { parse: parse, parseColor: parseColor, parseTransform: parseTransform, parsePathData: parsePathData, fromNodes: fromNodes };
+  function redundantImageCrop(im, nw, nh) {
+    var m = im.matte;
+    if (!m || m.kind !== 'rect' || m.r || im.imageMatrix || im.rasterScale || im.rotation ||
+        (m.radii && (m.radii[0] || m.radii[1] || m.radii[2] || m.radii[3]))) return false;
+    var w = im.cw != null ? im.cw : im.w, h = im.ch != null ? im.ch : im.h;
+    var x = im.cx != null ? im.cx - w / 2 : im.x, y = im.cy != null ? im.cy - h / 2 : im.y;
+    return nw > 0 && nh > 0 && w > 0 && h > 0 &&
+      x === Math.floor(x) && y === Math.floor(y) && w === Math.floor(w) && h === Math.floor(h) &&
+      (im.scaleMode === 'FIT' || (im.scaleMode === 'FILL' && w * nh === h * nw));
+  }
+
+  return { parse: parse, parseColor: parseColor, parseTransform: parseTransform, parsePathData: parsePathData,
+    fromNodes: fromNodes, redundantImageCrop: redundantImageCrop };
 })();
 
 if (typeof module !== 'undefined' && module.exports) module.exports = SVGParser;

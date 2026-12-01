@@ -14,6 +14,7 @@
           if (!definition) throw Error('Unexpected precomp ' + layer.name);
           if(layer.name==='Unclipped frame')definition={x:6,y:186,w:111,h:71};
           if(layer.name==='Faded frame')definition={x:10,y:10,w:103,h:83};
+          if(layer.name==='Clipped frame')close(layer.mask.numProperties,0,kind+' duplicate precomp clip');
           var actual = {kind: kind, name: layer.name, width: layer.source.width, height: layer.source.height,collapse:layer.collapseTransformation};
           results.push(actual);
           var left=Math.floor(definition.x),top=Math.floor(definition.y);

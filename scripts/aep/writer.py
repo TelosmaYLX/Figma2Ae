@@ -741,7 +741,10 @@ class Writer:
                 self.transform(layer, child['x'] - context['x'], child['y'] - context['y'])
                 self.center_anchor(layer, layer.source_rect_at_time(0, False))
                 self.container_layers[item['id']] = layer
-                if item.get('clip'):
+                comp_clips = (not layer.collapse_transformation and not item.get('r') and not any(item.get('radii') or [])
+                              and item['x'] == child['x'] and item['y'] == child['y']
+                              and item['w'] == child['comp'].width and item['h'] == child['comp'].height)
+                if item.get('clip') and not comp_clips:
                     mask = layer['ADBE Mask Parade'].add_property('ADBE Mask Atom')
                     mask.name = 'Clip content'
                     mask.mask_mode = MaskMode.ADD

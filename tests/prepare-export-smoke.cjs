@@ -17,11 +17,14 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
     {name: 'auto-text', scene: group('Text scene', [node('TEXT', 'Text A'), group('Nested text', [node('TEXT', 'Text B')])]), rasterTexts: true, expected: {shapes: 0, texts: 0, images: 2}},
     {name: 'whole-group', scene: node('FRAME', 'Group scene', {children: [groupRaster, node('TEXT', 'Live text')]}), raster: groupRaster, options: {rasterAllGroups: true}, expected: {shapes: 0, texts: 1, images: 1}},
     {name: 'whole-instance', scene: node('FRAME', 'Instance scene', {children: [instanceRaster, node('TEXT', 'Live text')]}), raster: instanceRaster, options: {rasterInstances: true}, expected: {shapes: 0, texts: 1, images: 1}},
-    {name: 'clip-on', scene: node('FRAME', 'Clipped scene', {clipsContent: true, children: [clippedRaster]}), raster: clippedRaster, expected: {shapes: 0, texts: 0, images: 1, masks: 1}},
+    {name: 'clip-on', scene: node('FRAME', 'Clipped scene', {clipsContent: true, children: [clippedRaster]}), raster: clippedRaster, expected: {shapes: 0, texts: 0, images: 1, masks: 0}},
     {name: 'clip-off', scene: node('FRAME', 'Unclipped scene', {clipsContent: true, children: [unclippedRaster]}), raster: unclippedRaster, options: {enableClip: false}, expected: {shapes: 0, texts: 0, images: 1, masks: 0}}
   ];
   for (const c of cases) {
-    const h = harness(c.scene); (c.raster || c.scene).exportAsync = async () => png;
+    const h = harness(c.scene);
+    const exportScene = c.scene.exportAsync;
+    c.scene.exportAsync = options => options.format === 'PNG' ? Promise.resolve(png) : exportScene(options);
+    if (c.raster) c.raster.exportAsync = async () => png;
     if (c.rasterTexts) (function visit(n) {
       if (n.type === 'TEXT') n.exportAsync = async () => png;
       if (n.children) n.children.forEach(visit);

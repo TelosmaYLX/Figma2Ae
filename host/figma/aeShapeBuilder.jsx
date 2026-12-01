@@ -467,7 +467,10 @@ var AEShapeBuilder = (function () {
         try { tg.property("ADBE Position").setValue([W / 2 - dx, H / 2 - dy, 0]); } catch (ep3) {}
 
         // Rebuild Clip content in the original frame's local space, including rounded corners.
-        if (c.clip) {
+        // An uncollapsed precomp already clips at its own pixel edges.
+        var compClips = !c.collapseForBlends && !c.r && !(c.radii && (c.radii[0] || c.radii[1] || c.radii[2] || c.radii[3])) &&
+          c.x + dx === 0 && c.y + dy === 0 && c.w === pc.width && c.h === pc.height;
+        if (c.clip && !compClips) {
           try {
             var mk = pcLayer.property("ADBE Mask Parade").addProperty("ADBE Mask Atom");
             mk.name = "Clip content";
@@ -2021,6 +2024,7 @@ var AEShapeBuilder = (function () {
     var fw = (im.cw != null ? im.cw : im.w), fh = (im.ch != null ? im.ch : im.h);
     var fx0 = (im.cx != null ? im.cx : im.x + im.w / 2), fy0 = (im.cy != null ? im.cy : im.y + im.h / 2);
     var nw = im.natW || item.width || 1, nh = im.natH || item.height || 1;
+    if (im.matte && SVGParser.redundantImageCrop(im, nw, nh)) im.matte = null;
     var sx = fw / nw, sy = fh / nh;
     // Baked PNGs already carry the Figma scale. Integer pixel padding must not resize them.
     var sc = im.rasterScale ? 1 / im.rasterScale : (im.scaleMode === 'FIT') ? Math.min(sx, sy) : Math.max(sx, sy);

@@ -54,6 +54,12 @@ async function fixture() {
 }
 
 async function check() {
+  const image = {x: 2, y: 4, w: 32, h: 16, natW: 64, natH: 32, scaleMode: 'FILL', matte: {kind: 'rect'}};
+  const crops = normalize({svg: '<svg/>', frame: {width: 64, height: 64}, images: [
+    image, {...image, w: 30}, {...image, y: 4.5}, {...image, matte: {kind: 'rect', radii: [0, 3, 0, 0]}},
+    {...image, imageMatrix: [32, 0, 0, 16, 3, 5]},
+  ]}).images.map(item => !!item.matte);
+  assert.deepEqual(crops, [false, true, true, true, true]);
   const output=path.resolve(__dirname,'../artifacts/direct-aep');
   await fs.mkdir(output,{recursive:true});
   assert.throws(()=>normalize({}),/导出数据/);

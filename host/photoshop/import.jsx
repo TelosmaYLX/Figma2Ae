@@ -53,6 +53,39 @@ var F2APhotoshop = (function () {
         catch (error) { return 0; } // The native PSD import can still be used.
     }
 
+    function coversPrecomp(mask, source) {
+        if (mask.maskMode !== MaskMode.ADD || mask.inverted || mask.maskOpacity.value !== 100 ||
+            mask.maskExpansion.value !== 0) return false;
+        var feather = mask.maskFeather.value, path = mask.maskPath.value, v = path.vertices;
+        if (feather[0] || feather[1] || !path.closed || v.length !== 4) return false;
+        var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (var i = 0; i < 4; i++) {
+            var x = v[i][0], y = v[i][1], prev = v[(i + 3) % 4], next = v[(i + 1) % 4];
+            if (path.inTangents[i][0] || path.inTangents[i][1] || path.outTangents[i][0] || path.outTangents[i][1]) return false;
+            if (!((prev[0] === x && prev[1] !== y && next[0] !== x && next[1] === y) ||
+                  (prev[1] === y && prev[0] !== x && next[1] !== y && next[0] === x))) return false;
+            minX = Math.min(minX, x); minY = Math.min(minY, y);
+            maxX = Math.max(maxX, x); maxY = Math.max(maxY, y);
+        }
+        return minX <= 0 && minY <= 0 && maxX >= source.width && maxY >= source.height;
+    }
+
+    function removeFullCompMasks(comp, seen) {
+        if (seen[comp.id]) return;
+        seen[comp.id] = true;
+        for (var i = 1; i <= comp.numLayers; i++) {
+            var layer = comp.layer(i), source = layer.source;
+            if (!(source instanceof CompItem)) continue;
+            removeFullCompMasks(source, seen);
+            var masks = layer.property('ADBE Mask Parade');
+            if (layer.collapseTransformation || masks.numProperties !== 1 || !coversPrecomp(masks(1), source)) continue;
+            var locked = layer.locked;
+            if (locked) layer.locked = false;
+            try { masks(1).remove(); }
+            finally { if (locked) layer.locked = true; }
+        }
+    }
+
     function appendLayers(source, destination, job, cropped) {
         var count = source.numLayers;
         if (!count) throw Error('PSD 没有可导入的图层。');
@@ -63,6 +96,7 @@ var F2APhotoshop = (function () {
         // Start the undo group after importFile, which manages its own undo history.
         app.beginUndoGroup('添加 Photoshop 图层');
         try {
+            removeFullCompMasks(source, {});
             shapes = convertShapes(source, job.shapeFile, cropped);
             fitDuration(source, destination.duration);
             // With an AE layer selected, copyToComp can insert above it instead of at the top.
@@ -115,20 +149,19 @@ var F2APhotoshop = (function () {
             var mode = ImportAsType[legacyActiveComp ? 'COMP_CROPPED_LAYERS' : (job.importAs || 'COMP_CROPPED_LAYERS')];
             if (!mode || !options.canImportAs(mode)) throw Error('AE 无法按所选方式导入 PSD。');
             options.importAs = mode;
-            if (destination || job.groupMaskTag) previousIds = projectItemIds(project);
+            if (mode !== ImportAsType.FOOTAGE) previousIds = projectItemIds(project);
             var item = project.importFile(options);
             var cropped = mode === ImportAsType.COMP_CROPPED_LAYERS;
             if (destination) return appendLayers(item, destination, job, cropped);
             if (mode === ImportAsType.FOOTAGE) return reply('ok', item.name, 'footage');
             var shapes;
-            if (job.shapeFile || job.groupMaskTag) {
-                app.beginUndoGroup('处理 Photoshop 图层');
-                try {
-                    shapes = convertShapes(item, job.shapeFile, cropped);
-                    if (job.groupMaskTag) F2APhotoshopGroupMasks.restore(item, job.groupMaskTag, item.numLayers);
-                }
-                finally { app.endUndoGroup(); }
+            app.beginUndoGroup('处理 Photoshop 图层');
+            try {
+                removeFullCompMasks(item, {});
+                shapes = convertShapes(item, job.shapeFile, cropped);
+                if (job.groupMaskTag) F2APhotoshopGroupMasks.restore(item, job.groupMaskTag, item.numLayers);
             }
+            finally { app.endUndoGroup(); }
             item.openInViewer();
             return reply('ok', item.name, 'layers', item.numLayers, shapes);
         } catch (error) {

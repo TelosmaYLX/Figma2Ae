@@ -68,7 +68,8 @@ function normalize(packet) {
   };
   return {
     name: packet.name || 'Figma', aeVersion, width, height, frameRate, duration,
-    shapes: model.shapes.map(parseBlur), texts, images: images.map(parseBlur),
+    shapes: model.shapes.map(parseBlur), texts, images: images.map(image => parseBlur(
+      parser.redundantImageCrop(image, image.natW, image.natH) ? {...image, matte: null} : image)),
     containers: containers.map(parseBlur), effects: packet.effects || [],
     imageGradeEffect: packet.imageGradeEffect === true,
   };

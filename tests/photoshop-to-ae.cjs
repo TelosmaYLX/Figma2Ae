@@ -239,6 +239,40 @@ async function checkVectorPreparation() {
   assert.equal(label.allLocked, true);
 }
 
+async function checkCoveringGroupClip() {
+  const mask = [[0,0],[30,0],[30,20],[0,20]].map(([x,y]) => ({
+    anchor: {horizontal: {_value: x}, vertical: {_value: y}},
+  }));
+  const fixture = async ({overflow, feather = 0, hidden = false}) => {
+    let enabled = true, removed = false;
+    const group = {id: 31, kind: 'group', visible: true, allLocked: true,
+      layers: [{kind: 'pixel', visible: !hidden}],
+      get bounds() { assert.equal(enabled, false); return {left: 0, top: 0, right: overflow ? 31 : 30, bottom: 20}; }};
+    const photoshop = {constants: {LayerKind: {GROUP: 'group', NORMAL: 'pixel'}}, action: {
+      async batchPlay(commands) { return commands.map(command => {
+        if (command._obj === 'get' && command._target[0]._ref === 'layer') {
+          return {hasVectorMask: true, vectorMaskEnabled: true, vectorMaskFeather: feather, vectorMaskDensity: 255};
+        }
+        if (command._obj === 'get') return {pathContents: {pathComponents: [{shapeOperation: {_value: 'add'},
+          subpathListKey: [{closedSubpath: true, points: mask}]}]}};
+        if (command._obj === 'set') enabled = command.to.vectorMaskEnabled;
+        if (command._obj === 'delete') removed = true;
+        return {};
+      }); },
+    }};
+    const actions = await loadUxpModule('layerActions.js', {photoshop});
+    const {stageGroupMasks} = await loadUxpModule('groupMasks.js', {photoshop, './layerActions.js': actions});
+    assert.equal(await stageGroupMasks({width: 64, height: 32, layers: [group]}), '');
+    assert.equal(group.allLocked, true);
+    assert.ok(removed || enabled);
+    return removed;
+  };
+  assert.equal(await fixture({overflow: false}), true);
+  assert.equal(await fixture({overflow: true}), false);
+  assert.equal(await fixture({feather: 2}), false);
+  assert.equal(await fixture({hidden: true}), false);
+}
+
 async function checkStagedMaskTag() {
   let closed = false;
   const prepare = [];
@@ -544,6 +578,7 @@ async function checkRestart() {
   await checkSelection();
   await checkPanelSend();
   await checkGroupMaskStaging();
+  await checkCoveringGroupClip();
   await checkVectorPreparation();
   await checkStagedMaskTag();
   await checkBridge();
