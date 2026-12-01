@@ -4,6 +4,7 @@ const {app, action, constants, core} = require('photoshop');
 const {storage} = require('uxp');
 const {selectionTree, isolateCopy} = require('./selection.js');
 const {stageGroupMasks} = require('./groupMasks.js');
+const {prepareVectorLayers} = require('./vectorLayers.js');
 
 function selection() {
   if (!app.documents.length) return null;
@@ -26,7 +27,7 @@ async function removeLayer(layer) {
   if (result._obj === 'error') throw new Error(result.message);
 }
 
-async function stage(current, file, preserveGroupMasks) {
+async function stage(current, file, layered) {
   let groupMaskTag = '';
   await core.executeAsModal(async () => {
     const tree = selectionTree(current.document, current.ids);
@@ -36,7 +37,10 @@ async function stage(current, file, preserveGroupMasks) {
         moveBefore: (layer, before) => layer.move(before, constants.ElementPlacement.PLACEBEFORE),
         remove: removeLayer,
       });
-      if (preserveGroupMasks) groupMaskTag = await stageGroupMasks(copy, removeLayer);
+      if (layered) {
+        await prepareVectorLayers(copy);
+        groupMaskTag = await stageGroupMasks(copy, removeLayer);
+      }
       const [save] = await action.batchPlay([{
         _obj: 'save',
         as: {_obj: 'photoshop35Format', maximizeCompatibility: true},

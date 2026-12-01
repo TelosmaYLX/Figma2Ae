@@ -1,25 +1,10 @@
 'use strict';
 
-const {action, constants} = require('photoshop');
-
-const layerRef = layer => ({_ref: 'layer', _id: layer.id});
-
-async function play(commands) {
-  const results = await action.batchPlay(commands.map(command => ({
-    ...command, _options: {dialogOptions: 'dontDisplay'},
-  })), {});
-  for (const result of results) if (result._obj === 'error') throw new Error(result.message);
-  return results;
-}
+const {constants} = require('photoshop');
+const {layerRef, selectLayer, play} = require('./layerActions.js');
 
 function selection(value) {
   return {_obj: 'set', _target: [{_ref: 'channel', _property: 'selection'}], to: {_enum: 'ordinal', _value: value}};
-}
-
-function selectLayer(layer, add) {
-  const command = {_obj: 'select', _target: [layerRef(layer)], makeVisible: false};
-  if (add) command.selectionModifier = {_enum: 'selectionModifierType', _value: 'addToSelection'};
-  return command;
 }
 
 async function fillWhite(layer) {

@@ -17,6 +17,13 @@ const activeCompMode = 'ACTIVE_COMP';
 const importModes = ['FOOTAGE', 'COMP', 'COMP_CROPPED_LAYERS'];
 const groupMaskTag = 'F2A_Mask_2_test';
 
+async function loadUxpModule(file, modules) {
+  const source = await fs.readFile(path.resolve(__dirname, '../photoshop/uxp', file), 'utf8');
+  const module = {exports: {}};
+  vm.runInNewContext(source, {module, require: id => modules[id]});
+  return module.exports;
+}
+
 function vectorPsd() {
   const knots = [[10, 20], [40, 20], [40, 50], [10, 50]].map(([x, y]) => ({linked: true, points: [x, y, x, y, x, y]}));
   const layer = {
@@ -143,7 +150,6 @@ async function checkPanelSend() {
 }
 
 async function checkGroupMaskStaging() {
-  const source = await fs.readFile(path.resolve(__dirname, '../photoshop/uxp/groupMasks.js'), 'utf8');
   const group = {id: 42, kind: 'group', layers: [], duplicate() { throw Error('Invalid target for move.'); }};
   const copy = {id: 43, kind: 'group', layers: []};
   const white = {id: 44, parent: copy};
@@ -176,22 +182,70 @@ async function checkGroupMaskStaging() {
       });
     }},
   };
-  const module = {exports: {}};
-  vm.runInNewContext(source, {module, require: () => photoshop});
-  const tag = await module.exports.stageGroupMasks(document, () => assert.fail('A copied child was removed'));
+  const actions = await loadUxpModule('layerActions.js', {photoshop});
+  const {stageGroupMasks} = await loadUxpModule('groupMasks.js', {photoshop, './layerActions.js': actions});
+  const tag = await stageGroupMasks(document, () => assert.fail('A copied child was removed'));
   assert.deepEqual(commands.slice(0, 3), ['get', 'select', 'duplicate']);
   assert.match(tag, /^F2A_Mask_1_/);
   assert.equal(matte.name, tag + '_42_l1');
 }
 
+async function checkVectorPreparation() {
+  const changes = [];
+  const shape = (id, name, fillOpacity, fields) => ({
+    id, name, kind: 'solid', visible: true, fillOpacity, opacity: 40, blendMode: 'multiply',
+    async rasterize(type) { changes.push([name, type]); },
+    ...fields,
+  });
+  const logo = shape(1, 'Stroke with transparent fill', 0);
+  const label = shape(2, 'Compound letters', 100, {allLocked: true});
+  const simple = shape(3, 'Simple path', 100);
+  const plainFill = shape(4, 'Unmasked fill', 100);
+  const baked = shape(5, 'Smart Object', 100);
+  const hidden = shape(6, 'Hidden path', 100, {visible: false});
+  const interdependentFill = shape(7, 'Linear Light fill', 40, {blendMode: 'linearLight'});
+  const document = {layers: [{kind: 'group', visible: true, layers: [logo, label, simple, plainFill, hidden, interdependentFill]}]};
+  const pathSizes = {1: [1], 2: [4, 2], 3: [1], 7: [2]};
+  const photoshop = {
+    constants: {LayerKind: {SOLIDFILL: 'solid', GRADIENTFILL: 'gradient', PATTERNFILL: 'pattern', GROUP: 'group'},
+      RasterizeType: {ENTIRELAYER: 'entire', SHAPE: 'shape'}, BlendMode: {NORMAL: 'normal', LINEARLIGHT: 'linearLight'}},
+    action: {async batchPlay(batch) {
+      return batch.map(command => {
+        if (command._obj === 'get') {
+          const target = command._target[0];
+          if (target._ref === 'layer') {
+            assert.notEqual(target._id, hidden.id);
+            return {hasVectorMask: target._id !== plainFill.id};
+          }
+          const sizes = pathSizes[command._target[1]._id];
+          return {pathContents: {pathComponents: sizes.map(length => ({subpathListKey: Array(length)}))}};
+        }
+        if (command._obj === 'newPlacedLayer') {
+          assert.equal(logo.opacity, 100);
+          assert.equal(logo.blendMode, 'normal');
+          document.activeLayers = [baked];
+        }
+        return {};
+      });
+    }},
+  };
+  const actions = await loadUxpModule('layerActions.js', {photoshop});
+  const {prepareVectorLayers} = await loadUxpModule('vectorLayers.js', {photoshop, './layerActions.js': actions});
+  await prepareVectorLayers(document);
+  assert.deepEqual(changes, [['Smart Object', 'entire'], ['Compound letters', 'shape']]);
+  assert.equal(baked.name, logo.name);
+  assert.equal(baked.opacity, 40);
+  assert.equal(baked.blendMode, 'multiply');
+  assert.equal(label.allLocked, true);
+}
+
 async function checkStagedMaskTag() {
-  const source = await fs.readFile(path.resolve(__dirname, '../photoshop/uxp/transfer.js'), 'utf8');
   let closed = false;
+  const prepare = [];
   const selectedLayer = {id: 1, kind: 'group', layers: []};
   const copy = {id: 24, layers: [selectedLayer], closeWithoutSaving() { closed = true; }};
   const document = {layers: [selectedLayer], duplicate: async () => copy};
   const file = {};
-  const module = {exports: {}};
   const modules = {
     photoshop: {
       core: {async executeAsModal(callback) { await callback(); }},
@@ -206,10 +260,12 @@ async function checkStagedMaskTag() {
       return 'staged-psd';
     }}}},
     './selection.js': {selectionTree, isolateCopy},
-    './groupMasks.js': {stageGroupMasks: async () => groupMaskTag},
+    './vectorLayers.js': {async prepareVectorLayers(doc) { assert.equal(doc, copy); prepare.push('vectors'); }},
+    './groupMasks.js': {async stageGroupMasks() { prepare.push('masks'); return groupMaskTag; }},
   };
-  vm.runInNewContext(source, {module, require: id => modules[id]});
-  assert.equal(await module.exports.stage({document, ids: [1]}, file, true), groupMaskTag);
+  const {stage} = await loadUxpModule('transfer.js', modules);
+  assert.equal(await stage({document, ids: [1]}, file, true), groupMaskTag);
+  assert.deepEqual(prepare, ['vectors', 'masks']);
   assert.equal(closed, true);
 }
 
@@ -488,6 +544,7 @@ async function checkRestart() {
   await checkSelection();
   await checkPanelSend();
   await checkGroupMaskStaging();
+  await checkVectorPreparation();
   await checkStagedMaskTag();
   await checkBridge();
   await checkNativeImport();
@@ -499,6 +556,7 @@ async function checkRestart() {
   assert.equal(photoshopManifest.name, displayName);
   assert.equal(photoshopManifest.entrypoints.find(entry => entry.id === 'photoshopToAe').label.default, displayName);
   for (const entry of ['photoshop/uxp/manifest.json', 'photoshop/uxp/transfer.js', 'photoshop/uxp/groupMasks.js',
+    'photoshop/uxp/layerActions.js', 'photoshop/uxp/vectorLayers.js',
     'client/photoshopShapes.js', 'host/photoshop/import.jsx', 'host/photoshop/shapes.jsx', 'host/photoshop/groupMasks.jsx']) {
     assert.ok(files.includes(entry), entry);
   }
