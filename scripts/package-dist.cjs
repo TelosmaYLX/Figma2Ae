@@ -14,6 +14,7 @@ const root = path.resolve(__dirname, '..');
 const name = 'F2A-Windows-x64';
 const zipName = name + '-v' + version + '.zip';
 const output = path.join(root, 'dist', zipName);
+const photoshopInstaller = 'F2A-Photoshop-Setup.exe';
 
 function runtimeFiles(directory) {
   return readdirSync(path.join(root, directory), {withFileTypes: true}).flatMap(entry => {
@@ -70,6 +71,45 @@ function releaseFigmaManifest(source) {
   return Buffer.from(JSON.stringify(manifest, null, 2) + '\n');
 }
 
+async function buildPhotoshopInstaller(target) {
+  if (process.platform !== 'win32') throw new Error('Build the Photoshop installer on Windows.');
+  const framework = path.join(process.env.SystemRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319');
+  const source = path.join(root, 'photoshop', 'installer');
+  const photoshopFiles = runtimeFiles('photoshop/uxp').sort();
+  const manifest = JSON.parse(await fs.readFile(path.join(root, 'photoshop/uxp/manifest.json'), 'utf8'));
+  if (manifest.id !== 'com.f2a.photoshop-to-ae' || !photoshopFiles.includes('photoshop/uxp/' + manifest.main)) {
+    throw new Error('The Photoshop installer requires the F2A panel manifest and entry point.');
+  }
+  const identifiers = [path.basename(os.homedir()), os.hostname()];
+  for (const file of photoshopFiles) {
+    const issues = privacyIssues(await fs.readFile(path.join(root, file)), identifiers);
+    if (issues.length) throw new Error('Privacy check failed in ' + file + ': ' + issues.join(', '));
+  }
+
+  const staging = await fs.mkdtemp(path.join(os.tmpdir(), 'f2a-photoshop-setup-'));
+  try {
+    const executable = path.join(staging, photoshopInstaller);
+    try {
+      await run(path.join(framework, 'csc.exe'), [
+        '/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/codepage:65001',
+        '/win32manifest:' + path.join(source, 'Setup.manifest'), '/out:' + executable,
+        '/reference:System.Windows.Forms.dll', path.join(source, 'Setup.cs'),
+        ...photoshopFiles.map(file => '/resource:' + path.join(root, file) + ',' + file),
+      ], {windowsHide: true});
+    } catch (error) {
+      throw new Error('Cannot build the Photoshop installer: ' + (error.stdout?.trim() || error.message));
+    }
+    const data = await fs.readFile(executable);
+    const issues = privacyIssues(data, identifiers);
+    if (issues.length) throw new Error('Privacy check failed in ' + photoshopInstaller + ': ' + issues.join(', '));
+    await fs.mkdir(path.dirname(target), {recursive: true});
+    await fs.writeFile(target, data);
+    return data;
+  } finally {
+    await fs.rm(staging, {recursive: true, force: true});
+  }
+}
+
 async function stagePackage(target) {
   const identifiers = [path.basename(os.homedir()), os.hostname()];
   const entries = files.map(file => [file, file]);
@@ -93,6 +133,8 @@ async function stagePackage(target) {
     await fs.writeFile(destination, data);
     manifest.push({path: file, bytes: data.length, sha256: createHash('sha256').update(data).digest('hex')});
   }
+  const installer = await buildPhotoshopInstaller(path.join(target, photoshopInstaller));
+  manifest.push({path: photoshopInstaller, bytes: installer.length, sha256: createHash('sha256').update(installer).digest('hex')});
   await fs.writeFile(path.join(target, 'package-manifest.json'), JSON.stringify({
     name, version, platform: 'win32', arch: 'x64', bundledRuntimes: false,
     requires: {node: '>=20', python: '>=3.11', pythonTkinter: true}, files: manifest,
@@ -135,5 +177,10 @@ async function build(notesFile) {
   }
 }
 
-if (require.main === module) build(process.argv[2]).catch(error => {console.error(error.message); process.exitCode = 1;});
-module.exports = {files, skillFiles, privacyIssues, stagePackage, releaseFigmaManifest};
+if (require.main === module) {
+  const job = process.argv[2] === '--photoshop'
+    ? buildPhotoshopInstaller(path.join(root, 'dist', photoshopInstaller)).then(() => console.log(path.join(root, 'dist', photoshopInstaller)))
+    : build(process.argv[2]);
+  job.catch(error => {console.error(error.message); process.exitCode = 1;});
+}
+module.exports = {files, skillFiles, privacyIssues, stagePackage, releaseFigmaManifest, photoshopInstaller};

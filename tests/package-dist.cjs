@@ -10,7 +10,7 @@ const {once} = require('node:events');
 const {createHash} = require('node:crypto');
 const {fixture} = require('./direct-aep.cjs');
 const {gradePacket, inspectEffect} = require('./editable-image-grade.cjs');
-const {privacyIssues} = require('../scripts/package-dist.cjs');
+const {privacyIssues, photoshopInstaller} = require('../scripts/package-dist.cjs');
 const surehand = require('../mcp/vendor/surehand/catalog.json');
 const {version} = require('../version.json');
 const run = promisify(execFile);
@@ -113,12 +113,21 @@ async function check() {
     assert.ok(packaged.includes('scripts/install-ae-plugins.ps1'));
     assert.ok(packaged.includes('scripts/install-f2a.ps1'));
     assert.ok(packaged.includes('scripts/update-f2a.ps1'));
+    assert.ok(packaged.includes(photoshopInstaller));
     assert.ok(packaged.includes('mcp/vendor/surehand/LICENSE'));
     assert.ok(packaged.includes('skills/f2a-figma-layer-tidy/SKILL.md'));
     assert.equal(manifest.files.find(file => file.path === 'mcp/vendor/surehand/surehand-ae.mjs')?.sha256, surehand.sha256);
     for (const file of packaged) {
-      assert.doesNotMatch(file, /(?:^|\/)(?:\.git|\.agents|\.venv[^/]*|node_modules|runtime|artifacts|tests|docs)(?:\/|$)|\.(?:exe|dll|pyc|pyo|log|map)$|(?:^|\/)\.env(?:\.|$)/i);
       const data = await fs.readFile(path.join(target, file));
+      if (file === photoshopInstaller) {
+        assert.equal(data.toString('ascii', 0, 2), 'MZ');
+        assert.ok(data.includes('requireAdministrator'));
+        for (const entry of manifest.files.filter(entry => entry.path.startsWith('photoshop/uxp/'))) {
+          assert.ok(data.includes(await fs.readFile(path.join(target, entry.path))), entry.path);
+        }
+      } else {
+        assert.doesNotMatch(file, /(?:^|\/)(?:\.git|\.agents|\.venv[^/]*|node_modules|runtime|artifacts|tests|docs)(?:\/|$)|\.(?:exe|dll|pyc|pyo|log|map)$|(?:^|\/)\.env(?:\.|$)/i);
+      }
       assert.deepEqual(privacyIssues(data, [path.basename(os.homedir()), os.hostname()]), [], file);
       const entry = manifest.files.find(entry => entry.path === file);
       if (entry) assert.equal(createHash('sha256').update(data).digest('hex'), entry.sha256, file);

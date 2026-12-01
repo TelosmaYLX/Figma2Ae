@@ -35,7 +35,13 @@ F2A（Windows x64）
 安装和更新都按发布清单同步。新增文件会补齐，上一版由 F2A 安装、这版已移除的文件会清理。
 自定义 Skill 目录可通过 install.cmd -SkillDirectory "<目录>" 指定，一并登记到后续更新。
 
-三、MCP（可选）
+三、Photoshop 扩展（可选）
+
+双击 F2A-Photoshop-Setup.exe，允许管理员授权。重新打开 Photoshop 24.2 或更新版本，
+在「增效工具 → F2A」打开面板。安装可离线完成。
+发送时，在 After Effects 保持 F2A 面板打开。
+
+四、MCP（可选）
 
 在安装窗口选择 Codex 或 DSH Desktop，可一键注册 f2a。回车可跳过。
 Codex 需要能运行 codex 命令。DSH Desktop 需已初始化，并安装 dsh-skill-mcp-panel。
@@ -56,7 +62,7 @@ DSH Desktop 用户可运行：
 agent 可以从 Figma 选区导出可编辑的 AEP，应用 AE Motion 预设，再渲染 H.264 MP4。
 MCP 依赖已打包。
 
-四、包内内容
+五、包内内容
 
 client、CSXS、host：AE 扩展及导入资源。
 figma-plugin：Figma 插件。

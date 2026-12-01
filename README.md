@@ -22,6 +22,8 @@
 
 已有系统级安装时，用管理员 PowerShell 将新版安装到原目录。其他安装选项见 [Windows 安装说明](scripts/distribution/INSTALL.md)。
 
+需要从 Photoshop 发送图层时，双击安装包中的 `F2A-Photoshop-Setup.exe`。[Photoshop 扩展说明](photoshop/README.md)
+
 开发时可直接从工作区导入 `figma-plugin/manifest.json`。Figma 中显示「F2A 工作区开发版」。在仓库目录运行 `node scripts/aep-server.cjs --workspace` 后，开发版的「导出为 AEP 工程」使用当前工作区的写入器。
 
 ```powershell

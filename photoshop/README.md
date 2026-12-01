@@ -1,8 +1,10 @@
 # Photoshop → After Effects
 
-1. 在 AE 打开 **窗口 → 扩展 → F2A**。开发期间更新 AE 侧代码后，用右上角的刷新重新加载面板。
-2. 在 Adobe UXP Developer Tool 中添加 `uxp/manifest.json` 并加载插件。Photoshop 的 **增效工具 → F2A** 会显示目标合成和选区。
-3. 在 Photoshop 中选择图层或组，选好 **导入到** 和 **图层尺寸**，再点 **发送到 After Effects**。
+1. 在 Windows 上双击 `F2A-Photoshop-Setup.exe`，允许管理员授权。此安装器内置插件文件，支持离线安装。
+2. 重新打开 Photoshop 24.2 或更新版本，在 **增效工具 → F2A** 打开面板。
+3. 在 AE 打开 **窗口 → 扩展 → F2A**。回到 Photoshop，选择图层或组，设置 **导入到** 和 **图层尺寸** 后点 **发送到 After Effects**。
+
+安装器将插件安装到 Adobe 的系统级 UXP 扩展目录。AE 端需另行安装支持 Photoshop 接收的 F2A。
 
 F2A 将选区存为 PSD，交给 AE 原生导入。
 
@@ -13,6 +15,8 @@ F2A 将选区存为 PSD，交给 AE 原生导入。
 选中组会发送全部子层。选中组内的图层会单独发送这些图层，使用图层自身的属性。PSD 副本保存到 AE 工程旁的 `Assets/Photoshop`。未保存工程时使用 F2A 配置的素材目录，未配置时使用本机 F2A 素材目录。
 
 ## 开发目录
+
+在 Windows 上运行 `node scripts/package-dist.cjs --photoshop`，生成 `dist/F2A-Photoshop-Setup.exe`。开发时也可在 Adobe UXP Developer Tool 中加载 `uxp/manifest.json`。
 
 | 路径 | 内容 |
 | --- | --- |
