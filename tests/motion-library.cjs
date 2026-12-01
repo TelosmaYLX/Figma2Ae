@@ -311,6 +311,12 @@ async function check() {
   // Slide has no opacity track.
   const auSlide = builtin.clips.find(item => item.slug === 'au-slide-up');
   assert.ok(!auSlide.clip.layers[0].tracks.some(tr => tr.path[1][0] === 'ADBE Opacity'), 'Slide keeps its own opacity');
+  for (const clip of [auSlide, builtin.clips.find(item => item.slug === 'au-effect')]) {
+    const position = clip.clip.layers[0].tracks.find(tr => tr.path[1][0] === 'ADBE Position');
+    assert.equal(position.keys.length, 3);
+    assert.ok(position.keys[1].value[1] < -5 && position.keys[1].value[1] > -5.5);
+    assert.equal(position.keys[2].value[1], 0);
+  }
 
   // Osmo pack: width-sweep clips plus the transition families distilled from the public collection.
   const osClips = ['os-highlight-sweep'];
@@ -390,6 +396,7 @@ async function check() {
   const sandbox = {
     JSON: undefined, Array: vmArray, Object, String, Number, Math, RegExp, isFinite, Error,
     KeyframeInterpolationType: { LINEAR: 1, BEZIER: 2, HOLD: 3 },
+    KeyframeEase: function (speed, influence) { this.speed = speed; this.influence = influence; },
     PropertyType: { PROPERTY: 1 },
   };
   vm.runInNewContext(engineSrc, sandbox);
@@ -448,6 +455,31 @@ async function check() {
   sandbox._mkMotionApplyTrack(builtinScaleEdit, { time_scale: 1, replaceTracks: false }, 0);
   assert.deepEqual(JSON.parse(JSON.stringify(builtinScaleProp.values.map(item => item[1]))),
     [[0, 0, 100], [50, 50, 100]], 'built-in clips still scale relative to the target layer');
+  const easedScale = { ...builtinScale, keys: builtinScale.keys.map((key, i) => ({
+    ...key, value: i ? [5, -10, 100] : [0, 0, 100], inInterp: 'bezier', outInterp: 'bezier',
+    inEase: [{ speed: 12, influence: 50 }], outEase: [{ speed: -8, influence: 75 }],
+  })) };
+  const scaledProp = makeMotionProp([25, 20, 0]);
+  const scaleOpts = { position_anchor: 'end', time_scale: 2 };
+  const speeds = [];
+  scaledProp.keyInTemporalEase = () => Array(3);
+  scaledProp.setTemporalEaseAtKey = (index, incoming, outgoing) =>
+    speeds.push(Array.from(incoming, e => e.speed), Array.from(outgoing, e => e.speed));
+  sandbox._mkMotionApplyTrack(sandbox._mkMotionPlacement(scaledProp, easedScale, 'ThreeD', scaleOpts, 0), scaleOpts, 0);
+  assert.deepEqual(Array.from(scaledProp.values[1][1]), [25, 20, 0]);
+  assert.deepEqual(speeds[0], [30, -12, 0]);
+  assert.deepEqual(speeds[1], [-20, 8, -0]);
+  const positionKeys = [[0, 0, 0], [0, -3, 4], [0, 0, 0]].map(value => ({
+    value, inEase: [{ speed: 50, influence: 70 }], outEase: [{ speed: 50, influence: 80 }],
+  }));
+  assert.equal(sandbox._mkMotionAxisEase(positionKeys, 1, 1, 3, true)[0].speed, -30);
+  assert.equal(sandbox._mkMotionAxisEase(positionKeys, 1, 1, 3, false)[0].speed, 30);
+  assert.equal(sandbox._mkMotionAxisEase(positionKeys, 1, 2, 3, true)[0].speed, 40);
+  const vanish = require('../motion-library/builtin.json').clips.find(c => c.slug === 'curated-exit-scale-vanish');
+  for (const key of vanish.clip.layers[0].tracks[0].keys) {
+    assert.equal(key.inEase[2].speed, 0);
+    assert.equal(key.outEase[2].speed, 0);
+  }
   console.log('PASS: host/motion/motionEngine.jsx is ES3-clean and its JSON polyfill round-trips Unicode');
 
   // 3. Template pack scanner + MOGRT nested ZIP extractor + User clip CRUD

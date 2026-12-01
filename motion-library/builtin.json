@@ -4701,7 +4701,7 @@
         "消失"
       ],
       "createdAt": "2026-01-01T00:00:00.000Z",
-      "contentHash": "64aeed93ab51f6d8d9cf8c3607aea9b10abfd4c7e929ab7510c37ea3a4c95d3c",
+      "contentHash": "c8b83ae5e31c1df4f2a6778cccb0cfc0ce23fa751dcfa979dc9c5d0fb4e55a1e",
       "clip": {
         "origin": 0,
         "duration": 1.0677,
@@ -4779,7 +4779,7 @@
                         "influence": 26.87
                       },
                       {
-                        "speed": -81.606,
+                        "speed": 0,
                         "influence": 34.88
                       }
                     ],
@@ -4793,7 +4793,7 @@
                         "influence": 92.63
                       },
                       {
-                        "speed": -81.606,
+                        "speed": 0,
                         "influence": 41.47
                       }
                     ]
@@ -4817,7 +4817,7 @@
                         "influence": 23.16
                       },
                       {
-                        "speed": -78.868,
+                        "speed": 0,
                         "influence": 17.78
                       }
                     ],
@@ -7288,7 +7288,7 @@
         "弹簧"
       ],
       "createdAt": "2026-01-01T00:00:00.000Z",
-      "contentHash": "639b32a2234160843a0e5e099aac807a30579ab3135c4f7383d3c11550c671c2",
+      "contentHash": "1ff0016e6d221b5c778fe613ad046783273236d75dda1bb298dce963161e336a",
       "clip": {
         "origin": 0,
         "duration": 0.6,
@@ -7327,7 +7327,29 @@
                     "outEase": [
                       {
                         "speed": 686.275,
-                        "influence": 34
+                        "influence": 34.55
+                      }
+                    ]
+                  },
+                  {
+                    "time": 0.3758,
+                    "value": [
+                      0,
+                      -5.2893,
+                      0
+                    ],
+                    "inInterp": "bezier",
+                    "outInterp": "bezier",
+                    "inEase": [
+                      {
+                        "speed": 0,
+                        "influence": 33.49
+                      }
+                    ],
+                    "outEase": [
+                      {
+                        "speed": 0,
+                        "influence": 32.07
                       }
                     ]
                   },
@@ -7343,7 +7365,7 @@
                     "inEase": [
                       {
                         "speed": 0,
-                        "influence": 36
+                        "influence": 35.03
                       }
                     ],
                     "outEase": [
@@ -7499,7 +7521,7 @@
         "组合效果"
       ],
       "createdAt": "2026-01-01T00:00:00.000Z",
-      "contentHash": "5b75d24ede493d341baebba404741343d0e5100204d77c3ea5a499cbedf0269a",
+      "contentHash": "5181f4b6ec66abae9e054a5d820c73ca385f456df80dc576c35dc4097b464895",
       "clip": {
         "origin": 0,
         "duration": 0.65,
@@ -7538,7 +7560,29 @@
                     "outEase": [
                       {
                         "speed": 633.484,
-                        "influence": 34
+                        "influence": 34.55
+                      }
+                    ]
+                  },
+                  {
+                    "time": 0.4071,
+                    "value": [
+                      0,
+                      -5.2893,
+                      0
+                    ],
+                    "inInterp": "bezier",
+                    "outInterp": "bezier",
+                    "inEase": [
+                      {
+                        "speed": 0,
+                        "influence": 33.49
+                      }
+                    ],
+                    "outEase": [
+                      {
+                        "speed": 0,
+                        "influence": 32.07
                       }
                     ]
                   },
@@ -7554,7 +7598,7 @@
                     "inEase": [
                       {
                         "speed": 0,
-                        "influence": 36
+                        "influence": 35.03
                       }
                     ],
                     "outEase": [

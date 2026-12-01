@@ -339,13 +339,32 @@ function _mkMotionRetimeExpr(code, origin, stretch, start) {
   });
 }
 
-function _mkMotionMakeEases(data, count, stretch) {
+function _mkMotionMakeEases(data, count, stretch, scaleFactor) {
   var result = [], i, ease;
   for (i = 0; i < count; i++) {
     ease = data[Math.min(i, data.length - 1)];
-    result.push(new KeyframeEase((ease.speed || 0) / stretch, Math.max(0.1, Math.min(100, ease.influence || 33.33))));
+    var speed = (ease.speed || 0) * (scaleFactor ? scaleFactor[i] : 1) / stretch;
+    result.push(new KeyframeEase(speed, Math.max(0.1, Math.min(100, ease.influence || 33.33))));
   }
   return result;
+}
+
+function _mkMotionAxisEase(keys, index, axis, axes, incoming) {
+  var key = keys[index], ease = (incoming ? key.inEase : key.outEase)[0];
+  var neighbor = keys[index + (incoming ? -1 : 1)];
+  var tangent = incoming ? key.inTangent : key.outTangent;
+  var lengthSq = 0, component = 0, i, delta;
+  for (i = 0; tangent && i < axes; i++) lengthSq += Math.pow(tangent[i] || 0, 2);
+  if (lengthSq) {
+    component = (incoming ? -1 : 1) * (tangent[axis] || 0);
+  } else if (neighbor) {
+    for (i = 0; i < axes; i++) {
+      delta = ((neighbor.value[i] || 0) - (key.value[i] || 0)) * (incoming ? -1 : 1);
+      lengthSq += delta * delta;
+      if (i === axis) component = delta;
+    }
+  }
+  return [{ speed: lengthSq ? ease.speed * component / Math.sqrt(lengthSq) : 0, influence: ease.influence }];
 }
 
 function _mkMotionExpandSeparatedPosition(layer, track) {
@@ -355,9 +374,10 @@ function _mkMotionExpandSeparatedPosition(layer, track) {
   }
   var posProp = _mkMotionResolveTrack(layer, track.path);
   if (!posProp.isSeparationLeader || !posProp.dimensionsSeparated) return [track];
-  var axes = posProp.propertyValueType === PropertyValueType.TwoD_SPATIAL ? 2 : 3;
+  var axes = layer.threeDLayer ? 3 : 2;
   var out = [], ax, i, k, nk, changed;
-  for (ax = 0; ax < Math.min(axes, 2); ax++) {
+  for (ax = 0; ax < axes; ax++) {
+    if (!track.keys.length && track.value instanceof Array && ax >= track.value.length) continue;
     var follower = posProp.getSeparationFollower(ax);
     var keys = [];
     changed = false;
@@ -371,8 +391,8 @@ function _mkMotionExpandSeparatedPosition(layer, track) {
         inInterp: k.inInterp,
         outInterp: k.outInterp
       };
-      if (k.inEase) nk.inEase = [{ speed: 0, influence: k.inEase[0].influence }];
-      if (k.outEase) nk.outEase = [{ speed: 0, influence: k.outEase[0].influence }];
+      if (k.inEase && k.inEase.length) nk.inEase = _mkMotionAxisEase(track.keys, i, ax, axes, true);
+      if (k.outEase && k.outEase.length) nk.outEase = _mkMotionAxisEase(track.keys, i, ax, axes, false);
       keys.push(nk);
     }
     if (changed || !track.keys.length) {
@@ -428,7 +448,7 @@ function _mkMotionPlacement(prop, track, type, options, start) {
       ref = _mkMotionFitVector(ref, sample);
       scaleFactor = [];
       for (i = 0; i < sample.length; i++) {
-        var denom = Math.abs(ref[i]) > 10 ? ref[i] : 100;
+        var denom = ref[i] || 100;
         scaleFactor.push(sample[i] / denom);
       }
     }
@@ -464,7 +484,8 @@ function _mkMotionApplyTrack(edit, options, origin) {
     if (hasBezier && data.inEase && data.inEase.length && data.outEase && data.outEase.length) {
       try {
         var dims = prop.keyInTemporalEase(idx).length;
-        prop.setTemporalEaseAtKey(idx, _mkMotionMakeEases(data.inEase, dims, stretch), _mkMotionMakeEases(data.outEase, dims, stretch));
+        prop.setTemporalEaseAtKey(idx, _mkMotionMakeEases(data.inEase, dims, stretch, edit.scaleFactor),
+          _mkMotionMakeEases(data.outEase, dims, stretch, edit.scaleFactor));
       } catch (eEase) {}
     }
     prop.setInterpolationTypeAtKey(idx, inInterp, outInterp);

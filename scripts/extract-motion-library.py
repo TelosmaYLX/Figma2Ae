@@ -336,11 +336,11 @@ def build_track(prop_name, seg, t_origin, comp_width, anchor="end", max_travel=3
                 ie = pack_eases(k["in_e"], speed_scale, max_dims=3)
                 oe = pack_eases(k["out_e"], speed_scale, max_dims=3)
                 if ie and oe:
-                    # Pad to 3 dims if needed
-                    while len(ie) < 3:
-                        ie.append(ie[-1])
-                    while len(oe) < 3:
-                        oe.append(oe[-1])
+                    # The normalized track holds Z at 100 throughout the motion.
+                    for eases in (ie, oe):
+                        while len(eases) < 3:
+                            eases.append(eases[-1].copy())
+                        eases[2]["speed"] = 0
                     item["inEase"] = ie
                     item["outEase"] = oe
             keys.append(item)
@@ -1349,6 +1349,15 @@ def aceternity_clips():
     ]
 
 
+def spring_slide_track(duration):
+    # Split AU_SPRING at its peak (Bezier parameter 7/11). AE spatial interpolation
+    # needs a position key at the reversal to travel past the destination.
+    times = [0, duration * 0.6262659654, duration]
+    values = [[0, 100, 0], [0, -5.2892562, 0], [0, 0, 0]]
+    curves = [(0.34548203, 0.84615385, 0.66509909, 1), (0.32068189, 0, 0.64972660, 1)]
+    return ("position", times, values, curves)
+
+
 def animate_ui_clips():
     """Entrance primitives distilled from Animate UI's Fade / Slide / Zoom / Effect components.
 
@@ -1371,7 +1380,7 @@ def animate_ui_clips():
             "Animate UI Slide（direction=up）：自下方 100px 上滑，入场弹簧单段过冲，0.6s；原语无透明度。",
             ["AnimateUI", "入场", "上滑", "位移", "弹簧"],
             0.6,
-            [("position", [0, 0.6], [[0, 100, 0], [0, 0, 0]], AU_SPRING)],
+            [spring_slide_track(0.6)],
             source_style="AnimateUI",
         ),
         synth_clip(
@@ -1388,7 +1397,7 @@ def animate_ui_clips():
             ["AnimateUI", "组合", "入场", "弹簧", "组合效果"],
             0.65,
             [
-                ("position", [0, 0.65], [[0, 100, 0], [0, 0, 0]], AU_SPRING),
+                spring_slide_track(0.65),
                 ("scale", [0, 0.65], [[50, 50, 100], [100, 100, 100]], AU_SPRING),
                 ("opacity", [0, 0.65], [0, 100], RB_POWER2_OUT),
             ],
