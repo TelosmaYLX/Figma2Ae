@@ -812,7 +812,19 @@ var SVGParser = (function () {
         closed = true;
         for (j = 0; j < s.subpaths.length; j++) if (!s.subpaths[j].closed) closed = false;
       }
-      if (!closed) { out.push(s); continue; }
+      if (!closed) {
+        // For an open centerline without a source outline, keep a native centered
+        // stroke. AE Offset Paths would stroke both edges of the offset band.
+        if (s.subpaths.length && s.subpaths.every(function (subpath) { return !subpath.closed; })) {
+          s.strokeAlign = 'CENTER';
+          var extraPaints = s.extraPaints || [];
+          for (j = 0; j < extraPaints.length; j++) {
+            if (extraPaints[j].kind === 'stroke') extraPaints[j].align = 'CENTER';
+          }
+        }
+        out.push(s);
+        continue;
+      }
       var strokes = [], extras = [], paints = s.extraPaints || [];
       if (s.stroke && s.strokeWidth > 0 && !(s.strokeDash && s.strokeDash.length)) {
         strokes.push({color:s.stroke, width:s.strokeWidth, opacity:s.strokeOpacity, align:s.strokeAlign});

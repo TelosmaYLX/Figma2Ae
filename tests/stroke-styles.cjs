@@ -53,6 +53,14 @@ async function check(){
   assert.equal(svg.shapes[0].layerFillOpacity,0);assert.equal(svg.shapes[0].layerStroke.width,3);
   const line=parser.fromNodes([{...packet.nodes.find(n=>n.strokes.length),maskId:null,prim:null,paths:[{d:'M0 0L80 0'}],fills:[]}],100,80).shapes[0];
   assert.ok(line.stroke);assert.ok(!line.layerStroke,'Open lines remain path geometry');
+  assert.equal(line.strokeAlign,'CENTER');
+  const openBorder=rect('Open border','OUTSIDE',10,10,{prim:null,fills:[],strokes:[stroke,stroke],
+    paths:[{d:'M0 0H60L70 12'},{d:'M5 24H46'}]});
+  const open=parser.fromNodes([openBorder],100,80).shapes[0];
+  assert.ok(open.subpaths.every(p=>!p.closed));
+  assert.equal(open.strokeWidth,4);
+  assert.equal(open.strokeAlign,'CENTER');
+  assert.equal(open.extraPaints[0].align,'CENTER');
   const parent=path.resolve('artifacts/stroke-styles');await fs.mkdir(parent,{recursive:true});
   const directory=await fs.mkdtemp(path.join(parent,'aep-')),result=await exportAep(packet,directory);
   assert.equal(result.warnings.length,0);assert.equal(result.counts.texts,5);

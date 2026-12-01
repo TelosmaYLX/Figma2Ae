@@ -10,6 +10,34 @@ const fill=[{type:'SOLID',color:{r:.2,g:.3,b:.4},opacity:.4}],stroke=[{type:'SOL
 const rectPath=(x,y,w,h)=>`M${x} ${y}H${x+w}V${y+h}H${x}Z`;
 const capsule='M2 0H8C10 0 10 4 8 4H2C0 4 0 0 2 0Z';
 const geometry=[{data:'M0 0H80V50H0Z',windingRule:'NONZERO'}];
+async function checkOpenBorder(){
+  const paths=[{data:'M4 0H55C69 0 77 10 80 22 M76 50H25C11 50 3 40 0 28',windingRule:'EVENODD'}];
+  for(const target of ['aep','ae','psd']){
+    let outlined=0;
+    const border=node('VECTOR','Open inside border',{width:80,height:50,fillGeometry:paths,
+      fills:[],strokes:stroke,strokeWeight:1,strokeAlign:'INSIDE',absoluteTransform:[[1,0,10],[0,1,10]]});
+    border.outlineStroke=function(){
+      assert.notEqual(this,border);
+      outlined++;
+      const result=node('VECTOR','Outline',{fillGeometry:geometry,fills:this.strokes,strokes:[],absoluteTransform:this.absoluteTransform});
+      result.remove=function(){this.removed=true;};
+      return result;
+    };
+    const root=node('FRAME','Open border frame',{width:100,height:70,children:[border]});
+    const {ship}=await harness(root).run(true,true,true,false,{target});
+    const shape=ship.nodes.find(n=>n.name===border.name);
+    if(target==='psd'){
+      assert.equal(outlined,0);
+      assert.equal(shape.strokes.length,1);
+      assert.equal(shape.paths[0].d,paths[0].data);
+    }else{
+      assert.equal(outlined,1);
+      assert.equal(shape.strokes.length,0);
+      assert.equal(shape.fills[0].opacity,.8);
+      assert.equal(shape.paths[0].d,geometry[0].data);
+    }
+  }
+}
 function fixture(allText=false,offset={x:-321.5,y:4008}){
   const outlined=[],temporary=[],calls=[],originals=[];
   function dashed(name,x,y,extra={}){
@@ -64,6 +92,7 @@ function fixture(allText=false,offset={x:-321.5,y:4008}){
   return {h,root,originals,outlined,temporary,calls,before};
 }
 async function collect(){
+  await checkOpenBorder();
   const f=fixture(),r=await f.h.run(true,true,true,false,{target:'aep',nativeImageMasks:true}),packet={...r.ship,imageCount:0,images:[]};
   assert.equal(f.calls.length,9);assert.ok(f.outlined.every(n=>n.removed));assert.ok(f.temporary.every(n=>n.removed));
   assert.equal(JSON.stringify(f.originals.map(n=>({id:n.id,dash:n.dashPattern,strokes:n.strokes,fills:n.fills,transform:n.absoluteTransform}))),f.before);

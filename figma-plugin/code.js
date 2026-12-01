@@ -2059,7 +2059,8 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
     var maskImages = await _bakeIndependentMasks(node, !!organize);
     var rasterFillByNode = {};
     rasterCandidates.forEach(function (candidate) { if (candidate.fillOnly) rasterFillByNode[candidate.node.id] = true; });
-    var nodeShapes = useNodes ? collectShapes(node, !!organize, rasterFillByNode) : null;
+    var outlineOpenStrokes = options.target === 'ae' || options.target === 'aep';
+    var nodeShapes = useNodes ? collectShapes(node, !!organize, rasterFillByNode, outlineOpenStrokes) : null;
     var containers = organize ? collectContainers(node) : (_precompLayers ? [] : null);
     var realContainerIds = {};
     if (organize && containers) {
@@ -2531,6 +2532,10 @@ function _needsStrokeOutline(n) {
   });
 }
 
+function _hasOpenContour(geometry) {
+  return geometry.some(function (path) { return /[Mm][^MmZz]*(?=[Mm]|$)/.test(path.data); });
+}
+
 function _vectorText(n) { return n.type === 'TEXT' && (_outlineTexts || _needsStrokeOutline(n)); }
 
 function _isolatedExportCopy(n, root) {
@@ -2627,7 +2632,7 @@ var JOIN = { MITER: 1, ROUND: 2, BEVEL: 3 };
 // Why a multi-region vector did or did not get split, so a black cursor can be diagnosed from
 // the panel instead of guessed at.
 var _vnStats = null;
-function collectShapes(root, organize, rasterFillByNode) {
+function collectShapes(root, organize, rasterFillByNode, outlineOpenStrokes) {
   var out = [];
   _vnStats = { multi: 0, net: 0, mismatch: 0, split: 0, same: 0 };
   // A blur is usually set on the GROUP, not on the shapes inside it (Figma renders the group
@@ -2663,7 +2668,14 @@ function collectShapes(root, organize, rasterFillByNode) {
         var fills = rasterFillByNode && rasterFillByNode[n.id] ? [] : _paints(n.fills, n);
         var strokes = _paints(n.strokes, n);
         var strokeAsFill = false;
-        var textVector = _vectorText(n), outlines = _outlineExportStroke(n, root, textVector), outlineBase = null;
+        var textVector = _vectorText(n), outlineBase = null;
+        // Source fill geometry can contain open contours that still have a sided stroke.
+        // AE's Offset Paths strokes both edges of an open contour, so use the source outline.
+        // A gradient outline needs to be the main fill to get its preset in live import.
+        var sidedOpenStroke = outlineOpenStrokes && strokes.length &&
+          (n.strokeAlign === 'INSIDE' || n.strokeAlign === 'OUTSIDE') && _hasOpenContour(geo) &&
+          (!fills.length || strokes.every(function (paint) { return paint.kind === 'solid'; }));
+        var outlines = _outlineExportStroke(n, root, textVector || sidedOpenStroke);
         if (outlines) strokes = [];
         if (textVector) {
           var glyphs = _vectorTextFills(n, root);
