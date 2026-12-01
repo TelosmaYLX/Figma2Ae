@@ -99,7 +99,7 @@ sendButton.addEventListener('click', async () => {
     });
     const imported = (compId ? '已添加到「' : '已导入「') + (data.footage || data.composition) + '」';
     result.textContent = convertShapes ? imported + (data.shapes ? ' · ' + data.shapes + ' 个形状' : ' · 无可转换形状') : imported;
-  } catch (error) { result.textContent = error.message; }
+  } catch (error) { result.textContent = error?.message || String(error); }
   finally {
     if (file) await file.delete().catch(() => {});
     busy = false;

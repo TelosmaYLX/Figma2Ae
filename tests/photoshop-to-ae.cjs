@@ -71,6 +71,7 @@ async function checkPanelSend() {
   const source = await fs.readFile(path.resolve(__dirname, '../photoshop/uxp/main.js'), 'utf8');
   const receiver = {id: 0, name: '', token: 'scene', canTargetComp: true, canConvertShapes: true, canPreserveGroupMasks: true};
   const posts = [];
+  let stagingError;
   const controls = {};
   for (const id of ['send', 'target', 'selection', 'result', 'destination', 'layer-size-field', 'layer-size', 'convert-shapes']) {
     controls[id] = {
@@ -97,7 +98,10 @@ async function checkPanelSend() {
         }},
       };
       assert.equal(id, './transfer.js');
-      return {selection: () => ({ids: [1], groupCount: 1, name: '组'}), stage: async () => ''};
+      return {
+        selection: () => ({ids: [1], groupCount: 1, name: '组'}),
+        async stage() { if (stagingError) throw stagingError; return ''; },
+      };
     },
     async fetch(url, options) {
       if (!options.method) return {ok: true, json: async () => receiver};
@@ -130,6 +134,54 @@ async function checkPanelSend() {
   assert.equal(posts.length, 2);
   assert.equal(posts[1].get('compId'), '12');
   assert.match(controls.result.textContent, /已添加到/);
+
+  stagingError = 'Error: Invalid target for move.';
+  await controls.send.click();
+  assert.equal(controls.result.textContent, stagingError);
+  assert.equal(controls.send.disabled, false);
+  assert.equal(posts.length, 2);
+}
+
+async function checkGroupMaskStaging() {
+  const source = await fs.readFile(path.resolve(__dirname, '../photoshop/uxp/groupMasks.js'), 'utf8');
+  const group = {id: 42, kind: 'group', layers: [], duplicate() { throw Error('Invalid target for move.'); }};
+  const copy = {id: 43, kind: 'group', layers: []};
+  const white = {id: 44, parent: copy};
+  copy.layers.push(white);
+  const blank = {id: 45, move(target, placement) {
+    assert.equal(target, copy);
+    assert.equal(placement, 'after');
+  }};
+  const matte = {id: 46, bounds: {left: 2, top: 3, right: 8, bottom: 9}, move(target, placement) {
+    assert.equal(target, group);
+    assert.equal(placement, 'inside');
+    assert.equal(this.visible, false);
+  }};
+  const created = [white, blank];
+  const document = {layers: [group], activeLayers: [group], async createLayer() { return created.shift(); }};
+  const commands = [];
+  const photoshop = {
+    constants: {ElementPlacement: {PLACEAFTER: 'after', PLACEINSIDE: 'inside'}, BlendMode: {NORMAL: 'normal'}},
+    action: {async batchPlay(batch) {
+      return batch.map(command => {
+        commands.push(command._obj);
+        if (command._obj === 'get') return {hasUserMask: true};
+        if (command._obj === 'duplicate') {
+          assert.equal(command._target[0]._id, group.id);
+          document.layers.unshift(copy);
+          document.activeLayers = [copy];
+        }
+        if (command._obj === 'mergeLayersNew') document.activeLayers = [matte];
+        return {};
+      });
+    }},
+  };
+  const module = {exports: {}};
+  vm.runInNewContext(source, {module, require: () => photoshop});
+  const tag = await module.exports.stageGroupMasks(document, () => assert.fail('A copied child was removed'));
+  assert.deepEqual(commands.slice(0, 3), ['get', 'select', 'duplicate']);
+  assert.match(tag, /^F2A_Mask_1_/);
+  assert.equal(matte.name, tag + '_42_l1');
 }
 
 async function checkStagedMaskTag() {
@@ -435,6 +487,7 @@ async function checkRestart() {
 (async () => {
   await checkSelection();
   await checkPanelSend();
+  await checkGroupMaskStaging();
   await checkStagedMaskTag();
   await checkBridge();
   await checkNativeImport();

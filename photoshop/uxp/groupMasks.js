@@ -32,7 +32,9 @@ async function fillWhite(layer) {
 async function renderMask(document, group, descriptor, tag, removeLayer) {
   // A white layer under the duplicated group mask gives Photoshop's own alpha,
   // including the mask's density, feather and document-space position.
-  const copy = await group.duplicate();
+  // Photoshop's Layer.duplicate() can fail while repositioning a copied group.
+  await play([selectLayer(group), {_obj: 'duplicate', _target: [layerRef(group)]}]);
+  const copy = document.activeLayers[0];
   if (copy.allLocked) copy.allLocked = false;
   const top = document.layers[0];
   if (copy.id !== top.id) copy.move(top, constants.ElementPlacement.PLACEBEFORE);
