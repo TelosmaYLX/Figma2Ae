@@ -1,7 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Threading;
+using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
 [assembly: AssemblyTitle("F2A Photoshop 安装器")]
@@ -18,7 +20,8 @@ internal static class Setup
     [STAThread]
     private static int Main(string[] args)
     {
-        bool quiet = args.Length == 1 && args[0] == "--quiet";
+        bool updateOnly = args.Length == 1 && args[0] == "--update-only";
+        bool quiet = updateOnly || (args.Length == 1 && args[0] == "--quiet");
         if (args.Length != 0 && !quiet)
             return 2;
 
@@ -29,7 +32,7 @@ internal static class Setup
             {
                 if (!TakeInstallLock(mutex))
                     throw new InvalidOperationException("F2A 正在安装，请稍后重试。");
-                try { Install(Path.Combine(commonFiles, "Adobe", "UXP")); }
+                try { Install(Path.Combine(commonFiles, "Adobe", "UXP"), updateOnly); }
                 finally { mutex.ReleaseMutex(); }
             }
             if (!quiet)
@@ -52,7 +55,14 @@ internal static class Setup
         catch (AbandonedMutexException) { return true; }
     }
 
-    private static void Install(string uxpRoot)
+    private static Version ReadVersion(string manifest)
+    {
+        var data = new JavaScriptSerializer().Deserialize<Dictionary<string, object>>(File.ReadAllText(manifest));
+        if (!PluginId.Equals(data["id"])) throw new InvalidDataException("Photoshop 扩展 ID 不匹配。");
+        return new Version((string)data["version"]);
+    }
+
+    private static void Install(string uxpRoot, bool updateOnly)
     {
         string extensions = Path.Combine(uxpRoot, "Extensions");
         string destination = Path.Combine(extensions, PluginId);
@@ -60,11 +70,17 @@ internal static class Setup
         string payload = Path.Combine(staging, "new");
         string previous = Path.Combine(staging, "previous");
         bool installed = false;
+        string manifest = Path.Combine(destination, "manifest.json");
+        if (updateOnly && !File.Exists(manifest)) return;
 
         Directory.CreateDirectory(extensions);
         try
         {
             ExtractPlugin(payload);
+            if (File.Exists(manifest)) {
+                int comparison = ReadVersion(manifest).CompareTo(ReadVersion(Path.Combine(payload, "manifest.json")));
+                if (comparison > 0 || (updateOnly && comparison == 0)) return;
+            }
             if (Directory.Exists(destination))
                 Directory.Move(destination, previous);
 

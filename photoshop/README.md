@@ -1,10 +1,12 @@
 # Photoshop → After Effects
 
-1. 在 Windows 上双击 `F2A-Photoshop-Setup.exe`，允许管理员授权。此安装器内置插件文件，支持离线安装。
+1. 在 Windows 上运行主包的 `install.cmd`，在 Photoshop 扩展提示处输入 `y` 选装，回车跳过。稍后也可双击 `F2A-Photoshop-Setup.exe` 离线补装。安装或升级时允许管理员授权。
 2. 重新打开 Photoshop 24.2 或更新版本，在 **增效工具** 中打开带版本号的 F2A 面板。
 3. 在 AE 打开 **窗口 → 扩展 → F2A**。回到 Photoshop，选择图层或组，设置 **导入到** 和 **图层尺寸** 后点 **发送到 After Effects**。
 
 安装器将插件安装到 Adobe 的系统级 UXP 扩展目录。AE 端需另行安装支持 Photoshop 接收的 F2A。
+
+AE 面板更新 F2A 时会比较这个目录里的扩展版本。只升级已安装的旧版；跳过安装或卸载后，后续更新也会跳过。
 
 F2A 将选区存为 PSD，交给 AE 原生导入。
 

@@ -3,7 +3,8 @@ param(
     [string]$InstallDirectory = (Join-Path $env:APPDATA 'Adobe\CEP\extensions\F2A'),
     [string]$SkillDirectory,
     [switch]$Update,
-    [switch]$PromptForMcp
+    [switch]$PromptForMcp,
+    [switch]$PromptForPhotoshop
 )
 
 $ErrorActionPreference = 'Stop'
@@ -48,6 +49,8 @@ try {
             & $f2aVenv -c 'import py_aep,tkinter,uharfbuzz'
             if ($LASTEXITCODE -ne 0) { throw 'The AEP Python dependencies are incomplete.' }
         }
+        # Finish optional component updates before recording the new main package version.
+        & (Join-Path $PSScriptRoot 'install-photoshop.ps1') -Update:$Update -Prompt:$PromptForPhotoshop
         $f2aArgs = @((Join-Path $PSScriptRoot 'install-files.cjs'), $f2aTarget)
         if ($SkillDirectory) { $f2aArgs += $SkillDirectory }
         & $f2aNode @f2aArgs

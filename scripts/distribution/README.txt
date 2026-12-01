@@ -37,7 +37,9 @@ F2A（Windows x64）
 
 三、Photoshop 扩展（可选）
 
-双击 F2A-Photoshop-Setup.exe，允许管理员授权。重新打开 Photoshop 24.2 或更新版本，
+运行 install.cmd 时输入 y 选装，回车跳过；也可稍后双击 F2A-Photoshop-Setup.exe 补装。
+通过 AE 更新时，仅升级已安装且版本较旧的 Photoshop 扩展。安装或升级需管理员授权。
+重新打开 Photoshop 24.2 或更新版本，
 在「增效工具」中打开带版本号的 F2A 面板。安装可离线完成。
 发送时，在 After Effects 保持 F2A 面板打开。
 

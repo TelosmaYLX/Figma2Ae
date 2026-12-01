@@ -43,7 +43,7 @@ const files = [
   ...['aep-server.cjs', 'export-aep.cjs', 'export-web.cjs', 'export-psd.cjs', 'openpencil-panel.cjs', 'openpencil-export.cjs',
     'open-aep-directory.ps1', 'start-aep-export.ps1',
     'install-aep-launcher.ps1', 'install-ae-plugins.ps1', 'install-mcp.ps1', 'install-mcp-dsh.cjs',
-    'install-f2a.ps1', 'install-files.cjs', 'update-f2a.ps1'].map(f => 'scripts/' + f),
+    'install-f2a.ps1', 'install-photoshop.ps1', 'install-files.cjs', 'update-f2a.ps1'].map(f => 'scripts/' + f),
   ...['choose-destination.py', 'packet.cjs', 'requirements.txt', 'writer.py', 'image_grade.py',
     'figma_grade.py', 'figma-image-grade-effect.bin', 'figma_blur.py', 'figma-background-blur-effect.bin',
     'render_preview.py', 'image-grade-effects.bin'].map(f => 'scripts/aep/' + f),
@@ -93,7 +93,7 @@ async function buildPhotoshopInstaller(target) {
       await run(path.join(framework, 'csc.exe'), [
         '/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/codepage:65001',
         '/win32manifest:' + path.join(source, 'Setup.manifest'), '/out:' + executable,
-        '/reference:System.Windows.Forms.dll', path.join(source, 'Setup.cs'),
+        '/reference:System.Windows.Forms.dll', '/reference:System.Web.Extensions.dll', path.join(source, 'Setup.cs'),
         ...photoshopFiles.map(file => '/resource:' + path.join(root, file) + ',' + file),
       ], {windowsHide: true});
     } catch (error) {

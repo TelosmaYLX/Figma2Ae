@@ -133,12 +133,16 @@ async function check() {
       if (entry) assert.equal(createHash('sha256').update(data).digest('hex'), entry.sha256, file);
     }
     // Check Windows PowerShell 5.1 syntax without changing this device's installation or registry.
-    for (const script of ['install-f2a.ps1', 'install-ae-plugins.ps1']) {
+    for (const script of ['install-f2a.ps1', 'install-photoshop.ps1', 'install-ae-plugins.ps1']) {
       await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
         '$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile($env:F2A_INSTALL_SCRIPT, [ref]$null, [ref]$e); if ($e) { $e; exit 1 }'],
       {windowsHide: true, env: {...process.env, F2A_INSTALL_SCRIPT: path.join(target, 'scripts/' + script)}});
     }
     console.log('PASS: ZIP inventory, hashes, licenses, privacy scan, no runtimes/local data, installer syntax');
+    const psSetupTest = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+      '-File', path.join(root, 'tests/photoshop-installer.ps1'), '-PackageRoot', target, '-Scratch', path.join(scratch, 'mock-common-files')]);
+    assert.match(psSetupTest.stdout, /PASS: optional Photoshop install/);
+    console.log('PASS: packaged Photoshop installer and opt-in / installed-version policy');
 
     // Prepare dependencies exactly where the recipient installer places them. No developer venv.
     const env = {...process.env, PYTHONUTF8: '1', NODE_PATH: ''};
@@ -169,7 +173,9 @@ async function check() {
     // touches this machine's real After Effects installation.
     const fakePlugins = path.join(scratch, 'fake-ae-plugins');
     const installEnv = {...env, USERPROFILE:profile, CODEX_HOME:'', DSH_HOME:'', CLAUDE_CONFIG_DIR:'',
-      F2A_AE_PLUGINS: fakePlugins};
+      CommonProgramW6432: path.join(scratch, 'empty-common-files'), F2A_AE_PLUGINS: fakePlugins};
+    // Let Windows PowerShell 5.1 resolve its own modules in the isolated profile.
+    for (const key of Object.keys(installEnv)) if (key.toLowerCase() === 'psmodulepath') delete installEnv[key];
     const otherPackage = path.join(scratch, 'another-package');
     const otherFile = path.join(otherPackage, 'owned.txt');
     await writeFixture(path.join(otherPackage, 'package-manifest.json'), JSON.stringify({name:'another-package', files:[{path:'owned.txt'}]}));
