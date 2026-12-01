@@ -49,6 +49,11 @@ function ui(packet, behavior='success') {
   assert.match(html, /\.image-folder-choose \{[^}]*display:flex; align-items:center; justify-content:center/, 'the folder picker centres its icon');
   const layerGroup = html.match(/<fieldset class="settings">\s*<legend>图层<\/legend>[\s\S]*?<\/fieldset>/);
   assert.ok(layerGroup, 'layer settings have their own group');
+  assert.match(layerGroup[0], /id="raster-vector-shapes"> 栅格化矢量图形<\/label>/);
+  assert.equal(html.match(/id="raster-vector-shapes"/g).length, 1);
+  for (const id of ['rasterallgroups', 'rasterinstances']) {
+    assert.match(html, new RegExp('<input type="checkbox" id="' + id + '" hidden>'));
+  }
   assert.match(layerGroup[0], /id="precomp-layers"[^>]*> 单图层嵌套预合成/, 'single-layer precomp option sits in the layer settings group');
   assert.equal(layerGroup[0].includes('preserve-background-blur'), false, 'background blur moved out of the layer settings group');
   const imageGroup = html.match(/<fieldset class="settings">\s*<legend>图片<\/legend>[\s\S]*?<\/fieldset>/);

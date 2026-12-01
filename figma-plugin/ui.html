@@ -15,7 +15,6 @@
      Image and coordinate markers use paired secondary buttons with the existing --surface fill and --line edge.
      Colour preservation and background blur are secondary export effects, so they share the
      效果 group instead of the layer and image fieldsets; both start unchecked.
-     Vector rasterization uses the existing unchecked controls under 强制转为图片.
      Node export and mask conversion are standard behavior, not redundant visible switches.
      Sending to Photoshop is a secondary action alongside PSD export, with the same surface and 8px gap. -->
 <style>
@@ -188,6 +187,7 @@
     <label class="option" title="为每个单图层（含画框底色）外层单独嵌套一个同名预合成，并以黄色图层标记。"><input type="checkbox" id="precomp-layers" checked> 单图层嵌套预合成</label>
     <label class="option"><input type="checkbox" id="enableclip" checked> 保留画框裁剪</label>
     <label class="option"><input type="checkbox" id="ignorehidden" checked> 忽略隐藏图层</label>
+    <label class="option" title="矩形、圆形、路径等按切图倍率导出为 PNG。"><input type="checkbox" id="raster-vector-shapes"> 栅格化矢量图形</label>
   </fieldset>
   <fieldset class="settings">
     <legend>文字</legend>
@@ -244,14 +244,9 @@
       <div class="advanced-label">混合模式</div>
       <label class="option" title="将混合图层与必要底图合并，保留范围外的可编辑内容。"><input type="checkbox" id="mergeblends" checked> 合并混合模式与底图</label>
     </div>
-    <div class="advanced-group">
-      <div class="advanced-label">强制转为图片</div>
-      <label class="option" title="矩形、圆形、路径等按切图倍率导出为 PNG。"><input type="checkbox" id="raster-vector-shapes"> 矢量图形</label>
-      <label class="option"><input type="checkbox" id="rasterallgroups"> Group 分组</label>
-      <label class="option"><input type="checkbox" id="rasterinstances"> 组件实例</label>
-      <div class="hint">转为图片后，内部内容不可单独编辑。</div>
-    </div>
   </details>
+  <input type="checkbox" id="rasterallgroups" hidden>
+  <input type="checkbox" id="rasterinstances" hidden>
 </div>
 <script>
   var PORT = 7365;
