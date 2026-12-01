@@ -11,6 +11,7 @@ const {create} = require('../client/photoshopBridge.js');
 const {start} = require('../client/mkBridgeServer.js');
 const {writePsd} = require('../scripts/psd/ag-psd.cjs');
 const {selectionTree, isolateCopy} = require('../photoshop/uxp/selection.js');
+const photoshopManifest = require('../photoshop/uxp/manifest.json');
 const {files} = require('../scripts/package-dist.cjs');
 const activeCompMode = 'ACTIVE_COMP';
 const importModes = ['FOOTAGE', 'COMP', 'COMP_CROPPED_LAYERS'];
@@ -257,6 +258,8 @@ async function checkRestart() {
   await checkBridge();
   await checkNativeImport();
   await checkRestart();
+  // Photoshop scans shared UXP extensions without automatically adding them to the Plugins menu.
+  assert.equal(photoshopManifest.host.find(host => host.app === 'PS').data.addToPluginMenu, true);
   for (const entry of ['photoshop/uxp/manifest.json', 'photoshop/uxp/transfer.js', 'client/photoshopShapes.js',
     'host/photoshop/import.jsx', 'host/photoshop/shapes.jsx']) {
     assert.ok(files.includes(entry), entry);

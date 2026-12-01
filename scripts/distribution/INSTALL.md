@@ -4,7 +4,7 @@
 
 安装后在 Figma 导入插件，在 AE 打开 F2A。使用 agent 时接入 MCP。
 
-使用 Photoshop 时，双击 `F2A-Photoshop-Setup.exe` 并允许管理员授权。`F2A-Bundle` 中的安装器位于 `F2A/`。重新打开 Photoshop 24.2 或更新版本，在 **增效工具 → F2A** 打开面板。安装可离线完成。
+使用 Photoshop 时，双击 `F2A-Photoshop-Setup.exe` 并允许管理员授权。`F2A-Bundle` 中的安装器位于 `F2A/`。重新打开 Photoshop 24.2 或更新版本，选择 **增效工具 → F2A → F2A**。安装可离线完成。
 
 ---
 
