@@ -398,6 +398,20 @@ async function checkImagePlacement() {
       strokeWeight: 1.5,
       strokeAlign: 'CENTER',
     });
+    const openTrim = makeNode({
+      name: 'Open Trim',
+      type: 'VECTOR',
+      x: 110, y: 235, width: 100, height: 30,
+      fillGeometry: [],
+      fills: [],
+      vectorPaths: [
+        { windingRule: 'EVENODD', data: 'M12 0H72C87 0 98 12 100 26' },
+        { windingRule: 'EVENODD', data: 'M0 4C2 18 13 30 28 30H92' },
+      ],
+      strokes: [{ type: 'SOLID', visible: true, color: { r: 0.6, g: 0.5, b: 0.3 }, opacity: 1 }],
+      strokeWeight: 1,
+      strokeAlign: 'INSIDE',
+    });
     const photoAvatar = makeNode({
       name: 'Avatar',
       type: 'ELLIPSE',
@@ -449,7 +463,7 @@ async function checkImagePlacement() {
       cornerRadius: 16,
       fillGeometry: [{ windingRule: 'NONZERO', data: 'M16 0L304 0C312.8 0 320 7.2 320 16L320 384C320 392.8 312.8 400 304 400L16 400C7.2 400 0 392.8 0 384L0 16C0 7.2 7.2 0 16 0Z' }],
       fills: [{ type: 'SOLID', visible: true, color: { r: 0.1, g: 0.2, b: 0.3 }, opacity: 0.9 }],
-      children: [titleText, gradCard, insideStrokeBox, dividerLine, photoAvatar, markedRaster, maskGroup, hiddenLayer],
+      children: [titleText, gradCard, insideStrokeBox, dividerLine, openTrim, photoAvatar, markedRaster, maskGroup, hiddenLayer],
     });
     h.page.children = [rootFrame];
     h.page.selection = [rootFrame];
@@ -500,6 +514,13 @@ async function checkImagePlacement() {
 
     const lineLayer = artFolder.children.find(l => l.name === 'Divider');
     assert.ok(lineLayer && lineLayer.vectorMask.paths[0].open === true && lineLayer.vectorStroke.fillEnabled === false);
+
+    const trimLayer = artFolder.children.find(l => l.name === 'Open Trim');
+    assert.deepEqual(trimLayer.vectorMask.paths.map(({ open, operation }) => [open, operation]),
+      [[true, 'combine'], [true, undefined]]);
+    assert.equal(trimLayer.vectorStroke.fillEnabled, false);
+    assert.equal(trimLayer.vectorStroke.lineAlignment, 'inside');
+    assert.equal(trimLayer.vectorStroke.lineWidth.value, 1);
 
     const avatarLayer = artFolder.children.find(l => l.name === 'Avatar');
     assert.ok(avatarLayer && avatarLayer.vectorMask, '原图 + 独立蒙版 attaches ellipse vectorMask');

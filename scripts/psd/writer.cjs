@@ -602,6 +602,13 @@ async function buildPsdShapeLayers(nd, vectorMasksById, rasterMasksById) {
       rawStrokes = [];
     }
 
+    if (!rawFills.length && rawStrokes.length && vm.paths.every(subpath => subpath.open)) {
+      // Photoshop closes open contours during Boolean operations. Write stroke-only
+      // contours as subpaths of a single Add component so each contour stays open.
+      vm.paths[0].operation = 'combine';
+      for (const subpath of vm.paths.slice(1)) delete subpath.operation;
+    }
+
     if (rawFills.length) {
       for (let fi = 0; fi < rawFills.length; fi++) {
         const fillInfo = packetPaintToPsd(rawFills[fi], bounds);
