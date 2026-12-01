@@ -346,6 +346,9 @@ async function checkRestart() {
   await checkRestart();
   // Photoshop scans shared UXP extensions without automatically adding them to the Plugins menu.
   assert.equal(photoshopManifest.host.find(host => host.app === 'PS').data.addToPluginMenu, true);
+  const displayName = 'F2A v' + photoshopManifest.version;
+  assert.equal(photoshopManifest.name, displayName);
+  assert.equal(photoshopManifest.entrypoints.find(entry => entry.id === 'photoshopToAe').label.default, displayName);
   for (const entry of ['photoshop/uxp/manifest.json', 'photoshop/uxp/transfer.js', 'photoshop/uxp/groupMasks.js',
     'client/photoshopShapes.js', 'host/photoshop/import.jsx', 'host/photoshop/shapes.jsx', 'host/photoshop/groupMasks.jsx']) {
     assert.ok(files.includes(entry), entry);

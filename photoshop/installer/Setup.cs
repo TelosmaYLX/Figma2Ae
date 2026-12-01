@@ -33,7 +33,7 @@ internal static class Setup
                 finally { mutex.ReleaseMutex(); }
             }
             if (!quiet)
-                MessageBox.Show("安装完成。重新打开 Photoshop，选择「增效工具 → F2A → F2A」。",
+                MessageBox.Show("安装完成。重新打开 Photoshop，在「增效工具」中打开带版本号的 F2A。",
                     Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return 0;
         }

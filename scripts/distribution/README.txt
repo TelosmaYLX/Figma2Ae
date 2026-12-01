@@ -38,7 +38,7 @@ F2A（Windows x64）
 三、Photoshop 扩展（可选）
 
 双击 F2A-Photoshop-Setup.exe，允许管理员授权。重新打开 Photoshop 24.2 或更新版本，
-选择「增效工具 → F2A → F2A」。安装可离线完成。
+在「增效工具」中打开带版本号的 F2A 面板。安装可离线完成。
 发送时，在 After Effects 保持 F2A 面板打开。
 
 四、MCP（可选）
