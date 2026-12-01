@@ -67,6 +67,95 @@ async function checkSelection() {
   assert.deepEqual(await stage([21, 15, 13, 11]), [11, 13, 15, 21]);
 }
 
+async function checkPanelSend() {
+  const source = await fs.readFile(path.resolve(__dirname, '../photoshop/uxp/main.js'), 'utf8');
+  const receiver = {id: 0, name: '', token: 'scene', canTargetComp: true, canConvertShapes: true, canPreserveGroupMasks: true};
+  const posts = [];
+  const controls = {};
+  for (const id of ['send', 'target', 'selection', 'result', 'destination', 'layer-size-field', 'layer-size', 'convert-shapes']) {
+    controls[id] = {
+      addEventListener(event, handler) { this[event] = handler; },
+      setAttribute() {},
+      removeAttribute() {},
+    };
+  }
+  function menu(...values) {
+    return [{children: values.map(value => ({getAttribute: () => value}))}];
+  }
+  controls.destination.children = menu('current', 'new', 'footage');
+  controls.destination.selectedIndex = 0;
+  controls['layer-size'].children = menu('COMP_CROPPED_LAYERS', 'COMP');
+  controls['layer-size'].selectedIndex = 0;
+  const file = {read: async () => new ArrayBuffer(30), delete: async () => {}};
+  const context = vm.createContext({
+    document: {getElementById: id => controls[id]},
+    require(id) {
+      if (id === 'uxp') return {
+        entrypoints: {setup() {}},
+        storage: {formats: {binary: 'binary'}, localFileSystem: {
+          getTemporaryFolder: async () => ({createFile: async () => file}),
+        }},
+      };
+      assert.equal(id, './transfer.js');
+      return {selection: () => ({ids: [1], groupCount: 1, name: '组'}), stage: async () => ''};
+    },
+    async fetch(url, options) {
+      if (!options.method) return {ok: true, json: async () => receiver};
+      const query = new URL(url).searchParams;
+      posts.push(query);
+      return {ok: true, json: async () => ({composition: query.has('compId') ? receiver.name : '组'})};
+    },
+  });
+  vm.runInContext(source, context);
+
+  await vm.runInContext('refresh()', context);
+  assert.equal(controls.send.disabled, false);
+  assert.match(controls.target.textContent, /新建合成/);
+  await controls.send.click();
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].get('importAs'), 'COMP_CROPPED_LAYERS');
+  assert.equal(posts[0].has('compId'), false);
+  assert.match(controls.result.textContent, /已导入/);
+
+  receiver.id = 12;
+  receiver.name = '当前合成';
+  await vm.runInContext('refresh()', context);
+  assert.match(controls.target.textContent, /目标合成/);
+  await controls.send.click();
+  assert.equal(posts.length, 2);
+  assert.equal(posts[1].get('compId'), '12');
+  assert.match(controls.result.textContent, /已添加到/);
+}
+
+async function checkStagedMaskTag() {
+  const source = await fs.readFile(path.resolve(__dirname, '../photoshop/uxp/transfer.js'), 'utf8');
+  let closed = false;
+  const selectedLayer = {id: 1, kind: 'group', layers: []};
+  const copy = {id: 24, layers: [selectedLayer], closeWithoutSaving() { closed = true; }};
+  const document = {layers: [selectedLayer], duplicate: async () => copy};
+  const file = {};
+  const module = {exports: {}};
+  const modules = {
+    photoshop: {
+      core: {async executeAsModal(callback) { await callback(); }},
+      action: {async batchPlay([command]) {
+        assert.equal(command._obj, 'save');
+        assert.equal(command.documentID, copy.id);
+        return [{}];
+      }},
+    },
+    uxp: {storage: {localFileSystem: {createSessionToken(entry) {
+      assert.equal(entry, file);
+      return 'staged-psd';
+    }}}},
+    './selection.js': {selectionTree, isolateCopy},
+    './groupMasks.js': {stageGroupMasks: async () => groupMaskTag},
+  };
+  vm.runInNewContext(source, {module, require: id => modules[id]});
+  assert.equal(await module.exports.stage({document, ids: [1]}, file, true), groupMaskTag);
+  assert.equal(closed, true);
+}
+
 async function checkBridge() {
   const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'f2a-ps-bridge-test-'));
   const projectFile = path.join(scratch, '项目.aep');
@@ -340,6 +429,8 @@ async function checkRestart() {
 
 (async () => {
   await checkSelection();
+  await checkPanelSend();
+  await checkStagedMaskTag();
   await checkBridge();
   await checkNativeImport();
   await checkGroupMattes();
