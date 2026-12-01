@@ -46,10 +46,10 @@ function updateSelection() {
   if (destination === 'footage') layerSizeField.setAttribute('hidden', '');
   else layerSizeField.removeAttribute('hidden');
   if (target) {
-    targetLabel.textContent = destination === 'footage' ? 'AE 已连接' :
-      useActiveComp && target.id ? '目标合成「' + target.name + '」' : '发送时将在 AE 新建合成。';
+    targetLabel.textContent = !useActiveComp ? 'AE 已连接' :
+      target.id ? '目标合成「' + target.name + '」' : '请在 AE 打开目标合成。';
   }
-  sendButton.disabled = busy || !target || !counts.length;
+  sendButton.disabled = busy || !target || !counts.length || (useActiveComp && !target.id);
 }
 
 async function refresh() {

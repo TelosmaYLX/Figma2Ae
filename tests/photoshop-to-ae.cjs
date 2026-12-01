@@ -109,8 +109,12 @@ async function checkPanelSend() {
   vm.runInContext(source, context);
 
   await vm.runInContext('refresh()', context);
+  assert.equal(controls.send.disabled, true);
+  await controls.send.click();
+  assert.equal(posts.length, 0);
+  controls.destination.selectedIndex = 1;
+  controls.destination.change();
   assert.equal(controls.send.disabled, false);
-  assert.match(controls.target.textContent, /新建合成/);
   await controls.send.click();
   assert.equal(posts.length, 1);
   assert.equal(posts[0].get('importAs'), 'COMP_CROPPED_LAYERS');
@@ -119,6 +123,7 @@ async function checkPanelSend() {
 
   receiver.id = 12;
   receiver.name = '当前合成';
+  controls.destination.selectedIndex = 0;
   await vm.runInContext('refresh()', context);
   assert.match(controls.target.textContent, /目标合成/);
   await controls.send.click();
