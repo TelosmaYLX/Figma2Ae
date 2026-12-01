@@ -87,10 +87,12 @@ sendButton.addEventListener('click', async () => {
   try {
     const temporary = await storage.localFileSystem.getTemporaryFolder();
     file = await temporary.createFile('f2a-' + Date.now() + '.psd');
-    await stage(current, file);
+    const groupMaskTag = await stage(current, file, importAs !== 'FOOTAGE');
+    if (groupMaskTag && !receiver.canPreserveGroupMasks) throw new Error('请更新并刷新 AE 的 F2A 面板。');
     let query = '/import?target=' + receiver.token + '&name=' + encodeURIComponent(current.name) + '&importAs=' + importAs;
     if (compId) query += '&compId=' + compId;
     if (convertShapes) query += '&convertShapes=1';
+    if (groupMaskTag) query += '&groupMaskTag=' + groupMaskTag;
     const data = await request(query, {
       method: 'POST', headers: {'Content-Type': 'application/octet-stream'},
       body: await file.read({format: storage.formats.binary}),

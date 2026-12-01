@@ -15,6 +15,7 @@ const photoshopManifest = require('../photoshop/uxp/manifest.json');
 const {files} = require('../scripts/package-dist.cjs');
 const activeCompMode = 'ACTIVE_COMP';
 const importModes = ['FOOTAGE', 'COMP', 'COMP_CROPPED_LAYERS'];
+const groupMaskTag = 'F2A_Mask_2_test';
 
 function vectorPsd() {
   const knots = [[10, 20], [40, 20], [40, 50], [10, 50]].map(([x, y]) => ({linked: true, points: [x, y, x, y, x, y]}));
@@ -88,6 +89,7 @@ async function checkBridge() {
       job = JSON.parse(script.slice(script.indexOf('F2APhotoshop.receive(') + 'F2APhotoshop.receive('.length, -1));
       fs.readFile(job.file).then(async bytes => {
         assert.deepEqual(bytes, job.shapeFile ? vector : psd);
+        assert.equal(script.includes('host/photoshop/groupMasks.jsx'), !!job.groupMaskTag);
         if (job.shapeFile) {
           assert.match(script, /host\/photoshop\/shapes\.jsx/);
           const data = JSON.parse(await fs.readFile(job.shapeFile, 'utf8'));
@@ -122,11 +124,13 @@ async function checkBridge() {
     assert.deepEqual(destination.importModes, [activeCompMode, ...importModes]);
     assert.equal(destination.canTargetComp, true);
     assert.equal(destination.canConvertShapes, true);
-    function submit(target, importAs, compId, asShapes = false) {
+    assert.equal(destination.canPreserveGroupMasks, true);
+    function submit(target, importAs, compId, asShapes = false, maskTag) {
       const query = new URLSearchParams({target, name: '组: 组合'});
       if (importAs !== undefined) query.set('importAs', importAs);
       if (compId !== undefined) query.set('compId', compId);
       if (asShapes) query.set('convertShapes', '1');
+      if (maskTag) query.set('groupMaskTag', maskTag);
       return fetch(url + '/import?' + query, {
         method: 'POST', headers: {...headers, 'Content-Type': 'application/octet-stream'}, body: asShapes ? vector : psd,
       });
@@ -176,6 +180,14 @@ async function checkBridge() {
     stored.push(job.file);
     assert.deepEqual(await converted.json(), {ok: true, composition: context.compName, mode: 'layers', layers: 2, shapes: 1});
     await assert.rejects(fs.access(job.shapeFile), {code:'ENOENT'});
+    const masked = await submit(destination.token, 'COMP', destination.id, true, groupMaskTag);
+    stored.push(job.file);
+    assert.equal(masked.status, 200);
+    assert.equal(job.groupMaskTag, groupMaskTag);
+    const flattened = await submit(destination.token, 'FOOTAGE', undefined, false, groupMaskTag);
+    stored.push(job.file);
+    assert.equal(flattened.status, 200);
+    assert.equal(job.groupMaskTag, undefined);
     rejectImport = true;
     assert.equal((await submit(destination.token)).status, 400);
     await assert.rejects(fs.access(job.file), {code:'ENOENT'});
@@ -207,6 +219,11 @@ async function checkNativeImport() {
     return options.importAs === modes.FOOTAGE ? {name: 'Group 170.psd'} : imported;
   }};
   const context = vm.createContext({app: {project, beginUndoGroup() {}, endUndoGroup() {}}, CompItem,
+  F2APhotoshopGroupMasks: {restore(comp, tag, limit) {
+    assert.equal(tag, groupMaskTag);
+    assert.equal(limit, 1);
+    calls.push(comp === existing ? 'restore current' : 'restore new');
+  }},
   File: class File { constructor(file) { this.fsName = file; } },
   ImportOptions: class ImportOptions {
     constructor(file) { this.file = file; }
@@ -230,7 +247,75 @@ async function checkNativeImport() {
     const mode = importAs === activeCompMode ? 'COMP_CROPPED_LAYERS' : importAs;
     assert.deepEqual(calls.splice(0), [modes[mode], job.file, 'copy', 'remove']);
   }
+  assert.match(host.receive({...job, groupMaskTag}), /^ok\t/);
+  assert.deepEqual(calls.splice(0), [modes.COMP_CROPPED_LAYERS, job.file, 'restore new', 'open']);
+  assert.match(host.receive({...job, groupMaskTag, compId: 12}), /^ok\t/);
+  assert.deepEqual(calls.splice(0), [modes.COMP_CROPPED_LAYERS, job.file, 'copy', 'restore current', 'remove']);
   assert.equal(project.activeItem, existing);
+}
+
+async function checkGroupMattes() {
+  const source = await fs.readFile(path.resolve(__dirname, '../host/photoshop/groupMasks.jsx'), 'utf8');
+  class FootageItem {}
+  class CompItem {
+    constructor(...layers) {
+      this.layers = layers;
+      for (const layer of layers) layer.comp = this;
+      layers.add = footage => {
+        const matte = new Layer(footage.name, footage);
+        matte.comp = this;
+        layers.unshift(matte);
+        return matte;
+      };
+    }
+    get numLayers() { return this.layers.length; }
+    layer(index) { return this.layers[index - 1]; }
+  }
+  function property(value) { return {value, setValue(newValue) { this.value = newValue; }}; }
+  class Layer {
+    constructor(name, item, position = [50, 30]) {
+      this.name = name;
+      this.source = item;
+      this.position = property(position);
+      this.opacity = property(100);
+      this.enabled = true;
+      this.startTime = this.inPoint = 0;
+      this.outPoint = 6;
+    }
+    moveBefore(other) {
+      this.remove();
+      this.comp.layers.splice(this.comp.layers.indexOf(other), 0, this);
+    }
+    remove() { this.comp.layers.splice(this.comp.layers.indexOf(this), 1); }
+    setTrackMatte(matte, type) { this.trackMatteLayer = matte; this.trackMatteType = type; }
+  }
+  const innerCarrier = new Layer(groupMaskTag + '_1_u0', new FootageItem(), [18, 31]);
+  const outerCarrier = new Layer(groupMaskTag + '_2_l1', new FootageItem(), [27, 42]);
+  const child = new Layer('Art', new FootageItem());
+  const inner = new Layer('Group', new CompItem(child, innerCarrier));
+  const outer = new Layer('Group', new CompItem(outerCarrier, inner));
+  const existing = new Layer('Existing', new FootageItem());
+  const comp = new CompItem(outer, existing);
+  const alpha = Symbol('ALPHA');
+  const context = vm.createContext({CompItem, FootageItem, TrackMatteType: {ALPHA: alpha}});
+  vm.runInContext(source, context);
+  context.F2APhotoshopGroupMasks.restore(comp, groupMaskTag, 1);
+  assert.equal(comp.layer(1), outer.trackMatteLayer);
+  assert.equal(comp.layer(3), existing);
+  assert.equal(outer.source.layer(1), inner.trackMatteLayer);
+  assert.equal(inner.source.numLayers, 1);
+  assert.equal(inner.source.layer(1), child);
+  assert.equal(outer.trackMatteLayer.parent, outer);
+  assert.equal(inner.trackMatteLayer.parent, undefined);
+  assert.equal(inner.trackMatteLayer.opacity.value, 0);
+  for (const [group, carrier] of [[inner, innerCarrier], [outer, outerCarrier]]) {
+    const matte = group.trackMatteLayer;
+    assert.equal(group.trackMatteType, alpha);
+    assert.equal(matte.source, carrier.source);
+    assert.equal(matte.enabled, false);
+    assert.equal(matte.outPoint, group.outPoint);
+    assert.deepEqual(matte.position.value, carrier.position.value);
+  }
 }
 
 async function checkRestart() {
@@ -257,13 +342,14 @@ async function checkRestart() {
   await checkSelection();
   await checkBridge();
   await checkNativeImport();
+  await checkGroupMattes();
   await checkRestart();
   // Photoshop scans shared UXP extensions without automatically adding them to the Plugins menu.
   assert.equal(photoshopManifest.host.find(host => host.app === 'PS').data.addToPluginMenu, true);
-  for (const entry of ['photoshop/uxp/manifest.json', 'photoshop/uxp/transfer.js', 'client/photoshopShapes.js',
-    'host/photoshop/import.jsx', 'host/photoshop/shapes.jsx']) {
+  for (const entry of ['photoshop/uxp/manifest.json', 'photoshop/uxp/transfer.js', 'photoshop/uxp/groupMasks.js',
+    'client/photoshopShapes.js', 'host/photoshop/import.jsx', 'host/photoshop/shapes.jsx', 'host/photoshop/groupMasks.jsx']) {
     assert.ok(files.includes(entry), entry);
   }
   assert.ok(files.every(entry => !entry.startsWith('photoshop/sdk/')));
-  console.log('PASS: Photoshop selection, PSD import, vector paths and bridge restart');
+  console.log('PASS: Photoshop selection, PSD import, group mattes, vector paths and bridge restart');
 })().catch(error => { console.error(error); process.exitCode = 1; });

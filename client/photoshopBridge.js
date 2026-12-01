@@ -25,9 +25,10 @@ function create(options) {
   var host = loadScript('host/photoshop/import.jsx');
   var shapes = 'if (typeof AEShapeBuilder === "undefined" || !AEShapeBuilder.addShapeGroup) {' +
     loadScript('host/figma/aeShapeBuilder.jsx') + '} ' + loadScript('host/photoshop/shapes.jsx');
-  function evaluate(call, expected, loadShapes) {
+  var groupMasks = loadScript('host/photoshop/groupMasks.jsx');
+  function evaluate(call, expected, loadShapes, loadGroupMasks) {
     return new Promise(function (resolve, reject) {
-      options.evaluate(host + (loadShapes ? shapes : '') + 'F2APhotoshop.' + call, function (output) {
+      options.evaluate(host + (loadShapes ? shapes : '') + (loadGroupMasks ? groupMasks : '') + 'F2APhotoshop.' + call, function (output) {
         try {
           var fields = String(output || '').split('\t');
           if (fields[0] === 'error') throw new Error(decodeURIComponent(fields[1]));
@@ -58,6 +59,10 @@ function create(options) {
     if (importAs === null) importAs = 'COMP_CROPPED_LAYERS';
     if (IMPORT_MODES.indexOf(importAs) === -1) throw new Error('PSD 导入方式无效。');
     var convertShapes = importAs !== 'FOOTAGE' && url.searchParams.get('convertShapes') === '1';
+    var groupMaskTag = importAs !== 'FOOTAGE' && url.searchParams.get('groupMaskTag');
+    if (groupMaskTag && !/^F2A_Mask_[1-9][0-9]{0,5}_[a-z0-9]{1,40}$/.test(groupMaskTag)) {
+      throw new Error('Photoshop 组蒙版数据无效。');
+    }
     var useActiveComp = importAs === 'ACTIVE_COMP' || url.searchParams.has('compId');
     var compId = useActiveComp ? Number(url.searchParams.get('compId')) : 0;
     if (useActiveComp && (!Number.isSafeInteger(compId) || compId <= 0 || importAs === 'FOOTAGE')) {
@@ -101,6 +106,7 @@ function create(options) {
       await fsp.copyFile(staging, asset, fs.constants.COPYFILE_EXCL);
       var job = {file: asset, projectFile: projectFile, importAs: importAs};
       if (compId) job.compId = compId;
+      if (groupMaskTag) job.groupMaskTag = groupMaskTag;
       if (convertShapes) {
         var data;
         try { data = require('./photoshopShapes.js').readShapes(await fsp.readFile(staging)); }
@@ -111,7 +117,7 @@ function create(options) {
           job.shapeFile = shapeFile;
         }
       }
-      var result = await evaluate('receive(' + options.literal(job) + ')', 'ok', !!shapeFile);
+      var result = await evaluate('receive(' + options.literal(job) + ')', 'ok', !!shapeFile, !!groupMaskTag);
       retained = true;
       var importedName = decodeURIComponent(result[1]);
       if (result[2] === 'footage') return {ok: true, footage: importedName, mode: 'footage'};
@@ -145,7 +151,7 @@ function create(options) {
       if (req.method === 'GET' && url.pathname === '/photoshop/target') {
         var destination = await target();
         send(res, 200, {id: destination.id, name: destination.name, token: targetToken(destination.projectFile),
-          importModes: IMPORT_MODES, canTargetComp: true, canConvertShapes: true});
+          importModes: IMPORT_MODES, canTargetComp: true, canConvertShapes: true, canPreserveGroupMasks: true});
       } else if (req.method === 'POST' && url.pathname === '/photoshop/import') {
         send(res, 200, await receive(req, url));
       } else send(res, 404, {error: '接口不存在。'});

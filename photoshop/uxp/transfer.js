@@ -3,6 +3,7 @@
 const {app, action, constants, core} = require('photoshop');
 const {storage} = require('uxp');
 const {selectionTree, isolateCopy} = require('./selection.js');
+const {stageGroupMasks} = require('./groupMasks.js');
 
 function selection() {
   if (!app.documents.length) return null;
@@ -25,8 +26,8 @@ async function removeLayer(layer) {
   if (result._obj === 'error') throw new Error(result.message);
 }
 
-async function stage(current, file) {
-  await core.executeAsModal(async () => {
+async function stage(current, file, preserveGroupMasks) {
+  return core.executeAsModal(async () => {
     const tree = selectionTree(current.document, current.ids);
     const copy = await current.document.duplicate('F2A');
     try {
@@ -34,6 +35,7 @@ async function stage(current, file) {
         moveBefore: (layer, before) => layer.move(before, constants.ElementPlacement.PLACEBEFORE),
         remove: removeLayer,
       });
+      const groupMaskTag = preserveGroupMasks ? await stageGroupMasks(copy, removeLayer) : '';
       const [save] = await action.batchPlay([{
         _obj: 'save',
         as: {_obj: 'photoshop35Format', maximizeCompatibility: true},
@@ -44,6 +46,7 @@ async function stage(current, file) {
         _options: {dialogOptions: 'dontDisplay'},
       }], {});
       if (save._obj === 'error') throw new Error(save.message);
+      return groupMaskTag;
     } finally { await copy.closeWithoutSaving(); }
   }, {commandName: '发送 Photoshop 图层到 AE'});
 }

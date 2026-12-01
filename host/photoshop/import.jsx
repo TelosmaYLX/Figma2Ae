@@ -53,7 +53,7 @@ var F2APhotoshop = (function () {
         catch (error) { return 0; } // The native PSD import can still be used.
     }
 
-    function appendLayers(source, destination, shapeFile, cropped) {
+    function appendLayers(source, destination, job, cropped) {
         var count = source.numLayers;
         if (!count) throw Error('PSD 没有可导入的图层。');
         var before = destination.numLayers;
@@ -63,7 +63,7 @@ var F2APhotoshop = (function () {
         // Start the undo group after importFile, which manages its own undo history.
         app.beginUndoGroup('添加 Photoshop 图层');
         try {
-            shapes = convertShapes(source, shapeFile, cropped);
+            shapes = convertShapes(source, job.shapeFile, cropped);
             fitDuration(source, destination.duration);
             // With an AE layer selected, copyToComp can insert above it instead of at the top.
             for (var n = 0; n < selectedIndices.length; n++) destination.layer(selectedIndices[n]).selected = false;
@@ -80,6 +80,8 @@ var F2APhotoshop = (function () {
                     } else layer.trackMatteType = original.trackMatteType;
                 }
             }
+            // AE cannot copy parented layers inside this undo group. Link the new mattes after copying.
+            if (job.groupMaskTag) F2APhotoshopGroupMasks.restore(destination, job.groupMaskTag, count);
             source.remove();
         } catch (error) {
             while (destination.numLayers > before) {
@@ -94,7 +96,7 @@ var F2APhotoshop = (function () {
                 for (var k = 0; k < selectedIndices.length; k++) destination.layer(selectedIndices[k] + inserted).selected = true;
             } finally { app.endUndoGroup(); }
         }
-        return reply('ok', destination.name, 'layers', count, shapes);
+        return reply('ok', destination.name, 'layers', destination.numLayers - before, shapes);
     }
 
     function receive(job) {
@@ -113,15 +115,18 @@ var F2APhotoshop = (function () {
             var mode = ImportAsType[legacyActiveComp ? 'COMP_CROPPED_LAYERS' : (job.importAs || 'COMP_CROPPED_LAYERS')];
             if (!mode || !options.canImportAs(mode)) throw Error('AE 无法按所选方式导入 PSD。');
             options.importAs = mode;
-            if (destination) previousIds = projectItemIds(project);
+            if (destination || job.groupMaskTag) previousIds = projectItemIds(project);
             var item = project.importFile(options);
             var cropped = mode === ImportAsType.COMP_CROPPED_LAYERS;
-            if (destination) return appendLayers(item, destination, job.shapeFile, cropped);
+            if (destination) return appendLayers(item, destination, job, cropped);
             if (mode === ImportAsType.FOOTAGE) return reply('ok', item.name, 'footage');
             var shapes;
-            if (job.shapeFile) {
-                app.beginUndoGroup('转换 Photoshop 形状');
-                try { shapes = convertShapes(item, job.shapeFile, cropped); }
+            if (job.shapeFile || job.groupMaskTag) {
+                app.beginUndoGroup('处理 Photoshop 图层');
+                try {
+                    shapes = convertShapes(item, job.shapeFile, cropped);
+                    if (job.groupMaskTag) F2APhotoshopGroupMasks.restore(item, job.groupMaskTag, item.numLayers);
+                }
                 finally { app.endUndoGroup(); }
             }
             item.openInViewer();
