@@ -231,6 +231,7 @@ async function checkImagePlacement() {
   const {buffer} = await buildPsdBuffer({frame: {width: 40, height: 40}, images});
   const {children: [fill, fit]} = readPsd(buffer, {useImageData: true, skipCompositeImageData: true, skipThumbnail: true});
   assert.deepEqual([fill.left, fill.top, fill.right, fill.bottom], [10, 11, 16, 15]);
+  assert.ok(fill.vectorMask, 'fractional crop must retain its edge coverage');
   const sample = (1 * fill.imageData.width + 2) * 4;
   assert.deepEqual(Array.from(fill.imageData.data.slice(sample, sample + 4)), [46, 26, 10, 255],
     'The 1.3× image transform must survive the rounding of both PSD layer bounds');
@@ -238,8 +239,50 @@ async function checkImagePlacement() {
     'FIT must center an aspect-preserving image even without a vector matte');
 }
 
+async function checkInvisiblePaintsAndClips() {
+  const solid = {kind: 'solid', color: [1, 1, 1]};
+  const clear = {...solid, opacity: 0};
+  const shape = {paths: [{d: 'M0 0H8V8H0Z'}]};
+  const frame = {x: 0, y: 0, w: 8, h: 8, clip: true};
+  const pixels = new Uint8ClampedArray(10 * 10 * 4);
+  pixels[(2 * 10 + 2) * 4 + 3] = 255;
+  const image = {w: 10, h: 10, ext: 'png', rasterScale: 1, matte: {kind: 'rect'}, cw: 8, ch: 8};
+  const inset = encodePngRgba(10, 10, pixels).toString('base64');
+  pixels[(9 * 10 + 9) * 4 + 3] = 1;
+  const overflow = encodePngRgba(10, 10, pixels).toString('base64');
+  const packet = {frame: {width: 20, height: 20}, containers: [
+    {...frame, name: 'Outer', id: 'outer'}, {...frame, name: 'Inner', id: 'inner', path: ['outer']},
+  ], nodes: [
+    {...shape, name: 'Invisible guide', opacity: 0.4, fills: [clear], strokes: [clear]},
+    {...shape, name: 'Plain fill', fills: [solid], strokes: [clear]},
+    {...shape, name: 'Stroke only', fills: [clear], strokes: [solid]},
+    {...shape, name: 'Overflow', fills: [solid], matrix: [1, 0, 0, 1, 2, 0], path: ['outer', 'inner']},
+    {...shape, name: 'Source mask', maskSource: 'square'},
+    {...shape, name: 'Masked shape', maskId: 'square', fills: [solid]},
+  ], images: [
+    {...image, name: 'Transparent margin', data: inset},
+    {...image, name: 'One alpha level', data: overflow},
+    {...image, name: 'Ellipse', data: inset, matte: {kind: 'ellipse'}},
+  ]};
+  const {buffer} = await buildPsdBuffer(packet);
+  const {children} = readPsd(buffer, {skipCompositeImageData: true, skipLayerImageData: true});
+  const layer = name => children.find(item => item.name === name);
+  assert.equal(layer('Invisible guide'), undefined);
+  assert.ok(layer('Plain fill').vectorMask);
+  assert.equal(layer('Plain fill').vectorStroke, undefined);
+  assert.equal(layer('Stroke only').vectorStroke.fillEnabled, false);
+  assert.equal(layer('Outer').vectorMask, undefined);
+  assert.ok(layer('Outer').children[0].vectorMask, 'inner frame still cuts its overflowing child');
+  assert.ok(layer('Masked shape').vectorFill && layer('Masked shape').vectorMask, 'editable shape keeps its path');
+  assert.equal(layer('Masked shape').children, undefined, 'covering source mask needs no wrapper group');
+  assert.equal(layer('Transparent margin').vectorMask, undefined);
+  assert.ok(layer('One alpha level').vectorMask);
+  assert.ok(layer('Ellipse').vectorMask);
+}
+
 (async () => {
   await checkImagePlacement();
+  await checkInvisiblePaintsAndClips();
   // The curve peaks at y=75. Its two handles extend to 100.
   const ramp = {kind: 'grad', type: 'linear', p0: [52.5, 30], p1: [67.5, 45],
     stops: [{offset: 0, color: [0,0,0]}, {offset: 0.625, color: [1,1,1]}]};

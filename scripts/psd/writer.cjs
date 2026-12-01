@@ -446,6 +446,57 @@ function vectorMaskBounds(vm) {
   return { minX: min[0], minY: min[1], maxX: max[0], maxY: max[1] };
 }
 
+function isRectangularClip(mask) {
+  if (mask.paths.length !== 1) return false;
+  const [path] = mask.paths;
+  if (path.open || path.knots.length !== 4) return false;
+  const points = path.knots.map(knot => knot.points);
+  return points.every(([inX, inY, x, y, outX, outY], i) => {
+    const prev = points[(i + 3) % 4], next = points[(i + 1) % 4];
+    return inX === x && outX === x && inY === y && outY === y &&
+      ((prev[2] === x && prev[3] !== y && next[2] !== x && next[3] === y) ||
+       (prev[3] === y && prev[2] !== x && next[3] !== y && next[2] === x));
+  });
+}
+
+function clipCoversLayers(mask, layers) {
+  if (!isRectangularClip(mask)) return false;
+  const clip = vectorMaskBounds(mask);
+  // Fractional clip edges can still attenuate an antialiased edge pixel.
+  const left = Math.ceil(clip.minX), right = Math.floor(clip.maxX);
+  const top = Math.ceil(clip.minY), bottom = Math.floor(clip.maxY);
+  const contains = (x0, y0, x1, y1) => left <= x0 && top <= y0 && right >= x1 && bottom >= y1;
+
+  function covers(layer) {
+    if (layer.vectorMask) {
+      const box = vectorMaskBounds(layer.vectorMask);
+      const stroke = layer.vectorStroke;
+      let pad = 0;
+      if (stroke && (stroke.lineAlignment !== 'inside' || layer.vectorMask.paths.some(path => path.open))) {
+        pad = stroke.lineWidth.value * (stroke.lineJoinType === 'miter' ? Math.max(1, stroke.miterLimit) : 1);
+      }
+      if (contains(box.minX - pad, box.minY - pad, box.maxX + pad, box.maxY + pad)) return true;
+    }
+    if (layer.children) return layer.children.every(covers);
+    if (!layer.imageData) return false;
+    const {width, height, data} = layer.imageData;
+    if (contains(layer.left, layer.top, layer.left + width, layer.top + height)) return true;
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        if (data[(y * width + x) * 4 + 3] &&
+            !contains(layer.left + x, layer.top + y, layer.left + x + 1, layer.top + y + 1)) return false;
+      }
+    }
+    return true;
+  }
+  return layers.every(covers);
+}
+
+function visibleShapePaint(paint) {
+  return paint && paint.kind !== 'image' && paint.opacity !== 0 &&
+    (!paint.stops || paint.stops.some(stop => stop.opacity !== 0));
+}
+
 function packetPaintToPsd(paint, bounds) {
   if (!paint || paint.kind === 'image') return null;
   const op = paint.opacity == null ? 1 : Math.max(0, Math.min(1, paint.opacity));
@@ -587,7 +638,7 @@ async function applyPacketMask(layers, name, maskId, vectorMasksById, rasterMask
 
   if (vMaskNode) {
     const vMask = svgPathsToPsdVectorMask(vMaskNode.paths || [], vMaskNode.matrix);
-    if (!vMask) return layers;
+    if (!vMask || clipCoversLayers(vMask, layers)) return layers;
     if (layers.length === 1 && !layers[0].vectorMask) {
       layers[0].vectorMask = vMask;
       return layers;
@@ -612,8 +663,8 @@ async function buildPsdShapeLayers(nd, vectorMasksById, rasterMasksById) {
 
   if (vm) {
     const bounds = vectorMaskBounds(vm);
-    let rawFills = (nd.fills || []).filter(f => f && f.kind !== 'image');
-    let rawStrokes = (nd.strokes || []).filter(s => s && s.kind !== 'image');
+    let rawFills = (nd.fills || []).filter(visibleShapePaint);
+    let rawStrokes = (nd.strokes || []).filter(visibleShapePaint);
 
     if (nd.strokeAsFill && rawStrokes.length) {
       rawFills = rawStrokes;
@@ -683,7 +734,7 @@ async function buildPsdShapeLayers(nd, vectorMasksById, rasterMasksById) {
       const pvm = svgPathsToPsdVectorMask(part.paths || [], part.matrix);
       if (!pvm) continue;
       const pBounds = vectorMaskBounds(pvm);
-      const pFills = (part.fills || []).filter(f => f && f.kind !== 'image');
+      const pFills = (part.fills || []).filter(visibleShapePaint);
       for (const pf of pFills) {
         const pFillInfo = packetPaintToPsd(pf, pBounds);
         if (!pFillInfo) continue;
@@ -857,7 +908,7 @@ async function buildPsdImageLayers(im, vectorMasksById, rasterMasksById) {
     opacity,
   };
   if (im.hidden || im.reference) imgObj.hidden = true;
-  if (matteVectorMask) imgObj.vectorMask = matteVectorMask;
+  if (matteVectorMask && !clipCoversLayers(matteVectorMask, [imgObj])) imgObj.vectorMask = matteVectorMask;
   if (im.reference) return [imgObj];
   return applyPacketMask([imgObj], im.name, im.maskId, vectorMasksById, rasterMasksById);
 }
@@ -926,7 +977,7 @@ async function buildPsdBuffer(packet, { photoshopTransfer = false } = {}) {
           const clipD = psdRoundedRectPath(c.w, c.h, c.r || 0, c.radii || null);
           if (clipD) {
             const clipVm = svgPathsToPsdVectorMask([{ d: clipD, evenOdd: false }], [1, 0, 0, 1, c.x || 0, c.y || 0]);
-            if (clipVm) folder.vectorMask = clipVm;
+            if (clipVm && !clipCoversLayers(clipVm, kids)) folder.vectorMask = clipVm;
           }
         }
         const wrapped = await applyPacketMask([folder], c.name, c.maskId, vectorMasksById, rasterMasksById);
