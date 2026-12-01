@@ -240,6 +240,16 @@ async function checkImagePlacement() {
 
 (async () => {
   await checkImagePlacement();
+  // The curve peaks at y=75. Its two handles extend to 100.
+  const ramp = {kind: 'grad', type: 'linear', p0: [52.5, 30], p1: [67.5, 45],
+    stops: [{offset: 0, color: [0,0,0]}, {offset: 0.625, color: [1,1,1]}]};
+  const sample = await buildPsdBuffer({frame: {width: 120, height: 100}, nodes: [
+    {name: 'Ramp', paths: [{d: 'M0 0C0 100 120 100 120 0Z'}], fills: [ramp]}
+  ]});
+  const gradient = readPsd(sample.buffer, {skipLayerImageData: true, skipCompositeImageData: true}).children[0].vectorFill;
+  assert.ok(Math.abs(gradient.scale - 0.2) < 1e-6);
+  assert.deepEqual(gradient.offset, {x: 0, y: 0});
+  assert.equal(gradient.colorStops[1].location, 0.625);
   // 1. Markup, lightweight UI, zero duplicate backend, and privacy cleanliness
   const aepIdx = uiHtml.indexOf('id="export-aep"');
   const sendIdx = uiHtml.indexOf('id="send-photoshop"');
@@ -507,6 +517,10 @@ async function checkImagePlacement() {
 
     const cardLayer = artFolder.children.find(l => l.name === 'GradCard');
     assert.ok(cardLayer && cardLayer.vectorFill.style === 'linear' && cardLayer.vectorStroke.strokeEnabled);
+    assert.equal(cardLayer.vectorFill.smoothness, 0);
+    assert.equal(cardLayer.vectorFill.interpolationMethod, 'classic');
+    assert.deepEqual(cardLayer.vectorFill.colorStops.map(s => s.location), [0, 1]);
+    assert.deepEqual(cardLayer.vectorFill.opacityStops.map(s => s.location), [0, 1]);
     assert.ok(Math.abs(cardLayer.opacity - 0.8) < 0.02);
 
     const insideLayers = artFolder.children.filter(l => l.name.startsWith('InsideStrokeBox'));

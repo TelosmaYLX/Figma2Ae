@@ -467,6 +467,69 @@ function _containsImage(n) {
   return !!(n.children && n.children.some(_containsImage));
 }
 
+// Identical alpha masks over an opaque backing share one antialiased silhouette in
+// the source renderer. Resolving each mask separately builds up coverage at its edge.
+function _shareCoincidentMasks(parent, mergedScopes) {
+  if (!parent.children || parent.isMask || (_ignoreHidden && parent.visible === false) ||
+      parent.type === 'BOOLEAN_OPERATION' || _rasterWhole(parent)) return;
+  var children = parent.children.slice();
+  children.forEach(function (child) { _shareCoincidentMasks(child, mergedScopes); });
+  if (parent.layoutMode && parent.layoutMode !== 'NONE') return;
+  function opaquePaint(paints) {
+    return Array.isArray(paints) && paints.length === 1 && paints[0].type === 'SOLID' &&
+      paints[0].visible !== false && (paints[0].opacity == null || paints[0].opacity === 1) &&
+      (!paints[0].blendMode || paints[0].blendMode === 'NORMAL');
+  }
+  function opaqueVector(n) {
+    return n && n.type === 'VECTOR' && n.visible !== false && n.opacity === 1 && n.blendMode === 'NORMAL' &&
+      !n.effects.length && !_rasterWhole(n) && n.strokeAlign === 'INSIDE' &&
+      typeof n.strokeWeight === 'number' && n.strokeWeight > 0 &&
+      !(n.dashPattern && n.dashPattern.length) && opaquePaint(n.fills) && opaquePaint(n.strokes);
+  }
+  for (var i = 0; i + 1 < children.length; i++) {
+    var base = children[i], groups = [], masks = [];
+    if (!opaqueVector(base) || base.isMask || !base.fillGeometry || !base.fillGeometry.length ||
+        _hasOpenContour(base.fillGeometry)) continue;
+    for (var j = i + 1; j < children.length; j++) {
+      var group = children[j];
+      if (group.type !== 'GROUP' || group.isMask || group.visible === false || group.opacity !== 1 ||
+          group.blendMode !== 'PASS_THROUGH' || group.effects.length || _rasterWhole(group) ||
+          group.children.length < 2) break;
+      var mask = group.children[0];
+      if (!mask.isMask || mask.maskType !== 'ALPHA' || !opaqueVector(mask) || mask.strokeWeight !== base.strokeWeight ||
+          (mask.strokeJoin !== base.strokeJoin || mask.strokeCap !== base.strokeCap) ||
+          group.children.slice(1).some(_maskBoundary) || !_containsImage(group) ||
+          JSON.stringify(mask.absoluteTransform) !== JSON.stringify(base.absoluteTransform) ||
+          JSON.stringify(mask.fillGeometry) !== JSON.stringify(base.fillGeometry)) break;
+      groups.push(group); masks.push(mask);
+    }
+    if (!groups.length) continue;
+    var index = parent.children.indexOf(base);
+    var contents = figma.group([base].concat(groups), parent, index);
+    contents.name = base.name + ' 内容';
+    if (!_nativeImageMasks) {
+      // In merged-mask mode the original mask stack can be sampled together at source.
+      parent.insertChild(index, contents);
+      mergedScopes[contents.id] = true;
+      i += groups.length;
+      continue;
+    }
+    var transform = masks[0].absoluteTransform;
+    contents.blendMode = 'NORMAL';
+    var scope = figma.group([contents], parent, index);
+    parent.insertChild(index, scope);
+    scope.name = base.name + ' 蒙版';
+    scope.blendMode = 'NORMAL';
+    scope.insertChild(0, masks[0]);
+    masks[0].relativeTransform = _relativeTransformForParent(scope, transform);
+    for (var k = 1; k < masks.length; k++) masks[k].remove();
+    // Extend the same border colour under the shared matte without moving its inner edge.
+    base.strokeAlign = 'CENTER';
+    base.strokeWeight *= 2;
+    i += groups.length;
+  }
+}
+
 // Build mask relationships BEFORE collecting any channel. A mask applies to the siblings AFTER
 // it (Figma's paint order); it is not artwork of its own. This is the vector equivalent of the
 // PSD exporter's mask/base handling, without rasterising the design.
@@ -632,7 +695,7 @@ function _shouldRasterVectorShape(n) {
     !paints.some(function (paint) { return paint.type === 'IMAGE'; });
 }
 
-function _collectRasterCandidates(root, organize, matchSourceRendering) {
+function _collectRasterCandidates(root, organize, matchSourceRendering, mergedScopes) {
   var out = [];
   _rasterByNode = {};
   _independentMasks = {};
@@ -644,7 +707,7 @@ function _collectRasterCandidates(root, organize, matchSourceRendering) {
     if (_ignoreHidden && _isHidden(n)) return;
     if (_rasterByNode[n.id]) return;
     if (_independentMasks[n.id]) return;
-    if (_rasterWhole(n) || _shouldRasterVectorShape(n)) {
+    if (_rasterWhole(n) || _shouldRasterVectorShape(n) || (mergedScopes && mergedScopes[n.id])) {
       add(n); return;
     }
     if (_rasterTexts && n.type === 'TEXT') { add(n); return; }
@@ -2029,6 +2092,9 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
     name = originals.length === 1 ? originals[0].name : 'Selection (' + originals.length + ')';
     node = copies.length === 1 ? copies[0] : figma.group(copies, workspace);
     if (copies.length > 1) { node.name = 'f2a Export'; _temporaryExportRoot = node; }
+    var mergedScopes = {};
+    if (useNodes && (organize || !_nativeImageMasks) && _convertMasks && !_webTarget)
+      _shareCoincidentMasks(node, mergedScopes);
     if (options.enableClip === false) _disableExportClipping(node, disabledClips);
     var canvasBounds = rootBounds;
     if (!canvasBounds && (_directAep || options.target === 'psd')) canvasBounds = _standaloneCanvasBounds(node);
@@ -2053,13 +2119,13 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
     _subtreeFlagsByNode = {};
     var blendBake = _mergeBlends ? await _bakeBlendStacks(node, !!organize) : { images: [], stats: null };
     var matchSourceRendering = options.matchSourceRendering === true;
-    var rasterCandidates = _collectRasterCandidates(node, !!organize, matchSourceRendering);
+    var rasterCandidates = _collectRasterCandidates(node, !!organize, matchSourceRendering, mergedScopes);
     var shadowImages = _rasterOptions.effects ? await _bakeEditableShadows(node, !!organize) : [];
-    if (shadowImages.length) rasterCandidates = _collectRasterCandidates(node, !!organize, matchSourceRendering);
+    if (shadowImages.length) rasterCandidates = _collectRasterCandidates(node, !!organize, matchSourceRendering, mergedScopes);
     var maskImages = await _bakeIndependentMasks(node, !!organize);
     var rasterFillByNode = {};
     rasterCandidates.forEach(function (candidate) { if (candidate.fillOnly) rasterFillByNode[candidate.node.id] = true; });
-    var outlineOpenStrokes = options.target === 'ae' || options.target === 'aep';
+    var outlineOpenStrokes = options.target === 'ae' || options.target === 'aep' || options.target === 'psd';
     var nodeShapes = useNodes ? collectShapes(node, !!organize, rasterFillByNode, outlineOpenStrokes) : null;
     var containers = organize ? collectContainers(node) : (_precompLayers ? [] : null);
     var realContainerIds = {};
@@ -2075,7 +2141,7 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
     for (var rci = 0; rci < rasterCandidates.length; rci++) {
       var candidate = rasterCandidates[rci], rn = candidate.node;
       if (candidate.fillOnly) { images = images.concat(_collectFillImages(candidate, node, !!organize)); continue; }
-      var passes = _rasterWhole(rn) ? [{}] : _rasterBlendPasses(rn, candidate.members);
+      var passes = _rasterWhole(rn) || mergedScopes[rn.id] ? [{}] : _rasterBlendPasses(rn, candidate.members);
       for (var rpi = 0; rpi < passes.length; rpi++) {
         var rim = _rasterMeta(rn, node, !!organize), pass = passes[rpi];
         if (pass.atoms) {
@@ -2582,7 +2648,19 @@ function _vectorTextFills(n, root) {
   try {
     copy = _isolatedExportCopy(n, root);
     copy.strokes = [];
+    copy.effects = [];
+    // Flattening can use a different fractional baseline from the rendered text.
+    // Compare ink alone, in page coordinates, before extracting paths and paints.
+    var ink = copy.absoluteRenderBounds;
     vector = figma.flatten([copy], root.parent);
+    var outline = vector.absoluteRenderBounds;
+    if (ink && outline && Math.abs(ink.width - outline.width) < 0.01 &&
+        Math.abs(ink.height - outline.height) < 0.01 && (ink.x !== outline.x || ink.y !== outline.y)) {
+      var m = vector.absoluteTransform.map(function (row) { return row.slice(); });
+      m[0][2] += ink.x - outline.x;
+      m[1][2] += ink.y - outline.y;
+      vector.relativeTransform = _relativeTransformForParent(root.parent, m);
+    }
     return _vectorPaintParts(vector);
   } catch (error) {
     var msg = (error && error.message) ? error.message : String(error);

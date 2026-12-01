@@ -26,16 +26,10 @@ async function checkOpenBorder(){
     const root=node('FRAME','Open border frame',{width:100,height:70,children:[border]});
     const {ship}=await harness(root).run(true,true,true,false,{target});
     const shape=ship.nodes.find(n=>n.name===border.name);
-    if(target==='psd'){
-      assert.equal(outlined,0);
-      assert.equal(shape.strokes.length,1);
-      assert.equal(shape.paths[0].d,paths[0].data);
-    }else{
-      assert.equal(outlined,1);
-      assert.equal(shape.strokes.length,0);
-      assert.equal(shape.fills[0].opacity,.8);
-      assert.equal(shape.paths[0].d,geometry[0].data);
-    }
+    assert.equal(outlined,1);
+    assert.equal(shape.strokes.length,0);
+    assert.equal(shape.fills[0].opacity,.8);
+    assert.equal(shape.paths[0].d,geometry[0].data);
   }
 }
 function fixture(allText=false,offset={x:-321.5,y:4008}){

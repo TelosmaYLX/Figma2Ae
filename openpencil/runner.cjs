@@ -398,7 +398,7 @@ function createRunner(client, runnerOptions = {}) {
         selectionIds: sel.ids,
         skipReferences: true,
         deferHashImages: true,
-        matchSourceRendering: settings.target === 'aep' || settings.target === 'psd',
+        matchSourceRendering: ['ae', 'aep', 'psd'].includes(settings.target),
       };
       onProgress('正在提取图层结构…');
       emit({ type: 'progress', message: '正在从 OpenPencil 提取图层结构…' });

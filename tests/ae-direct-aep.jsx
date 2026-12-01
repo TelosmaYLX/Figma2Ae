@@ -57,7 +57,7 @@
                   if (gradient) {
                     var start = gradient.property('ADBE Vector Grad Start Pt').value;
                     var end = gradient.property('ADBE Vector Grad End Pt').value;
-                    if (Math.abs(start[0]+50)>0.01 || Math.abs(start[1])>0.01 || Math.abs(end[0]-50)>0.01 || Math.abs(end[1])>0.01) result.errors.push('Gradient axis differs');
+                    if (Math.abs(start[0]+50.5)>0.01 || Math.abs(start[1]+0.5)>0.01 || Math.abs(end[0]-49.5)>0.01 || Math.abs(end[1]+0.5)>0.01) result.errors.push('Gradient axis differs');
                   }
                 }
               }

@@ -266,8 +266,10 @@ class Writer:
                 [GradientColorStop(s['offset'], 0.5, tuple(s['color'])) for s in stops],
                 [GradientAlphaStop(s['offset'], 0.5, s.get('opacity', 1)) for s in stops])
             p['ADBE Vector Grad Type'].value = 2 if gradient.get('type') == 'radial' else 1
-            p['ADBE Vector Grad Start Pt'].value = gradient['start']
-            p['ADBE Vector Grad End Pt'].value = gradient['end']
+            # Match pixel-centre sampling in the source renderer (see setGradAxis in JSX).
+            offset = 0.5 if gradient.get('type') == 'linear' else 0
+            p['ADBE Vector Grad Start Pt'].value = [coord - offset for coord in gradient['start']]
+            p['ADBE Vector Grad End Pt'].value = [coord - offset for coord in gradient['end']]
         else:
             p['ADBE Vector Stroke Color' if stroke else 'ADBE Vector Fill Color'].value = [*(color or [1, 1, 1]), 1]
         if stroke:

@@ -616,9 +616,7 @@ var AEShapeBuilder = (function () {
     var gf = null;
     try {
       gf = gc.addProperty("ADBE Vector Graphic - G-Fill");
-      gf.property("ADBE Vector Grad Type").setValue(g.type === 'radial' ? 2 : 1);
-      gf.property("ADBE Vector Grad Start Pt").setValue([g.start[0], g.start[1]]);
-      gf.property("ADBE Vector Grad End Pt").setValue([g.end[0], g.end[1]]);
+      setGradAxis(gf, g);
 
       var cp = gf.property("ADBE Vector Grad Colors");
       var v = cp.value;                       // native default: 2 colour stops + 2 alpha stops
@@ -704,9 +702,12 @@ var AEShapeBuilder = (function () {
   // inject Figma geometry into a preset group's contents (must sit above the gradient fill)
   function injectPaths(contents, sdata) { addGeom(contents, sdata, true); }
   function setGradAxis(gp, g) {
+    // AE samples a native linear ramp at integer coordinates. Source pixels
+    // sample the same ramp at their centres, half a pixel along each axis.
+    var offset = g.type === 'linear' ? 0.5 : 0;
     try { gp.property("ADBE Vector Grad Type").setValue(g.type === 'radial' ? 2 : 1); } catch (e0) {}
-    try { gp.property("ADBE Vector Grad Start Pt").setValue([Number(g.start[0]), Number(g.start[1])]); } catch (e1) {}
-    try { gp.property("ADBE Vector Grad End Pt").setValue([Number(g.end[0]), Number(g.end[1])]); } catch (e2) {}
+    try { gp.property("ADBE Vector Grad Start Pt").setValue([g.start[0] - offset, g.start[1] - offset]); } catch (e1) {}
+    try { gp.property("ADBE Vector Grad End Pt").setValue([g.end[0] - offset, g.end[1] - offset]); } catch (e2) {}
   }
 
   // GRADIENT FILL: preset carries a G-Fill; we set axis/opacity, inject the path, and

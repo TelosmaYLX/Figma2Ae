@@ -415,20 +415,35 @@ function psdBoxMatrix(cx, cy, w, h, rotationDeg) {
 }
 
 function vectorMaskBounds(vm) {
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  const min = [Infinity, Infinity], max = [-Infinity, -Infinity];
   for (const pathItem of (vm && vm.paths) || []) {
-    for (const knot of pathItem.knots || []) {
-      const pts = knot.points;
-      for (let k = 0; k < 6; k += 2) {
-        if (pts[k] < minX) minX = pts[k];
-        if (pts[k] > maxX) maxX = pts[k];
-        if (pts[k + 1] < minY) minY = pts[k + 1];
-        if (pts[k + 1] > maxY) maxY = pts[k + 1];
+    const knots = pathItem.knots;
+    for (let i = 0; i < knots.length; i++) {
+      const from = knots[i].points, to = knots[(i + 1) % knots.length].points;
+      for (let axis = 0; axis < 2; axis++) {
+        const a = from[2 + axis], b = from[4 + axis], c = to[axis], d = to[2 + axis];
+        min[axis] = Math.min(min[axis], a);
+        max[axis] = Math.max(max[axis], a);
+        if (pathItem.open && i + 1 === knots.length) continue;
+        if (Math.min(b, c) >= Math.min(a, d) && Math.max(b, c) <= Math.max(a, d)) continue;
+        // A tangent handle outside the outline is not part of Photoshop's gradient box.
+        const u = d - 3 * c + 3 * b - a, v = a - 2 * b + c, w = b - a;
+        const disc = v * v - u * w;
+        if (disc < 0) continue;
+        const roots = Math.abs(u) < 1e-10 ? [-w / (2 * v)] :
+          [(-v + Math.sqrt(disc)) / u, (-v - Math.sqrt(disc)) / u];
+        for (const t of roots) {
+          if (!(t > 0 && t < 1)) continue;
+          const s = 1 - t;
+          const value = s * s * s * a + 3 * s * t * (s * b + t * c) + t * t * t * d;
+          min[axis] = Math.min(min[axis], value);
+          max[axis] = Math.max(max[axis], value);
+        }
       }
     }
   }
-  if (!isFinite(minX)) return { minX: 0, minY: 0, maxX: 1, maxY: 1 };
-  return { minX, minY, maxX, maxY };
+  if (!isFinite(min[0])) return { minX: 0, minY: 0, maxX: 1, maxY: 1 };
+  return { minX: min[0], minY: min[1], maxX: max[0], maxY: max[1] };
 }
 
 function packetPaintToPsd(paint, bounds) {
@@ -475,12 +490,15 @@ function packetPaintToPsd(paint, bounds) {
     const angle = Math.atan2(-dy, dx) * 180 / Math.PI;
     if (gradKind === 'linear') {
       const rad = angle * Math.PI / 180;
-      const projSpan = Math.abs(Math.cos(rad)) * bw + Math.abs(Math.sin(rad)) * bh;
-      const scale = projSpan > 0 ? Math.max(0.1, Math.min(1.5, len / projSpan)) : 1;
+      // Photoshop measures 100% along the line through the layer centre to its edges.
+      const span = Math.min(bw / Math.abs(Math.cos(rad)), bh / Math.abs(Math.sin(rad)));
+      const scale = len > 0 ? len / span : 1;
       return {
         fill: {
           type: 'solid',
           style: 'linear',
+          interpolationMethod: 'classic',
+          smoothness: 0,
           angle,
           scale,
           align: true,

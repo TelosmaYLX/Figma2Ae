@@ -359,7 +359,7 @@ function createMockOpenPencilScene() {
   }
   const figma = new MockFigmaAPI();
 
-  return { figma, page, frame, nodes, stats: () => ({ tempRectCreated }) };
+  return { figma, page, frame, nodes, makeNode, stats: () => ({ tempRectCreated }) };
 }
 
 async function startMockOpenPencilServer(scene, options = {}) {
@@ -502,6 +502,54 @@ async function testCodeJsCompatibility() {
   });
   const ctx = vm.createContext({ figma, __html__: '', console, setTimeout, clearTimeout });
   vm.runInContext(source, ctx);
+
+  const label = scene.makeNode('TEXT', 'Label', {
+    fills: [{type:'SOLID', color:{r:1,g:1,b:1}}],
+    absoluteRenderBounds: {x:41, y:62.25, width:10, height:12}
+  });
+  overrides.flatten = ([copy]) => {
+    assert.notEqual(copy, label);
+    const outline = scene.makeNode('VECTOR', 'Glyph', {
+      fills: copy.fills, relativeTransform: [[1,0,41],[0,1,62.5]],
+      absoluteRenderBounds: {x:41, y:62.5, width:10, height:12}
+    });
+    Object.defineProperty(outline, 'absoluteTransform', {get() { return this.relativeTransform; }});
+    return outline;
+  };
+  const [glyph] = ctx._vectorTextFills(label, scene.frame);
+  assert.equal(glyph.matrix[5], 62.25, 'Keep the fractional ink baseline of the rendered text');
+  delete overrides.flatten;
+
+  for (const independent of [true, false]) {
+    const make = scene.makeNode, paints = [{type: 'SOLID', color: {r: 1, g: 1, b: 1}}];
+    const vector = {fills: paints, strokes: paints, strokeWeight: 2.25, strokeAlign: 'INSIDE'};
+    const base = make('VECTOR', 'Backing', vector);
+    function overlay(width) {
+      const mask = make('VECTOR', 'Alpha', {...vector, width, isMask: true, maskType: 'ALPHA'});
+      const image = make('RECTANGLE', 'Texture', {fills: [{type: 'IMAGE', imageHash: 'hash-banner'}]});
+      return make('GROUP', 'Overlay', {children: [mask, image]});
+    }
+    const first = overlay(base.width), second = overlay(base.width), different = overlay(base.width - 1);
+    const parent = make('FRAME', 'Button', {children: [base, first, second, different]});
+    const merged = {};
+    ctx._nativeImageMasks = independent;
+    ctx._shareCoincidentMasks(parent, merged);
+    assert.equal(parent.children.length, 2);
+    assert.equal(parent.children[1], different, 'Keep a different contour and its stacking order');
+    if (independent) {
+      const [matte, contents] = parent.children[0].children;
+      assert.ok(matte.isMask);
+      assert.equal(contents.blendMode, 'NORMAL');
+      assert.deepEqual(contents.children, [base, first, second]);
+      assert.equal(first.children.length, 1);
+      assert.equal(second.children.length, 1);
+      assert.equal(base.strokeWeight, 4.5);
+    } else {
+      assert.ok(merged[parent.children[0].id]);
+      assert.ok(first.children[0].isMask && second.children[0].isMask);
+      assert.equal(base.strokeWeight, 2.25);
+    }
+  }
 
   // 1) Identity imageTransform must NOT be flagged as crop
   const photoNode = scene.nodes.get('1:11');
