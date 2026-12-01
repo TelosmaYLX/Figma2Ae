@@ -78,6 +78,8 @@ async function check() {
 
   // Display names are source-agnostic: the pack prefixes (RB/AC/AU/OS/SC/UI) were stripped.
   for (const item of [...builtin.clips, ...builtin.presets]) {
+    assert.notEqual(item.category, '组合');
+    assert.ok(!item.name.includes('组合') && !item.tags.includes('组合'));
     assert.doesNotMatch(item.name, /^(?:RB|AC|AU|OS|SC|UI|PB)\s/, 'brand prefix leaked into display name: ' + item.name);
   }
   // The four overshoot entrances share one tuned template: 320px travel, ~8% overshoot, 0.9s.

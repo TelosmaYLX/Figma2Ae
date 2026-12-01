@@ -1064,7 +1064,7 @@
 
     if (state.tab === "builtin") {
       // Combine curated real-data clips + procedural AE Motion presets
-      var order = ["入场", "组合", "弹跳", "缩放", "旋转", "文字", "强调", "出场", "转场"];
+      var order = ["入场", "出场", "弹跳", "缩放", "旋转", "文字", "强调", "转场"];
       order.forEach(addCat);
       var merged = [];
       for (var i = 0; i < state.builtinClips.length; i++) merged.push(state.builtinClips[i]);
@@ -1082,9 +1082,12 @@
     }
 
     var favoritesOnly = state.category === "收藏";
+    var phase = state.tab === "builtin" && ({ "入场": "in", "出场": "out" })[state.category];
     var filtered = all.filter(function (item) {
       if (favoritesOnly) {
         if (!isFavorite(item)) return false;
+      } else if (phase) {
+        if (item.phase !== phase) return false;
       } else if (state.category !== "全部" && item.category !== state.category) return false;
       if (!q) return true;
       var hay = [

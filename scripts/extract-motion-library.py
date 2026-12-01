@@ -998,18 +998,18 @@ def curate_library(buckets):
          "快速点亮后柔缓熄灭，适合高光扫过与特效叠层。", ["强调", "闪光", "特效", "透明度"]),
 
         # --- 复合编排 (Combo Choreography) ---
-        ("combo_opacity+position_in", 0, "curated-combo-fade-slide", "渐显滑入组合", "组合", "in", "end",
-         "位移滑入同步叠加渐显淡入，最常用的 UI 卡片标准入场。", ["组合", "入场", "淡入", "滑入", "UI"]),
-        ("combo_opacity+scale_in", 0, "curated-combo-fade-pop", "渐显弹出组合", "组合", "in", "end",
-         "缩放弹出叠加丝滑渐显，适合弹窗、徽章与头像入场。", ["组合", "入场", "淡入", "缩放", "弹窗"]),
-        ("combo_position+scale_in", 0, "curated-combo-slide-scale", "滑入推缩组合", "组合", "in", "end",
-         "位移与缩放联动入场，带来富有空间景深的画面张力。", ["组合", "入场", "滑入", "缩放", "景深"]),
-        ("combo_position+rotation_in", 0, "curated-combo-slide-spin", "旋滑切入组合", "组合", "in", "end",
-         "横向切入同时伴随旋转摆正，动感活泼。", ["组合", "入场", "滑入", "旋转", "动感"]),
-        ("combo_rotation+scale_in", 0, "curated-combo-spin-pop", "旋扩绽放组合", "组合", "in", "end",
-         "旋转与缩放同步爆发，适合徽章、装饰星芒与 Logo。", ["组合", "入场", "旋转", "缩放", "Logo"]),
-        ("combo_position+rotation+scale_in", 0, "curated-combo-kinetic-trio", "动感三联飞入", "组合", "in", "end",
-         "位移、旋转、缩放三重联动，呈现高能量动态海报效果。", ["组合", "入场", "位移", "旋转", "缩放", "动感"]),
+        ("combo_opacity+position_in", 0, "curated-combo-fade-slide", "渐显滑入组合", "入场", "in", "end",
+         "位移滑入同步叠加渐显淡入，最常用的 UI 卡片标准入场。", ["入场", "淡入", "滑入", "UI"]),
+        ("combo_opacity+scale_in", 0, "curated-combo-fade-pop", "渐显弹出组合", "入场", "in", "end",
+         "缩放弹出叠加丝滑渐显，适合弹窗、徽章与头像入场。", ["入场", "淡入", "缩放", "弹窗"]),
+        ("combo_position+scale_in", 0, "curated-combo-slide-scale", "滑入推缩组合", "入场", "in", "end",
+         "位移与缩放联动入场，带来富有空间景深的画面张力。", ["入场", "滑入", "缩放", "景深"]),
+        ("combo_position+rotation_in", 0, "curated-combo-slide-spin", "旋滑切入组合", "入场", "in", "end",
+         "横向切入同时伴随旋转摆正，动感活泼。", ["入场", "滑入", "旋转", "动感"]),
+        ("combo_rotation+scale_in", 0, "curated-combo-spin-pop", "旋扩绽放组合", "入场", "in", "end",
+         "旋转与缩放同步爆发，适合徽章、装饰星芒与 Logo。", ["入场", "旋转", "缩放", "Logo"]),
+        ("combo_position+rotation+scale_in", 0, "curated-combo-kinetic-trio", "动感三联飞入", "入场", "in", "end",
+         "位移、旋转、缩放三重联动，呈现高能量动态海报效果。", ["入场", "位移", "旋转", "缩放", "动感"]),
 
         # --- 退场出场 (Exits) ---
         ("pos_out_up", 0, "curated-exit-whip-up", "加速上滑退场", "出场", "out", "start",
@@ -1049,17 +1049,17 @@ def curate_library(buckets):
         base_travel = max(1.0, val_dist(base_up[4][0]["keys"][0]["value"], base_up[4][0]["keys"][-1]["value"]))
         short_up = scale_position_track(base_up[4][0], 72.0 / base_travel)
         ui_variants = [
-            ("curated-ui-fade-up", "UI 轻盈上浮淡入", "组合", "in", "end",
-             "短距 72px 轻盈上浮配合渐显，网页与移动端 UI 黄金入场。", ["UI", "组合", "入场", "上浮", "淡入"],
+            ("curated-ui-fade-up", "UI 轻盈上浮淡入", "入场", "in", "end",
+             "短距 72px 轻盈上浮配合渐显，网页与移动端 UI 黄金入场。", ["UI", "入场", "上浮", "淡入"],
              add_opacity_fade([short_up], "in")),
-            ("curated-ui-fade-down", "UI 轻盈下沉淡入", "组合", "in", "end",
-             "短距 72px 轻柔下沉配合渐显，适合下拉菜单与顶部提示条。", ["UI", "组合", "入场", "下落", "淡入"],
+            ("curated-ui-fade-down", "UI 轻盈下沉淡入", "入场", "in", "end",
+             "短距 72px 轻柔下沉配合渐显，适合下拉菜单与顶部提示条。", ["UI", "入场", "下落", "淡入"],
              add_opacity_fade([mirror_position_track(short_up, flip_y=True)], "in")),
-            ("curated-ui-fade-left", "UI 轻盈左移淡入", "组合", "in", "end",
-             "右侧短距 72px 轻滑配合渐显，适合列表与步进卡片。", ["UI", "组合", "入场", "横向", "淡入"],
+            ("curated-ui-fade-left", "UI 轻盈左移淡入", "入场", "in", "end",
+             "右侧短距 72px 轻滑配合渐显，适合列表与步进卡片。", ["UI", "入场", "横向", "淡入"],
              add_opacity_fade([mirror_position_track(short_up, swap_xy=True)], "in")),
-            ("curated-ui-fade-right", "UI 轻盈右移淡入", "组合", "in", "end",
-             "左侧短距 72px 轻滑配合渐显，适合侧边导航与标签组。", ["UI", "组合", "入场", "横向", "淡入"],
+            ("curated-ui-fade-right", "UI 轻盈右移淡入", "入场", "in", "end",
+             "左侧短距 72px 轻滑配合渐显，适合侧边导航与标签组。", ["UI", "入场", "横向", "淡入"],
              add_opacity_fade([mirror_position_track(short_up, swap_xy=True, flip_x=True)], "in")),
         ]
         for slug, name, cat, ph, anc, desc, tags, trs in ui_variants:
@@ -1222,9 +1222,9 @@ def reactbits_clips():
     """Content reveals distilled from React Bits' Animated Content / Fade Content / Bubble Menu."""
     return [
         synth_clip(
-            "rb-content-rise", "RB 内容上浮", "组合", "in", "end",
+            "rb-content-rise", "RB 内容上浮", "入场", "in", "end",
             "React Bits Animated Content 风格：整体 100px 幂次上浮并渐显（power3.out，0.8s）。",
-            ["ReactBits", "组合", "入场", "上浮", "幂次"],
+            ["ReactBits", "入场", "上浮", "幂次"],
             0.8,
             [
                 ("position", [0, 0.8], [[0, 100, 0], [0, 0, 0]], RB_POWER3_OUT),
@@ -1232,9 +1232,9 @@ def reactbits_clips():
             ],
         ),
         synth_clip(
-            "rb-content-glide", "RB 内容横移", "组合", "in", "end",
+            "rb-content-glide", "RB 内容横移", "入场", "in", "end",
             "React Bits Animated Content horizontal：整体自右 100px 横移进场并渐显（power3.out，0.8s）。",
-            ["ReactBits", "组合", "入场", "横移", "幂次"],
+            ["ReactBits", "入场", "横移", "幂次"],
             0.8,
             [
                 ("position", [0, 0.8], [[100, 0, 0], [0, 0, 0]], RB_POWER3_OUT),
@@ -1249,9 +1249,9 @@ def reactbits_clips():
             [("opacity", [0, 1.0], [0, 100], RB_POWER2_OUT)],
         ),
         synth_clip(
-            "rb-content-zoom", "RB 内容微缩", "组合", "in", "end",
+            "rb-content-zoom", "RB 内容微缩", "入场", "in", "end",
             "React Bits Animated Content scale：整体 95% 放大到 100% 并渐显（power3.out，0.8s）。",
-            ["ReactBits", "组合", "入场", "缩放", "幂次"],
+            ["ReactBits", "入场", "缩放", "幂次"],
             0.8,
             [
                 ("scale", [0, 0.8], [[95, 95, 100], [100, 100, 100]], RB_POWER3_OUT),
@@ -1259,9 +1259,9 @@ def reactbits_clips():
             ],
         ),
         synth_clip(
-            "rb-content-focus", "RB 内容聚焦", "组合", "in", "end",
+            "rb-content-focus", "RB 内容聚焦", "入场", "in", "end",
             "React Bits Fade Content focus（去模糊近似版）：97% 缩放回正并渐显（power2.out，1s）。",
-            ["ReactBits", "组合", "入场", "聚焦", "缩放"],
+            ["ReactBits", "入场", "聚焦", "缩放"],
             1.0,
             [
                 ("scale", [0, 1.0], [[97, 97, 100], [100, 100, 100]], RB_POWER2_OUT),
@@ -1300,9 +1300,9 @@ def aceternity_clips():
     """
     return [
         synth_clip(
-            "ac-modal-pop", "AC 弹窗弹性入场", "组合", "in", "end",
+            "ac-modal-pop", "AC 弹窗弹性入场", "入场", "in", "end",
             "Aceternity Animated Modal：面板 50% 缩放 + 40px 上浮 + 渐显，单段回弹近似 spring(260,15)。",
-            ["Aceternity", "组合", "入场", "弹窗", "弹性"],
+            ["Aceternity", "入场", "弹窗", "弹性"],
             0.55,
             [
                 ("scale", [0, 0.55], [[50, 50, 100], [100, 100, 100]], RB_BACK_OUT),
@@ -1312,9 +1312,9 @@ def aceternity_clips():
             source_style="Aceternity",
         ),
         synth_clip(
-            "ac-tooltip-pop", "AC 提示卡轻弹", "组合", "in", "end",
+            "ac-tooltip-pop", "AC 提示卡轻弹", "入场", "in", "end",
             "Aceternity Animated Tooltip：提示卡 60% 缩放 + 20px 上浮 + 渐显，单段回弹近似 spring(260,10)。",
-            ["Aceternity", "组合", "入场", "提示", "弹性"],
+            ["Aceternity", "入场", "提示", "弹性"],
             0.5,
             [
                 ("position", [0, 0.5], [[0, 20, 0], [0, 0, 0]], RB_POWER2_OUT),
@@ -1324,9 +1324,9 @@ def aceternity_clips():
             source_style="Aceternity",
         ),
         synth_clip(
-            "ac-testimonial-turn", "AC 证言卡旋入", "组合", "in", "end",
+            "ac-testimonial-turn", "AC 证言卡旋入", "入场", "in", "end",
             "Aceternity Animated Testimonials：卡片 -8° 旋转 + 90% 缩放 + 渐显，easeInOut 0.4s（源码角度随机 ±10°）。",
-            ["Aceternity", "组合", "入场", "旋转", "证言"],
+            ["Aceternity", "入场", "旋转", "证言"],
             0.4,
             [
                 ("rotation", [0, 0.4], [-8, 0], RB_POWER2_IN_OUT),
@@ -1336,9 +1336,9 @@ def aceternity_clips():
             source_style="Aceternity",
         ),
         synth_clip(
-            "ac-flip-line", "AC 标题行翻入", "组合", "in", "end",
+            "ac-flip-line", "AC 标题行翻入", "入场", "in", "end",
             "Aceternity Layout Text Flip：标题行自上方 40px 落下并渐显，0.5s power2.out（词条模糊 10px→0 省略）。",
-            ["Aceternity", "组合", "入场", "标题", "翻入"],
+            ["Aceternity", "入场", "标题", "翻入"],
             0.5,
             [
                 ("position", [0, 0.5], [[0, -40, 0], [0, 0, 0]], RB_POWER2_OUT),
@@ -1392,9 +1392,9 @@ def animate_ui_clips():
             source_style="AnimateUI",
         ),
         synth_clip(
-            "au-effect", "AU 组合入场", "组合", "in", "end",
+            "au-effect", "AU 组合入场", "入场", "in", "end",
             "Animate UI Effect 默认组合（fade + slide up 100 + zoom 50%）：0.65s，位移/缩放带约 5% 过冲；blur 10px 未含。",
-            ["AnimateUI", "组合", "入场", "弹簧", "组合效果"],
+            ["AnimateUI", "入场", "弹簧"],
             0.65,
             [
                 spring_slide_track(0.65),
@@ -1404,9 +1404,9 @@ def animate_ui_clips():
             source_style="AnimateUI",
         ),
         synth_clip(
-            "au-dialog-in", "AU 弹窗入场", "组合", "in", "end",
+            "au-dialog-in", "AU 弹窗入场", "入场", "in", "end",
             "Animate UI Dialog：80%→100% 缩放 + 渐显，0.5s；dialog 弹簧（150/25）过阻尼，无过冲；overlay 与 3D 翻转未含。",
-            ["AnimateUI", "组合", "入场", "弹窗"],
+            ["AnimateUI", "入场", "弹窗"],
             0.5,
             [
                 ("scale", [0, 0.5], [[80, 80, 100], [100, 100, 100]], RB_POWER3_OUT),
@@ -1415,9 +1415,9 @@ def animate_ui_clips():
             source_style="AnimateUI",
         ),
         synth_clip(
-            "au-menu-in", "AU 菜单入场", "组合", "in", "end",
+            "au-menu-in", "AU 菜单入场", "入场", "in", "end",
             "Animate UI 菜单/下拉：90%→100% 缩放 + 渐显，0.22s，soft 曲线（等同于 power3.out）。",
-            ["AnimateUI", "组合", "入场", "菜单"],
+            ["AnimateUI", "入场", "菜单"],
             0.22,
             [
                 ("scale", [0, 0.22], [[90, 90, 100], [100, 100, 100]], RB_POWER3_OUT),
@@ -1691,7 +1691,8 @@ def main():
     clips = [c for c in clips if c["slug"] not in RETIRED_SLUGS] + unified_overshoot_clips()
     presets = procedural_presets()
     for item in clips + presets:
-        item["name"] = strip_brand_prefix(item["name"])
+        name = strip_brand_prefix(item["name"])
+        item["name"] = "弹簧上浮入场" if item.get("slug") == "au-effect" else name.removesuffix("组合")
 
     payload = {
         "schemaVersion": 1,
