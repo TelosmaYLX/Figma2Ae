@@ -10,7 +10,6 @@
   var quickComp = { label: 'QuickComp', directory: 'quickcomp', host: 'F2AQuickCompHost', bindings: {}, mounts: [] };
   var sections = [
     ['tabExport', '动画'],
-    ['tabTools', '辅助'],
     ['tabSettings', '其他']
   ];
   var views = [];

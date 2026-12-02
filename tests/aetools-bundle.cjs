@@ -53,12 +53,8 @@ function check(script, version) {
   const raw = host.open();
   assert.ok(raw.startsWith('{'), raw);
   const model = JSON.parse(raw);
-  assert.deepEqual(model.tabs.map(tab => tab.name), ['tabExport', 'tabTools', 'tabSettings']);
+  assert.deepEqual(model.tabs.map(tab => tab.name), ['tabExport', 'tabSettings']);
   const controls = node => [node, ...node.children.flatMap(controls)];
-  const auxiliaryControls = controls(model.tabs[1]);
-  assert.ok(!auxiliaryControls.some(node => node.name === 'panelAnchorHelper' || node.name === 'btnAnchorExtract'));
-  assert.ok(!auxiliaryControls.some(node => node.name === 'groupQuickNewbie' || node.name === 'spriteMarkerButtonNewbie'));
-  assert.ok(auxiliaryControls.some(node => node.name === 'noBrainMarkerButtonNewbie'));
   const exportControls = controls(model.tabs[0]);
   assert.equal(exportControls.find(node => node.name === 'version').text, version);
   const exportTools = exportControls.find(node => node.name === 'panel1');
@@ -72,7 +68,23 @@ function check(script, version) {
     'spriteMarkerButton', 'btnSpriteMarkerHelp', 'quickLoopSprite', 'spriteFromCurrentCheck', 'spritePlusOneCheck',
   ]);
 
-  const atlasControls = controls(model.tabs[2]);
+  assert.deepEqual(model.tabs[1].children.map(node => node.name), [
+    'panelUnifiedRename',
+    'panelParentTools',
+    'panelQuickTool',
+    'panelProjectTool',
+    'panelMemoryTool',
+    'panel3',
+    'panel4',
+    'extraPanel',
+    'atlasPanel',
+  ]);
+  const allControls = model.tabs.flatMap(controls);
+  for (const removed of ['panelAnchorHelper', 'quickShotPanelNewbie', 'panelPrecompTool', 'sitePanel', 'noBrainMarkerButtonNewbie']) {
+    assert.ok(!allControls.some(node => node.name === removed), `${removed} should be hidden`);
+  }
+
+  const atlasControls = controls(model.tabs[1]);
   const rectangle = atlasControls.find(node => node.name === 'rectangleRadio');
   const pixelSquare = atlasControls.find(node => node.name === 'pixelSquareRadio');
   assert.equal(model.state[rectangle.id].value, false);

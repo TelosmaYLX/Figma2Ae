@@ -53,7 +53,7 @@ async function check() {
     createDocumentFragment: element,
   };
   const script = fs.readFileSync(path.join(__dirname, '../client/aeToolsPanel.js'), 'utf8');
-  const storage = new Map([['f2a.aeToolsPage', 'tabNewbie']]);
+  const storage = new Map([['f2a.aeToolsPage', 'tabTools']]);
   const localStorage = { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) };
   vm.runInNewContext(script, { window, document, localStorage, setTimeout: fn => timers.push(fn) });
   const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -62,7 +62,7 @@ async function check() {
   assert.equal(elements.get('f2t-status').textContent, '未找到 AETools');
 
   const [nav, pages] = elements.get('f2t-workspace').children;
-  assert.equal(nav.children.length, 3);
+  assert.equal(nav.children.length, 2);
   assert.equal(storage.get('f2a.aeToolsPage'), 'tabExport');
   const [quickSection, exportSection] = pages.children[0].children;
   assert.equal(quickSection.className, 'f2t-group f2t-quickcomp');

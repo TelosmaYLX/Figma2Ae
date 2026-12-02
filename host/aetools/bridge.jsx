@@ -73,7 +73,7 @@ var F2AAeToolsHost = (function () {
     widgets.pixelSquareRadio.value = true;
     findControl("tabNewbie").visible = false;
 
-    function moveRow(node, target) {
+    function moveControl(node, target, index) {
       var siblings = node.parent.children;
       for (var i = 0; i < siblings.length; i++) {
         if (siblings[i] === node) {
@@ -82,15 +82,29 @@ var F2AAeToolsHost = (function () {
         }
       }
       node.parent = target;
-      node.orientation = "row";
-      target.children.push(node);
+      if (typeof index === "number") target.children.splice(index, 0, node);
+      else target.children.push(node);
     }
 
-    moveRow(widgets.btnAnchorExtract.parent, findControl("panel1"));
+    var anchorActions = widgets.btnAnchorExtract.parent;
+    anchorActions.orientation = "row";
+    moveControl(anchorActions, findControl("panel1"));
     findControl("panelAnchorHelper").visible = false;
 
-    moveRow(widgets.spriteMarkerButton.parent, findControl("panel2"));
-    widgets.spriteMarkerButtonNewbie.parent.visible = false;
+    var spriteActions = widgets.spriteMarkerButton.parent;
+    spriteActions.orientation = "row";
+    moveControl(spriteActions, findControl("panel2"));
+
+    findControl("quickShotPanelNewbie").visible = false;
+    findControl("panelPrecompTool").visible = false;
+    findControl("sitePanel").visible = false;
+
+    var settingsTab = findControl("tabSettings");
+    var movedTools = ["panelUnifiedRename", "panelParentTools", "panelQuickTool"];
+    for (var i = 0; i < movedTools.length; i++) {
+      moveControl(findControl(movedTools[i]), settingsTab, i);
+    }
+    findControl("tabTools").visible = false;
 
     function describe(node) {
       var children = [];
