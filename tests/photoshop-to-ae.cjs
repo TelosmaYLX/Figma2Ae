@@ -88,11 +88,6 @@ async function checkPanelSend() {
       removeAttribute(name) { this[name] = false; },
     };
   }
-  const selectionClasses = new Set();
-  controls.selection.classList = {toggle(name, active) {
-    if (active) selectionClasses.add(name);
-    else selectionClasses.delete(name);
-  }};
   function radios(...values) {
     return values.map((value, index) => ({value, checked: index === 0,
       addEventListener(event, handler) { this[event] = handler; },
@@ -138,7 +133,6 @@ async function checkPanelSend() {
 
   await vm.runInContext('refresh()', context);
   assert.equal(controls.selection.textContent, '请选择图层或组');
-  assert.equal(selectionClasses.has('has-selection'), false);
   assert.equal(controls.send.disabled, true);
   await controls.send.click();
   assert.equal(posts.length, 0);
@@ -147,7 +141,6 @@ async function checkPanelSend() {
   assert.equal(controls.send.disabled, true);
   choose(destinations, 'new');
   assert.equal(controls.selection.textContent, '已选 1 个组');
-  assert.equal(selectionClasses.has('has-selection'), true);
   assert.equal(controls.send.disabled, false);
   await controls.send.click();
   assert.equal(posts.length, 1);

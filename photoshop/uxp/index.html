@@ -15,7 +15,7 @@
     .transfer-status { margin-bottom: 12px; padding-bottom: 8px; border-bottom: 1px solid var(--uxp-host-border-color, #737373); }
     .status-row { display: flex; align-items: center; }
     .status-row + .status-row { margin-top: 4px; }
-    .status-row sp-body { flex: 1 1 auto; min-width: 0; margin: 0 0 0 8px; }
+    .status-text { flex: 1 1 auto; min-width: 0; margin-left: 8px; }
     .status-app {
       display: flex; align-items: center; justify-content: center; flex-shrink: 0;
       width: 24px; height: 24px; border-radius: 4px;
@@ -23,18 +23,16 @@
       color: var(--uxp-host-text-color, #e8e8e8);
       font-size: var(--uxp-host-font-size-smaller, 12px); font-weight: 600;
     }
-    #target { font-weight: 600; }
-    #selection, #result { color: var(--uxp-host-text-color-secondary, #b5b5b5); }
-    #selection.has-selection { color: var(--uxp-host-text-color, #e8e8e8); }
     .field { display: flex; flex-direction: column; margin-bottom: 8px; }
     .field:last-child { margin-bottom: 0; }
     .field[hidden] { display: none; }
-    .radio-options { display: flex; flex-wrap: wrap; font-size: var(--uxp-host-font-size, 14px); }
+    .status-text, .radio-options { font-size: var(--uxp-host-font-size, 14px); }
+    .radio-options { display: flex; flex-wrap: wrap; }
     .radio-options label { display: flex; align-items: center; flex: 0 0 auto; margin: 0 8px 4px 0; }
     .radio-options label:last-child { margin-right: 0; }
     .radio-options input { flex-shrink: 0; margin: 0 4px 0 0; }
     .field sp-checkbox { margin-top: 4px; }
-    #result { margin-bottom: 4px; max-height: 48px; overflow-y: auto; }
+    #result { color: var(--uxp-host-text-color-secondary, #b5b5b5); margin-bottom: 4px; max-height: 48px; overflow-y: auto; }
     #result:empty { display: none; }
   </style>
 </head>
@@ -44,11 +42,11 @@
       <div class="transfer-status">
         <div class="status-row">
           <span class="status-app" aria-hidden="true">Ae</span>
-          <sp-body id="target">正在连接 After Effects…</sp-body>
+          <div class="status-text" id="target">正在连接 After Effects…</div>
         </div>
         <div class="status-row">
           <span class="status-app" aria-hidden="true">Ps</span>
-          <sp-body id="selection"></sp-body>
+          <div class="status-text" id="selection"></div>
         </div>
       </div>
       <div class="field">

@@ -44,7 +44,6 @@ function updateSelection() {
   if (groups) counts.push(groups + ' 个组');
   if (layers) counts.push(layers + ' 个图层');
   selected.textContent = counts.length ? '已选 ' + counts.join('、') : '请选择图层或组';
-  selected.classList.toggle('has-selection', counts.length > 0);
   const destination = choice(destinationOptions);
   const useActiveComp = destination === 'current';
   if (destination === 'footage') layerSizeField.setAttribute('hidden', '');
