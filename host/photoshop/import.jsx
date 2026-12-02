@@ -17,9 +17,10 @@ var F2APhotoshop = (function () {
             encodeURIComponent(projectFile(project))].join('\t');
     }
 
-    function reply(kind, text, mode, count, shapes) {
+    function reply(kind, text, mode, count, shapes, masks) {
         var fields = [kind, encodeURIComponent(text), mode || '', count || 0];
-        if (shapes != null) fields.push(shapes);
+        if (shapes != null || masks != null) fields.push(shapes || 0);
+        if (masks != null) fields.push(masks);
         return fields.join('\t');
     }
 
@@ -99,17 +100,25 @@ var F2APhotoshop = (function () {
         }
     }
 
-    function prepareLayers(source, job, cropped, project, previousIds) {
+    function prepareLayers(source, job, cropped, project, previousIds, state) {
+        var shapes;
         if (job.selection) {
+            if (state) F2APhotoshopLayout.capture(source, state);
             F2APhotoshopSourceLinks.retain(source, job.selection);
-            removeUnusedSourceItems(project, source, previousIds);
-            return;
+        } else {
+            removeFullCompMasks(source, {});
+            shapes = convertShapes(source, job.shapeFile, cropped);
+            if (state) {
+                if (job.groupMaskTag) F2APhotoshopGroupMasks.collect(source, job.groupMaskTag, state.groups);
+                F2APhotoshopLayout.capture(source, state);
+            }
         }
-        removeFullCompMasks(source, {});
-        return convertShapes(source, job.shapeFile, cropped);
+        if (state) job.masksUsed = F2APhotoshopLayout.apply(source, state);
+        if (state || job.selection) removeUnusedSourceItems(project, source, previousIds);
+        return shapes;
     }
 
-    function appendLayers(source, destination, job, cropped, project, previousIds) {
+    function appendLayers(source, destination, job, cropped, project, previousIds, state) {
         var before = destination.numLayers;
         var selected = destination.selectedLayers, selectedIndices = [];
         var shapes;
@@ -117,7 +126,7 @@ var F2APhotoshop = (function () {
         // Start the undo group after importFile, which manages its own undo history.
         app.beginUndoGroup('添加 Photoshop 图层');
         try {
-            shapes = prepareLayers(source, job, cropped, project, previousIds);
+            shapes = prepareLayers(source, job, cropped, project, previousIds, state);
             var count = source.numLayers;
             if (!count) throw Error('PSD 没有可导入的图层。');
             fitDuration(source, destination.duration);
@@ -136,8 +145,6 @@ var F2APhotoshop = (function () {
                     } else layer.trackMatteType = original.trackMatteType;
                 }
             }
-            // AE cannot copy parented layers inside this undo group. Link the new mattes after copying.
-            if (job.groupMaskTag) F2APhotoshopGroupMasks.restore(destination, job.groupMaskTag, count);
             source.remove();
         } catch (error) {
             while (destination.numLayers > before) {
@@ -152,7 +159,7 @@ var F2APhotoshop = (function () {
                 for (var k = 0; k < selectedIndices.length; k++) destination.layer(selectedIndices[k] + inserted).selected = true;
             } finally { app.endUndoGroup(); }
         }
-        return reply('ok', destination.name, 'layers', destination.numLayers - before, shapes);
+        return reply('ok', destination.name, 'layers', destination.numLayers - before, shapes, job.masksUsed);
     }
 
     function receive(job) {
@@ -167,26 +174,28 @@ var F2APhotoshop = (function () {
             if (!destination || destination.id !== job.compId) return reply('error', 'AE 当前合成已切换，请重新发送。');
         }
         try {
-            var file = job.selection ? File.encode(job.file.replace(/\\/g, '/')) : job.file;
+            var file = job.selection || job.layout ? File.encode(job.file.replace(/\\/g, '/')) : job.file;
             var options = new ImportOptions(new File(file));
             var mode = ImportAsType[legacyActiveComp ? 'COMP_CROPPED_LAYERS' : (job.importAs || 'COMP_CROPPED_LAYERS')];
             if (!mode || !options.canImportAs(mode)) throw Error('AE 无法按所选方式导入 PSD。');
             options.importAs = mode;
             if (mode !== ImportAsType.FOOTAGE) previousIds = projectItemIds(project);
             var item = project.importFile(options);
+            if (!item) throw Error('AE 无法读取 PSD。');
             var cropped = mode === ImportAsType.COMP_CROPPED_LAYERS;
-            if (destination) return appendLayers(item, destination, job, cropped, project, previousIds);
             if (mode === ImportAsType.FOOTAGE) return reply('ok', item.name, 'footage');
+            var layout = job.layout || (job.groupMaskTag && {stacks: [], masks: []});
+            var state = layout && F2APhotoshopLayout.prepare(item, layout, mode, previousIds);
+            if (destination) return appendLayers(item, destination, job, cropped, project, previousIds, state);
             var shapes;
             app.beginUndoGroup('处理 Photoshop 图层');
             try {
-                shapes = prepareLayers(item, job, cropped, project, previousIds);
+                shapes = prepareLayers(item, job, cropped, project, previousIds, state);
                 if (job.selection) item.name = job.name;
-                if (job.groupMaskTag) F2APhotoshopGroupMasks.restore(item, job.groupMaskTag, item.numLayers);
             }
             finally { app.endUndoGroup(); }
             item.openInViewer();
-            return reply('ok', item.name, 'layers', item.numLayers, shapes);
+            return reply('ok', item.name, 'layers', item.numLayers, shapes, job.masksUsed);
         } catch (error) {
             if (previousIds) removeImportedItems(project, previousIds);
             return reply('error', error.message || String(error));

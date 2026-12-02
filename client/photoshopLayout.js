@@ -1,0 +1,300 @@
+'use strict';
+
+// Read layer records and channel locations. The artwork stays on disk, including
+// smart objects; only the original compressed group-mask channels are copied.
+const fs = require('fs').promises;
+const path = require('path');
+const zlib = require('zlib');
+const {promisify} = require('util');
+const inflate = promisify(zlib.inflate), deflate = promisify(zlib.deflate);
+
+const adjustmentTags = new Set('brit levl curv expA vibA hue2 blnc blwh phfl mixr clrL nvrt post thrs grdm selc CgEd'.split(' '));
+
+async function readLayout(file) {
+  const input = await fs.open(file, 'r');
+  let cache = Buffer.alloc(0), start = 0;
+  const size = (await input.stat()).size;
+  async function bytes(at, len) {
+    if (at < 0 || len < 0 || at + len > size) throw Error('PSD 图层记录不完整。');
+    if (at < start || at + len > start + cache.length) {
+      cache = Buffer.allocUnsafe(Math.min(size - at, Math.max(65536, len)));
+      const read = await input.read(cache, 0, cache.length, at);
+      cache = cache.subarray(0, read.bytesRead);
+      start = at;
+      if (cache.length < len) throw Error('无法读取 PSD 图层记录。');
+    }
+    return cache.subarray(at - start, at - start + len);
+  }
+  const u32 = async at => (await bytes(at, 4)).readUInt32BE(0);
+  try {
+    if (size < 38) return null;
+    const h = await bytes(0, 26);
+    const height = h.readUInt32BE(14), width = h.readUInt32BE(18), depth = h.readUInt16BE(22);
+    if (h.toString('ascii', 0, 4) !== '8BPS' || h.readUInt16BE(4) !== 1 || ![8, 16, 32].includes(depth)) return null;
+    let at = 30 + await u32(26);
+    at += 4 + await u32(at);
+    const end = at + 4 + await u32(at);
+    if (end <= at + 4) return null;
+    at += 4;
+    let len = await u32(at), recordsAt = at + 4;
+    // 16/32-bit Photoshop files can keep their layer records in a tagged block.
+    if (depth !== 8 || !len) {
+      let pos = at + 4 + len;
+      if (pos + 4 <= end) pos += 4 + await u32(pos);
+      while (pos + 12 <= end) {
+        const tag = await bytes(pos, 12), key = tag.toString('ascii', 4, 8);
+        const n = tag.readUInt32BE(8);
+        if (key === (depth === 16 ? 'Lr16' : depth === 32 ? 'Lr32' : 'Layr')) {
+          recordsAt = pos + 12; len = n; break;
+        }
+        pos += 12 + Math.ceil(n / 4) * 4;
+      }
+    }
+    if (!len) return null;
+    at = recordsAt;
+    const count = Math.abs((await bytes(at, 2)).readInt16BE(0)), records = [];
+    at += 2;
+    for (let i = 0; i < count; i++) {
+      const channels = [], n = (await bytes(at, 18)).readUInt16BE(16);
+      at += 18;
+      const info = await bytes(at, 6 * n + 16);
+      for (let j = 0; j < n; j++) channels.push({id: info.readInt16BE(6 * j), len: info.readUInt32BE(6 * j + 2)});
+      at += n * 6;
+      const layer = {index: i, clipAt: at + 9, clipped: info[n * 6 + 9] === 1, channels,
+        blend: info.toString('ascii', n * 6 + 4, n * 6 + 8), backdrop: false};
+      const extraEnd = at + 16 + info.readUInt32BE(n * 6 + 12);
+      at += 16;
+      const maskLen = await u32(at);
+      if (maskLen >= 18) layer.mask = Buffer.from(await bytes(at + 4, maskLen));
+      at += 4 + maskLen;
+      const rangeLength = await u32(at);
+      const ranges = await bytes(at + 4, rangeLength);
+      if (ranges.length >= 8 && ranges.readUInt32BE(0) !== 0x0000ffff) {
+        layer.sourceGray = Array.from(ranges.subarray(0, 4));
+      }
+      for (let k = 0; k + 4 <= ranges.length; k += 4) {
+        if (ranges.readUInt32BE(k) !== 0x0000ffff) layer.backdrop = true;
+      }
+      at += 4 + rangeLength;
+      const nameLen = (await bytes(at, 1))[0];
+      layer.name = (await bytes(at + 1, nameLen)).toString('latin1');
+      at += Math.ceil((nameLen + 1) / 4) * 4;
+      while (at + 12 <= extraEnd) {
+        const tag = await bytes(at, 12), key = tag.toString('ascii', 4, 8), nbytes = tag.readUInt32BE(8);
+        at += 12;
+        if (key === 'luni' && nbytes >= 4) {
+          const textLength = Math.min(await u32(at) * 2, nbytes - 4);
+          layer.name = Buffer.from(await bytes(at + 4, textLength)).swap16().toString('utf16le').replace(/\0+$/, '');
+        } else if ((key === 'lsct' || key === 'lsdk') && nbytes >= 4) {
+          layer.section = await u32(at);
+          if (nbytes >= 12) layer.blend = (await bytes(at + 8, 4)).toString('ascii');
+        } else if ((key === 'vmsk' || key === 'vsms') && nbytes >= 8) {
+          layer.vectorMask = !(await u32(at + 4) & 4);
+        } else if (adjustmentTags.has(key) || key === 'hue ' || key === 'lrFX' || key === 'lfx2' ||
+            key === 'lmfx' || key === 'brst' || (key === 'knko' && nbytes && (await bytes(at, 1))[0])) {
+          layer.backdrop = true;
+        }
+        at += nbytes + nbytes % 2;
+      }
+      at = extraEnd;
+      records.push(layer);
+    }
+    for (const layer of records) for (const channel of layer.channels) {
+      channel.at = at;
+      at += channel.len;
+    }
+    if (at > recordsAt + len) throw Error('PSD 通道数据不完整。');
+    const roots = [], stack = [roots];
+    for (const layer of records.reverse()) {
+      if (layer.section === 3) { stack.pop(); continue; }
+      stack[stack.length - 1].push(layer);
+      if (layer.section === 1 || layer.section === 2) { layer.children = []; stack.push(layer.children); }
+    }
+    return {width, height, depth, roots};
+  } finally { await input.close(); }
+}
+
+// Project both versions of the native tree before any AE layer is moved.
+// A pixel clipping base becomes a precomp. AE omits the layers clipped to a
+// group from its timeline, but creates their source footage in the project.
+function planLayout(layout) {
+  const stacks = [], masks = [], offsets = [], ranges = [];
+  function independent(node) {
+    return !node.backdrop && (node.blend === 'norm' || node.blend === 'pass') &&
+      (!node.children || node.children.every(independent));
+  }
+  function visit(layers, original, donor) {
+    let i = 0, originalIndex = 0, donorIndex = 0;
+    function step(parent, index, node) {
+      const ref = [index, node.name];
+      // AE localizes the full-canvas Photoshop Background when it imports it.
+      if (!node.index && !node.children && !node.channels.some(c => c.id === -1)) ref.push(true);
+      return parent.concat([ref]);
+    }
+    function child(node, a, b) {
+      if (!node.children) return;
+      if (node.mask && !(node.mask[17] & 2) && !(node.vectorMask && (node.mask[17] & 8)) &&
+          node.channels.some(c => c.id === -2)) {
+        masks.push({node, original: a, independent: independent(node)});
+      }
+      visit(node.children, a, b);
+    }
+    while (i < layers.length) {
+      const first = i;
+      while (i + 1 < layers.length && layers[i].clipped) i++;
+      const base = layers[i++];
+      const clips = layers.slice(first, i - 1);
+      if (!clips.length || (!base.children && !clips.some(node => node.children))) {
+        const a = step(original, ++originalIndex, base), b = step(donor, ++donorIndex, base);
+        child(base, a, b);
+        if (clips.length && base.sourceGray) ranges.push({path: a, gray: base.sourceGray});
+        continue;
+      }
+      // AE leaves clipped folders at the same level. Only the consecutive
+      // pixel clips immediately above a pixel base survive inside a native comp.
+      const present = clips.map(node => node.children ? step(original, ++originalIndex, node) : null);
+      const a = step(original, ++originalIndex, base);
+      let bottom = clips.length;
+      if (!base.children) while (bottom && !clips[bottom - 1].children) bottom--;
+      for (let j = bottom; j < clips.length; j++) present[j] = step(a, j - bottom + 1, clips[j]);
+      const top = clips.map((node, j) => {
+        const b = step(donor, ++donorIndex, node);
+        offsets.push(node.clipAt);
+        child(node, present[j], b);
+        return b;
+      });
+      const b = step(donor, ++donorIndex, base);
+      child(base, a, b);
+      stacks.push({base: a, donorBase: b, top, present, unwrap: clips.length - bottom,
+        independent: independent(base) && clips.every(independent), gray: base.sourceGray});
+    }
+  }
+  visit(layout.roots, [], []);
+  return {stacks, masks, ranges, offsets};
+}
+
+function word(value) { const b = Buffer.alloc(2); b.writeUInt16BE(value & 65535); return b; }
+function long(value) { const b = Buffer.alloc(4); b.writeUInt32BE(value >>> 0); return b; }
+function pascal(name) {
+  const b = Buffer.alloc(Math.ceil((name.length + 1) / 4) * 4);
+  b[0] = name.length; b.write(name, 1, 'ascii'); return b;
+}
+
+async function whiteChannel(width, height, depth) {
+  const row = Buffer.alloc(width * depth / 8, 255);
+  const stream = zlib.createDeflate(), chunks = [word(2)];
+  const done = (async () => { for await (const chunk of stream) chunks.push(chunk); })();
+  for (let i = 0; i < height; i++) {
+    if (!stream.write(row)) await new Promise(resolve => stream.once('drain', resolve));
+  }
+  stream.end(); await done;
+  return Buffer.concat(chunks);
+}
+
+function unpackRows(data, width, height) {
+  const rowSize = width * 4, raw = Buffer.alloc(rowSize * height);
+  let offset = height * 2;
+  for (let y = 0; y < height; y++) {
+    let out = y * rowSize;
+    const end = offset + data.readUInt16BE(y * 2);
+    while (offset < end) {
+      const token = data.readInt8(offset++);
+      if (token === -128) continue;
+      const n = token < 0 ? 1 - token : token + 1;
+      if (out + n > (y + 1) * rowSize || offset + (token < 0 ? 1 : n) > end) throw Error('PSD 蒙版行数据无效。');
+      if (token < 0) raw.fill(data[offset++], out, out + n);
+      else { data.copy(raw, out, offset, offset + n); offset += n; }
+      out += n;
+    }
+    if (out !== (y + 1) * rowSize) throw Error('PSD 蒙版行数据不完整。');
+  }
+  return raw;
+}
+
+// AE reads float PSD artwork, but its import of a float layer mask can give
+// a solid alpha. Store just this auxiliary coverage in a 16-bit PSD.
+async function floatMask(data, descriptor) {
+  const width = descriptor.readInt32BE(12) - descriptor.readInt32BE(4);
+  const height = descriptor.readInt32BE(8) - descriptor.readInt32BE(0);
+  if (!width || !height || data.length === 2) return word(0);
+  const mode = data.readUInt16BE(0), compressed = data.subarray(2);
+  let raw;
+  if (mode === 0) raw = compressed;
+  else if (mode === 1) raw = unpackRows(compressed, width, height);
+  else if (mode === 2 || mode === 3) raw = await inflate(compressed, {maxOutputLength: width * height * 4});
+  else throw Error('PSD 蒙版压缩格式无效。');
+  if (raw.length !== width * height * 4) throw Error('PSD 浮点蒙版数据不完整。');
+  const result = Buffer.allocUnsafe(width * height * 2), unpacked = Buffer.allocUnsafe(width * 4);
+  for (let y = 0; y < height; y++) {
+    let row = raw.subarray(y * width * 4, (y + 1) * width * 4);
+    if (mode === 3) {
+      for (let i = 1; i < row.length; i++) row[i] += row[i - 1];
+      for (let x = 0; x < width; x++) {
+        for (let b = 0; b < 4; b++) unpacked[x * 4 + b] = row[b * width + x];
+      }
+      row = unpacked;
+    }
+    for (let x = 0; x < width; x++) {
+      const value = Math.min(1, Math.max(0, row.readFloatBE(x * 4)));
+      result.writeUInt16BE(Math.round(value * 65535), (y * width + x) * 2);
+    }
+  }
+  return Buffer.concat([word(2), await deflate(result)]);
+}
+
+// AE's layered PSD reader accepts ZIP for individual channels, and requires
+// raw or PackBits for the composite. Its RGB is unused by the track mattes.
+function mergedImage(width, height, depth) {
+  const runs = [];
+  for (let left = width * depth / 8; left > 0; left -= 128) {
+    const count = Math.min(128, left);
+    runs.push(count === 1 ? 0 : 257 - count, 0);
+  }
+  const row = Buffer.from(runs), count = height * 3;
+  const lengths = Buffer.alloc(count * 2, word(row.length));
+  return Buffer.concat([word(1), lengths, Buffer.alloc(count * row.length, row)]);
+}
+
+async function writeMasks(file, target, layout, masks) {
+  const {width, height} = layout;
+  const depth = Math.min(layout.depth, 16);
+  const white = await whiteChannel(width, height, depth);
+  const records = [], pixels = [];
+  const input = await fs.open(file, 'r');
+  try {
+    for (const {node} of masks) {
+      const channels = [-1, 0, 1, 2].map(id => ({id, data: white}));
+      // -2 is the pixel mask. -3 can contain the combined pixel/vector
+      // result; the native layer already has the vector path in AE.
+      const item = node.channels.find(c => c.id === -2);
+      const data = Buffer.alloc(item.len);
+      if ((await input.read(data, 0, data.length, item.at)).bytesRead !== data.length) throw Error('PSD 蒙版通道不完整。');
+      channels.push({id: -2, data: layout.depth === 32 ? await floatMask(data, node.mask) : data});
+      const descriptor = node.channels.some(c => c.id === -3) && node.mask.length >= 36
+        ? Buffer.concat([node.mask.subarray(0, 18), node.mask.subarray(36), node.mask.length === 36 ? word(0) : Buffer.alloc(0)])
+        : node.mask;
+      const extra = Buffer.concat([long(descriptor.length), descriptor, long(0), pascal('M' + node.index)]);
+      records.push(Buffer.concat([long(0), long(0), long(height), long(width), word(channels.length),
+        ...channels.flatMap(c => [word(c.id), long(c.data.length)]), Buffer.from('8BIMnorm'), Buffer.from([255, 0, 0, 0]),
+        long(extra.length), extra]));
+      for (const channel of channels) pixels.push(channel.data);
+    }
+  } finally { await input.close(); }
+  const info = Buffer.concat([word(masks.length), ...records, ...pixels]);
+  const even = info.length + info.length % 2;
+  const merged = mergedImage(width, height, depth);
+  await fs.writeFile(target, Buffer.concat([Buffer.from('8BPS'), word(1), Buffer.alloc(6), word(3), long(height), long(width),
+    word(depth), word(3), long(0), long(0),
+    long(8 + even), long(even), info, Buffer.alloc(even - info.length), long(0), merged]));
+}
+
+async function writeDonor(file, folder, offsets) {
+  const target = path.join(folder, 'layers.psd');
+  await fs.copyFile(file, target);
+  const out = await fs.open(target, 'r+');
+  try { for (const offset of offsets) await out.write(Buffer.from([0]), 0, 1, offset); }
+  finally { await out.close(); }
+  return target;
+}
+
+module.exports = {readLayout, planLayout, writeMasks, writeDonor};

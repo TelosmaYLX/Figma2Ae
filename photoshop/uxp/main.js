@@ -105,7 +105,7 @@ sendButton.addEventListener('click', async () => {
     } else {
       const temporary = await storage.localFileSystem.getTemporaryFolder();
       file = await temporary.createFile('f2a-' + Date.now() + '.psd');
-      const groupMaskTag = await stage(current, file, importAs !== 'FOOTAGE');
+      const groupMaskTag = await stage(current, file, importAs !== 'FOOTAGE', receiver.canReadGroupMasks);
       if (groupMaskTag && !receiver.canPreserveGroupMasks) throw new Error('请更新并刷新 AE 的 F2A 面板。');
       if (convertShapes) query += '&convertShapes=1';
       if (groupMaskTag) query += '&groupMaskTag=' + groupMaskTag;

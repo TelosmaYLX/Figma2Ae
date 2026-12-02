@@ -115,7 +115,7 @@ async function removeCoveringGroupClip(document, group, descriptor) {
   }
 }
 
-async function stageGroupMasks(document, removeLayer) {
+async function stageGroupMasks(document, removeLayer, readFromPsd = false) {
   const groups = [];
   function collect(layers) {
     for (const layer of Array.from(layers)) {
@@ -128,6 +128,7 @@ async function stageGroupMasks(document, removeLayer) {
   if (!groups.length) return '';
   const descriptors = await play(groups.map(group => ({_obj: 'get', _target: [layerRef(group)]})));
   for (let i = 0; i < groups.length; i++) await removeCoveringGroupClip(document, groups[i], descriptors[i]);
+  if (readFromPsd) return '';
   const count = descriptors.filter(descriptor => descriptor.hasUserMask && descriptor.userMaskEnabled !== false).length;
   if (!count) return '';
   const tag = 'F2A_Mask_' + count + '_' + Date.now().toString(36) + Math.random().toString(36).slice(2);

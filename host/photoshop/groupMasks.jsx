@@ -1,43 +1,30 @@
+/* Older PS panels send hidden footage containing Photoshop's rendered mask.
+   Normalize its cropped placement to the group's canvas before distribution. */
 var F2APhotoshopGroupMasks = (function () {
-    function attach(comp, group, carrier, flags) {
-        var matte = comp.layers.add(carrier.source);
-        matte.moveBefore(group);
-        matte.name = group.name + ' 蒙版';
-        matte.source.name = matte.name;
-        matte.position.setValue(carrier.position.value);
-        matte.startTime = group.startTime;
-        matte.inPoint = group.inPoint;
-        matte.outPoint = group.outPoint;
-        if (flags.charAt(1) === '0') matte.opacity.setValue(0);
-        if (flags.charAt(0) === 'l') matte.parent = group;
-        if (typeof group.setTrackMatte === 'function') group.setTrackMatte(matte, TrackMatteType.ALPHA);
-        else group.trackMatteType = TrackMatteType.ALPHA;
-        matte.enabled = false;
-        carrier.remove();
-    }
-
-    function restoreComp(comp, pattern, limit) {
-        var count = 0;
-        for (var i = limit; i >= 1; i--) {
-            var group = comp.layer(i), source = group.source;
-            if (!(source instanceof CompItem)) continue;
-            count += restoreComp(source, pattern, source.numLayers);
-            for (var j = 1; j <= source.numLayers; j++) {
-                var carrier = source.layer(j), match = pattern.exec(carrier.name);
-                if (!match || !(carrier.source instanceof FootageItem)) continue;
-                attach(comp, group, carrier, match[1]);
+    function collect(root, tag, masks) {
+        var pattern = new RegExp('^' + tag + '_[0-9]+_[lu]([01])$'), count = 0;
+        function walk(comp, groupName) {
+            for (var i = comp.numLayers; i >= 1; i--) {
+                var layer = comp.layer(i);
+                if (layer.source instanceof CompItem) { walk(layer.source, layer.name); continue; }
+                var match = pattern.exec(layer.name);
+                if (!match || !(layer.source instanceof FootageItem)) continue;
+                var name = groupName + ' 蒙版';
+                var source = app.project.items.addComp(name, comp.width, comp.height, comp.pixelAspect, comp.duration, comp.frameRate);
+                source.parentFolder = comp.parentFolder;
+                var mask = source.layers.add(layer.source);
+                mask.position.setValue(layer.position.value);
+                if (match[1] === '0') mask.opacity.setValue(0);
+                layer.source.name = name;
+                masks[comp.id] = source;
+                if (layer.locked) layer.locked = false;
+                layer.remove();
                 count++;
-                break;
             }
         }
-        return count;
+        walk(root, root.name);
+        if (count !== Number(tag.split('_')[2])) throw Error('AE 未能读取全部 Photoshop 组蒙版。');
     }
 
-    function restore(comp, tag, limit) {
-        if (restoreComp(comp, new RegExp('^' + tag + '_[0-9]+_([lu][01])$'), limit) !== Number(tag.split('_')[2])) {
-            throw Error('AE 未能还原全部 Photoshop 组蒙版。');
-        }
-    }
-
-    return {restore: restore};
+    return {collect: collect};
 })();

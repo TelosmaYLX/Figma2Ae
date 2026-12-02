@@ -8,6 +8,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const {once} = require('node:events');
 const {create} = require('../client/photoshopBridge.js');
+const psdLayout = require('../client/photoshopLayout.js');
 const {start} = require('../client/mkBridgeServer.js');
 const {writePsd} = require('../scripts/psd/ag-psd.cjs');
 const {selectionTree, linkedSelection, isolateCopy} = require('../photoshop/uxp/selection.js');
@@ -35,6 +36,75 @@ function vectorPsd() {
     },
   };
   return Buffer.from(writePsd({width: 100, height: 80, children: [layer]}));
+}
+
+async function checkLayerLayout() {
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'f2a-psd-layout-'));
+  try {
+    const pixels = {width: 4, height: 3, data: new Uint8ClampedArray(48).fill(128)};
+    const pixel = (name, extra) => ({name, imageData: pixels, ...extra});
+    const mask = {top: 1, left: 2, imageData: pixels, defaultColor: 0};
+    const group = (name, children, extra) => ({name, blendMode: 'pass through', children, ...extra});
+    const base = group('同名', [pixel('混合', {blendMode: 'screen'})], {
+      mask: {...mask, userMaskDensity: 0.6}, realMask: {...mask, defaultColor: 255},
+    });
+    const normal = group('同名', [pixel('a'), pixel('b')], {mask});
+    const original = Buffer.from(writePsd({width: 8, height: 7, children: [
+      normal, pixel('pixel-base'), pixel('ordinary clip', {clipping: true}),
+      base, pixel('复用', {clipping: true}), pixel('复用', {clipping: true}),
+      group('禁用', [pixel('内')], {mask: {...mask, disabled: true}}),
+    ]}));
+    const file = path.join(folder, 'source.psd');
+    await fs.writeFile(file, original);
+    const layout = await psdLayout.readLayout(file), plan = psdLayout.planLayout(layout);
+    assert.deepEqual(plan.stacks.map(s => s.base), [[[2, '同名']]]);
+    assert.deepEqual(plan.stacks[0].top, [[[2, '复用']], [[3, '复用']]]);
+    assert.deepEqual(plan.masks.map(m => [m.original, m.independent]),
+      [[[[2, '同名']], false], [[[4, '同名']], true]]);
+    const donor = await psdLayout.writeDonor(file, folder, plan.offsets);
+    const changed = await fs.readFile(donor);
+    assert.deepEqual([...changed.keys()].filter(i => changed[i] !== original[i]), [...plan.offsets].sort((a, b) => a - b));
+    assert.ok(plan.offsets.every(i => original[i] === 1 && changed[i] === 0));
+    assert.equal(psdLayout.planLayout(await psdLayout.readLayout(donor)).stacks.length, 0);
+    const sheet = path.join(folder, 'masks.psd');
+    await psdLayout.writeMasks(file, sheet, layout, plan.masks);
+    const layerData = await psdLayout.readLayout(sheet), bytes = await fs.readFile(sheet);
+    assert.ok(plan.masks[0].node.channels.some(c => c.id === -3));
+    for (const {node} of plan.masks) {
+      const plane = layerData.roots.find(l => l.name === 'M' + node.index);
+      assert.deepEqual(plane.mask, node.channels.some(c => c.id === -3)
+        ? Buffer.concat([node.mask.subarray(0, 18), node.mask.subarray(36)]) : node.mask);
+      assert.ok(plane.channels.every(c => c.id !== -3));
+      const out = plane.channels.find(c => c.id === -2), src = node.channels.find(c => c.id === -2);
+      assert.deepEqual(bytes.subarray(out.at, out.at + out.len), original.subarray(src.at, src.at + src.len));
+    }
+    assert.deepEqual(await fs.readFile(file), original);
+    const mixed = Buffer.from(writePsd({width: 8, height: 7, children: [
+      pixel('背景'), pixel('底', {blendingRanges: {compositeGrayBlendSource: [0, 200, 255, 255],
+        compositeGraphBlendDestinationRange: [0, 0, 255, 255], ranges: []}}),
+      pixel('下剪贴', {clipping: true}), group('剪贴组', [pixel('内部')], {clipping: true}),
+      pixel('上剪贴', {clipping: true}),
+    ]}));
+    await fs.writeFile(file, mixed);
+    const mixedPlan = psdLayout.planLayout(await psdLayout.readLayout(file));
+    const stack = mixedPlan.stacks[0];
+    assert.equal(stack.unwrap, 1);
+    assert.deepEqual(stack.present, [null, [[1, '剪贴组']], [[2, '底'], [1, '下剪贴']]]);
+    assert.deepEqual(stack.gray, [0, 200, 255, 255]);
+    const raw = Buffer.alloc(18), descriptor = Buffer.alloc(20);
+    descriptor.writeInt32BE(1, 8);
+    descriptor.writeInt32BE(4, 12);
+    for (let i = 0; i < 4; i++) raw.writeFloatBE(i / 3, 2 + i * 4);
+    await fs.writeFile(file, raw);
+    await psdLayout.writeMasks(file, sheet, {width: 4, height: 1, depth: 32}, [
+      {node: {index: 7, mask: descriptor, channels: [{id: -2, at: 0, len: raw.length}]}},
+    ]);
+    const hdr = await psdLayout.readLayout(sheet), data = await fs.readFile(sheet);
+    const channel = hdr.roots[0].channels.find(c => c.id === -2);
+    assert.equal(hdr.depth, 16);
+    assert.deepEqual(require('node:zlib').inflateSync(data.subarray(channel.at + 2, channel.at + channel.len)),
+      Buffer.from([0, 0, 85, 85, 170, 170, 255, 255]));
+  } finally { await fs.rm(folder, {recursive: true, force: true}); }
 }
 
 async function checkSelection() {
@@ -116,6 +186,51 @@ async function checkLinkedLayers() {
   assert.deepEqual(root.layers.map(layer => layer.name), ['顶层', '剪贴', '同名']);
   assert.ok(root.layers.every(layer => layer.source === file));
   assert.equal(root.layer(2).preserveTransparency, false);
+}
+
+async function checkDistributedMasks() {
+  let next = 1;
+  class CompItem {
+    constructor() {
+      this.id = next++;
+      this.stack = [];
+      this.layers = {add: (source) => {
+        const layer = {id: next++, source, containingComp: this, enabled: true,
+          collapseTransformation: source instanceof CompItem, blendingMode: 'normal',
+          setTrackMatte(matte, mode) { this.matte = matte; this.mode = mode; },
+          moveToEnd: () => { this.stack.splice(this.stack.indexOf(layer), 1); this.stack.push(layer); }};
+        this.stack.unshift(layer);
+        return layer;
+      }};
+    }
+    get numLayers() { return this.stack.length; }
+    layer(i) { return this.stack[i - 1]; }
+  }
+  const ctx = vm.createContext({CompItem, TrackMatteType: {ALPHA: 'alpha'}, BlendingMode: {STENCIL_ALPHA: 'stencil'}});
+  vm.runInContext(await fs.readFile(path.resolve(__dirname, '../host/photoshop/layerLayout.jsx'), 'utf8'), ctx);
+  const root = new CompItem(), mix = new CompItem(), plain = new CompItem();
+  const background = root.layers.add({id: next++});
+  const pass = root.layers.add(mix), isolated = root.layers.add(plain);
+  const screen = mix.layers.add({id: next++}), shape = mix.layers.add(null);
+  screen.blendingMode = 'screen';
+  const lower = plain.layers.add({id: next++}), upper = plain.layers.add({id: next++});
+  const mask = {id: next++, name: '蒙版'};
+  const state = {groups: {[mix.id]: mask, [plain.id]: mask}, independent: {[plain.id]: true}, passStacks: {}, ranges: {}};
+  ctx.F2APhotoshopLayout.capture(root, state);
+  assert.equal(ctx.F2APhotoshopLayout.apply(root, state), 3);
+  assert.equal(pass.collapseTransformation, true);
+  assert.equal(pass.matte, undefined);
+  assert.equal(screen.blendingMode, 'screen');
+  assert.equal(screen.matte, shape.matte);
+  assert.equal(screen.matte.source, mask);
+  assert.equal(screen.matte.enabled, false);
+  assert.equal(screen.mode, 'alpha');
+  assert.equal(background.matte, undefined);
+  assert.equal(isolated.collapseTransformation, false);
+  assert.equal(plain.layer(1).blendingMode, 'stencil');
+  assert.equal(plain.layer(1).source, mask);
+  assert.equal(upper.matte, undefined);
+  assert.equal(lower.matte, undefined);
 }
 
 async function checkPanelSend() {
@@ -440,6 +555,11 @@ async function checkBridge() {
   psd.writeUInt32BE(80, 14);
   psd.writeUInt32BE(90, 18);
   const vector = vectorPsd();
+  const maskedPixels = {width: 1, height: 1, data: Uint8ClampedArray.from([140, 128, 64, 200])};
+  const maskedPsd = Buffer.from(writePsd({width: 2, height: 2, children: [
+    {name: '组', children: [{name: '底', imageData: maskedPixels}], mask: {imageData: maskedPixels}},
+    {name: '上', clipping: true, imageData: maskedPixels},
+  ]}));
   const original = path.join(scratch, '原稿 %20.psd');
   const selection = [{name: '背景'}, {name: '组', group: true, selected: true}];
   await fs.writeFile(original, psd);
@@ -454,7 +574,12 @@ async function checkBridge() {
       }
       job = JSON.parse(script.slice(script.indexOf('F2APhotoshop.receive(') + 'F2APhotoshop.receive('.length, -1));
       fs.readFile(job.file).then(async bytes => {
-        assert.deepEqual(bytes, job.shapeFile ? vector : psd);
+        assert.deepEqual(bytes, job.layout ? maskedPsd : job.shapeFile ? vector : psd);
+        assert.equal(script.includes('host/photoshop/layerLayout.jsx'), !!(job.layout || job.groupMaskTag));
+        if (job.layout) {
+          await fs.access(job.layout.maskFile);
+          await fs.access(job.layout.donor);
+        }
         assert.equal(script.includes('host/photoshop/groupMasks.jsx'), !!job.groupMaskTag);
         assert.equal(script.includes('host/photoshop/sourceLinks.jsx'), !!job.selection);
         if (job.shapeFile) {
@@ -473,6 +598,7 @@ async function checkBridge() {
         const name = job.compId ? context.compName : footage ? '组.psd' : '组';
         const output = ['ok', encodeURIComponent(name), footage ? 'footage' : 'layers', footage ? 0 : 2];
         if (job.shapeFile) output.push(1);
+        if (job.layout) output.push(0, 1);
         callback(rejectImport ? 'error\t导入失败' : output.join('\t'));
       }).catch(error => callback('error\t' + encodeURIComponent(error.message)));
     },
@@ -492,6 +618,7 @@ async function checkBridge() {
     assert.equal(destination.canTargetComp, true);
     assert.equal(destination.canConvertShapes, true);
     assert.equal(destination.canPreserveGroupMasks, true);
+    assert.equal(destination.canReadGroupMasks, true);
     assert.equal(destination.canLinkPsd, true);
     function submitSource(file, importAs, compId) {
       const query = new URLSearchParams({target: destination.token, name: '组', importAs});
@@ -585,6 +712,16 @@ async function checkBridge() {
     assert.equal((await submit(destination.token)).status, 400);
     await assert.rejects(fs.access(job.file), {code:'ENOENT'});
     await assert.rejects(fs.access(path.dirname(job.file)), {code:'ENOENT'});
+    await fs.writeFile(original, maskedPsd);
+    assert.equal((await submitSource(original, 'COMP')).status, 400);
+    await assert.rejects(fs.access(job.layout.donor), {code: 'ENOENT'});
+    await assert.rejects(fs.access(job.layout.maskFile), {code: 'ENOENT'});
+    rejectImport = false;
+    assert.equal((await submitSource(original, 'COMP')).status, 200);
+    await assert.rejects(fs.access(path.dirname(job.layout.donor)), {code: 'ENOENT'});
+    await fs.access(job.layout.maskFile);
+    stored.push(job.layout.maskFile);
+    assert.deepEqual(await fs.readFile(original), maskedPsd);
   } finally {
     await new Promise(resolve => server.stop(resolve));
     await fs.unlink(original);
@@ -613,10 +750,11 @@ async function checkNativeImport() {
     return options.importAs === modes.FOOTAGE ? {name: 'Group 170.psd'} : imported;
   }};
   const context = vm.createContext({app: {project, beginUndoGroup() {}, endUndoGroup() {}}, CompItem,
-  F2APhotoshopGroupMasks: {restore(comp, tag, limit) {
+  F2APhotoshopLayout: {prepare() { return {groups: {}}; }, capture() {}, apply() { return 1; }},
+  F2APhotoshopGroupMasks: {collect(comp, tag) {
     assert.equal(tag, groupMaskTag);
-    assert.equal(limit, 1);
-    calls.push(comp === existing ? 'restore current' : 'restore new');
+    assert.equal(comp, imported);
+    calls.push('read masks');
   }},
   File: class File { constructor(file) { this.fsName = file; } },
   ImportOptions: class ImportOptions {
@@ -642,17 +780,19 @@ async function checkNativeImport() {
     assert.deepEqual(calls.splice(0), [modes[mode], job.file, 'copy', 'remove']);
   }
   assert.match(host.receive({...job, groupMaskTag}), /^ok\t/);
-  assert.deepEqual(calls.splice(0), [modes.COMP_CROPPED_LAYERS, job.file, 'restore new', 'open']);
+  assert.deepEqual(calls.splice(0), [modes.COMP_CROPPED_LAYERS, job.file, 'read masks', 'open']);
   assert.match(host.receive({...job, groupMaskTag, compId: 12}), /^ok\t/);
-  assert.deepEqual(calls.splice(0), [modes.COMP_CROPPED_LAYERS, job.file, 'copy', 'restore current', 'remove']);
+  assert.deepEqual(calls.splice(0), [modes.COMP_CROPPED_LAYERS, job.file, 'read masks', 'copy', 'remove']);
   assert.equal(project.activeItem, existing);
 }
 
 async function checkGroupMattes() {
   const source = await fs.readFile(path.resolve(__dirname, '../host/photoshop/groupMasks.jsx'), 'utf8');
   class FootageItem {}
+  let next = 1;
   class CompItem {
     constructor(...layers) {
+      this.id = next++;
       this.layers = layers;
       for (const layer of layers) layer.comp = this;
       layers.add = footage => {
@@ -690,24 +830,21 @@ async function checkGroupMattes() {
   const outer = new Layer('Group', new CompItem(outerCarrier, inner));
   const existing = new Layer('Existing', new FootageItem());
   const comp = new CompItem(outer, existing);
-  const alpha = Symbol('ALPHA');
-  const context = vm.createContext({CompItem, FootageItem, TrackMatteType: {ALPHA: alpha}});
+  const masks = {};
+  const context = vm.createContext({CompItem, FootageItem, app: {project: {items: {addComp() { return new CompItem(); }}}}});
   vm.runInContext(source, context);
-  context.F2APhotoshopGroupMasks.restore(comp, groupMaskTag, 1);
-  assert.equal(comp.layer(1), outer.trackMatteLayer);
-  assert.equal(comp.layer(3), existing);
-  assert.equal(outer.source.layer(1), inner.trackMatteLayer);
+  context.F2APhotoshopGroupMasks.collect(comp, groupMaskTag, masks);
+  assert.equal(comp.layer(1), outer);
+  assert.equal(comp.layer(2), existing);
+  assert.equal(outer.source.layer(1), inner);
   assert.equal(inner.source.numLayers, 1);
   assert.equal(inner.source.layer(1), child);
-  assert.equal(outer.trackMatteLayer.parent, outer);
-  assert.equal(inner.trackMatteLayer.parent, undefined);
-  assert.equal(inner.trackMatteLayer.opacity.value, 0);
+  assert.equal(masks[inner.source.id].layer(1).opacity.value, 0);
   for (const [group, carrier] of [[inner, innerCarrier], [outer, outerCarrier]]) {
-    const matte = group.trackMatteLayer;
-    assert.equal(group.trackMatteType, alpha);
+    const matte = masks[group.source.id].layer(1);
+    assert.equal(group.trackMatteLayer, undefined);
     assert.equal(matte.source, carrier.source);
-    assert.equal(matte.enabled, false);
-    assert.equal(matte.outPoint, group.outPoint);
+    assert.equal(matte.enabled, true);
     assert.deepEqual(matte.position.value, carrier.position.value);
   }
 }
@@ -734,6 +871,8 @@ async function checkRestart() {
 
 (async () => {
   await checkSelection();
+  await checkLayerLayout();
+  await checkDistributedMasks();
   await checkLinkedLayers();
   await checkPanelSend();
   await checkGroupMaskStaging();
@@ -751,7 +890,8 @@ async function checkRestart() {
   assert.equal(photoshopManifest.entrypoints.find(entry => entry.id === 'photoshopToAe').label.default, displayName);
   for (const entry of ['photoshop/uxp/manifest.json', 'photoshop/uxp/transfer.js', 'photoshop/uxp/groupMasks.js',
     'photoshop/uxp/layerActions.js', 'photoshop/uxp/vectorLayers.js',
-    'client/photoshopShapes.js', 'host/photoshop/import.jsx', 'host/photoshop/sourceLinks.jsx',
+    'client/photoshopShapes.js', 'client/photoshopLayout.js', 'host/photoshop/import.jsx', 'host/photoshop/sourceLinks.jsx',
+    'host/photoshop/layerLayout.jsx',
     'host/photoshop/shapes.jsx', 'host/photoshop/groupMasks.jsx']) {
     assert.ok(files.includes(entry), entry);
   }

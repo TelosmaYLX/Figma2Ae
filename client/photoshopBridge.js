@@ -8,6 +8,7 @@ var crypto = require('crypto');
 var stream = require('stream');
 var pipeline = require('util').promisify(stream.pipeline);
 var filename = require('../host/figma/aeFilename.js');
+var photoshopLayout = require('./photoshopLayout.js');
 
 function send(res, status, value) {
   res.writeHead(status, {'Content-Type': 'application/json; charset=utf-8'});
@@ -62,10 +63,11 @@ function create(options) {
     loadScript('host/figma/aeShapeBuilder.jsx') + '} ' + loadScript('host/photoshop/shapes.jsx');
   var groupMasks = loadScript('host/photoshop/groupMasks.jsx');
   var sourceLinks = loadScript('host/photoshop/sourceLinks.jsx');
+  var layoutScript = loadScript('host/photoshop/layerLayout.jsx');
   function evaluate(call, expected, job) {
     return new Promise(function (resolve, reject) {
       var scripts = job ? (job.shapeFile ? shapes : '') + (job.groupMaskTag ? groupMasks : '') +
-        (job.selection ? sourceLinks : '') : '';
+        (job.selection ? sourceLinks : '') + (job.layout || job.groupMaskTag ? layoutScript : '') : '';
       options.evaluate(host + scripts + 'F2APhotoshop.' + call, function (output) {
         try {
           var fields = String(output || '').split('\t');
@@ -113,13 +115,23 @@ function create(options) {
     var name = (url.searchParams.get('name') || 'Photoshop').slice(0, 100);
     var assetName = filename(name, 'Photoshop', 100);
     busy = true;
-    var scratch, shapeFile, assetDir, asset, retained = false;
+    var scratch, shapeFile, assetDir, asset, donor, maskFile, keepMasks, retained = false;
     try {
       var destination = await target();
       var projectFile = destination.projectFile;
       if (targetToken(projectFile) !== token) throw new Error('AE 项目已切换，请重新发送。');
       if (useActiveComp && destination.id !== compId) {
         throw new Error('AE 当前合成已切换，请重新发送。');
+      }
+      var base = projectFile ? path.join(path.dirname(projectFile), 'Assets') :
+        (options.imageFolder() || path.join(process.env.LOCALAPPDATA || os.homedir(), 'F2A', 'Assets'));
+      var folder = path.join(base, 'Photoshop');
+      async function assetDirectory() {
+        if (!assetDir) {
+          await fsp.mkdir(folder, {recursive: true});
+          assetDir = await fsp.mkdtemp(path.join(folder, 'PSD-'));
+        }
+        return assetDir;
       }
       var job = {projectFile: projectFile, importAs: importAs};
       if (linked) {
@@ -138,18 +150,34 @@ function create(options) {
         }});
         await pipeline(req, measure, fs.createWriteStream(staging, {flags: 'wx'}));
         await checkPsd(staging);
-        var base = projectFile ? path.join(path.dirname(projectFile), 'Assets') :
-          (options.imageFolder() || path.join(process.env.LOCALAPPDATA || os.homedir(), 'F2A', 'Assets'));
-        var folder = path.join(base, 'Photoshop');
-        await fsp.mkdir(folder, {recursive: true});
         // AE names the imported item from the PSD. Keep the filename and isolate repeated sends.
-        assetDir = await fsp.mkdtemp(path.join(folder, 'PSD-'));
-        asset = path.join(assetDir, assetName + '.psd');
+        asset = path.join(await assetDirectory(), assetName + '.psd');
         await fsp.copyFile(staging, asset, fs.constants.COPYFILE_EXCL);
         job.file = asset;
       }
       if (compId) job.compId = compId;
       if (groupMaskTag) job.groupMaskTag = groupMaskTag;
+      if (importAs !== 'FOOTAGE') {
+        var layout = await photoshopLayout.readLayout(job.file);
+        var plan = layout && photoshopLayout.planLayout(layout);
+        if (plan && (plan.stacks.length || plan.masks.length || plan.ranges.length)) {
+          job.layout = {stacks: plan.stacks, ranges: plan.ranges, masks: []};
+          if (plan.offsets.length) {
+            if (!scratch) scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'f2a-ps-ae-'));
+            donor = path.join(scratch, 'layers.psd');
+            job.layout.donor = await photoshopLayout.writeDonor(job.file, scratch, plan.offsets);
+          }
+          if (plan.masks.length) {
+            if (!groupMaskTag) {
+              maskFile = path.join(await assetDirectory(), 'Masks-' + crypto.randomBytes(4).toString('hex') + '.psd');
+              await photoshopLayout.writeMasks(job.file, maskFile, layout, plan.masks);
+              job.layout.maskFile = maskFile;
+            }
+            job.layout.masks = plan.masks.map(m => ({key: 'M' + m.node.index, path: m.original,
+              independent: m.independent}));
+          }
+        }
+      }
       if (convertShapes) {
         var data;
         try { data = require('./photoshopShapes.js').readShapes(await fsp.readFile(staging)); }
@@ -162,6 +190,7 @@ function create(options) {
       }
       var result = await evaluate('receive(' + options.literal(job) + ')', 'ok', job);
       retained = true;
+      keepMasks = Number(result[5]) > 0;
       var importedName = decodeURIComponent(result[1]);
       if (result[2] === 'footage') return {ok: true, footage: importedName, mode: 'footage'};
       var reply = {ok: true, composition: importedName, mode: 'layers', layers: Number(result[3])};
@@ -169,8 +198,10 @@ function create(options) {
       return reply;
     } finally {
       if (asset && !retained) await fsp.unlink(asset).catch(logCleanupError);
-      if (assetDir && !retained) await fsp.rmdir(assetDir).catch(logCleanupError);
+      if (maskFile && !keepMasks) await fsp.unlink(maskFile).catch(logCleanupError);
+      if (assetDir && !(asset && retained) && !keepMasks) await fsp.rmdir(assetDir).catch(logCleanupError);
       if (scratch) {
+        if (donor) await fsp.unlink(donor).catch(logCleanupError);
         if (shapeFile) await fsp.unlink(shapeFile).catch(logCleanupError);
         await fsp.unlink(path.join(scratch, 'selection.psd')).catch(logCleanupError);
         await fsp.rmdir(scratch).catch(logCleanupError);
@@ -194,7 +225,8 @@ function create(options) {
       if (req.method === 'GET' && url.pathname === '/photoshop/target') {
         var destination = await target();
         send(res, 200, {id: destination.id, name: destination.name, token: targetToken(destination.projectFile),
-          importModes: IMPORT_MODES, canTargetComp: true, canConvertShapes: true, canPreserveGroupMasks: true, canLinkPsd: true});
+          importModes: IMPORT_MODES, canTargetComp: true, canConvertShapes: true, canPreserveGroupMasks: true,
+          canReadGroupMasks: true, canLinkPsd: true});
       } else if (req.method === 'POST' && url.pathname === '/photoshop/import') {
         send(res, 200, await receive(req, url));
       } else if (req.method === 'POST' && url.pathname === '/photoshop/import-source') {
