@@ -2,7 +2,7 @@
 
 const {app, action, constants, core} = require('photoshop');
 const {storage} = require('uxp');
-const {selectionTree, isolateCopy} = require('./selection.js');
+const {selectionTree, linkedSelection, isolateCopy} = require('./selection.js');
 const {stageGroupMasks} = require('./groupMasks.js');
 const {prepareVectorLayers} = require('./vectorLayers.js');
 
@@ -15,6 +15,18 @@ function selection() {
     document, ids: layers.map(layer => layer.id), groupCount: groups.length,
     name: layers.length === 1 ? layers[0].name : document.name.replace(/\.(psd|psb)$/i, ''),
   };
+}
+
+function originalPsd(current) {
+  const document = current?.document;
+  if (!document || document.cloudDocument) return '';
+  const file = document.path;
+  return typeof file === 'string' && /^(?:[a-z]:[\\/]|\/(?!\/)).*\.psd$/i.test(file) ? file : '';
+}
+
+function link(current, file) {
+  if (!current.document.saved) throw new Error('请先保存 PSD。');
+  return {file, selection: linkedSelection(current.document, current.ids)};
 }
 
 async function removeLayer(layer) {
@@ -56,4 +68,4 @@ async function stage(current, file, layered) {
   return groupMaskTag;
 }
 
-module.exports = {selection, stage};
+module.exports = {selection, originalPsd, link, stage};

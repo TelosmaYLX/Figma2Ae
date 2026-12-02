@@ -15,7 +15,42 @@ function send(res, status, value) {
 }
 
 var MAX_PSD_SIZE = 2 * 1024 * 1024 * 1024;
+var MAX_LINK_REQUEST = 2 * 1024 * 1024;
 var IMPORT_MODES = ['ACTIVE_COMP', 'FOOTAGE', 'COMP', 'COMP_CROPPED_LAYERS'];
+
+async function checkPsd(filePath) {
+  var file = await fsp.open(filePath, 'r');
+  var header = Buffer.alloc(26);
+  var result;
+  try { result = await file.read(header, 0, header.length, 0); }
+  finally { await file.close(); }
+  if (result.bytesRead < header.length) throw new Error('PSD 文件不完整。');
+  if (header.toString('ascii', 0, 4) !== '8BPS' || header.readUInt16BE(4) !== 1 ||
+      header.readUInt32BE(14) < 1 || header.readUInt32BE(14) > 30000 ||
+      header.readUInt32BE(18) < 1 || header.readUInt32BE(18) > 30000) throw new Error('PSD 画布无效或超出 AE 的尺寸范围。');
+}
+
+async function readSource(req) {
+  var chunks = [], size = 0;
+  for await (var chunk of req) {
+    size += chunk.length;
+    if (size > MAX_LINK_REQUEST) throw new Error('PSD 选区数据过大。');
+    chunks.push(chunk);
+  }
+  var source;
+  try { source = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
+  catch (error) { throw new Error('PSD 链接数据无效。'); }
+  if (!source || typeof source.file !== 'string' || !path.isAbsolute(source.file) ||
+      /^[\\/]{2}/.test(source.file) || path.extname(source.file).toLowerCase() !== '.psd' ||
+      !Array.isArray(source.selection) || !source.selection.length) throw new Error('PSD 链接数据无效。');
+  var stat = await fsp.stat(source.file).catch(function (error) {
+    if (error.code === 'ENOENT') throw new Error('找不到原 PSD。');
+    throw error;
+  });
+  if (!stat.isFile() || stat.size > MAX_PSD_SIZE) throw new Error('原 PSD 文件无效或超出支持范围。');
+  await checkPsd(source.file);
+  return source;
+}
 
 function create(options) {
   var busy = false;
@@ -26,9 +61,12 @@ function create(options) {
   var shapes = 'if (typeof AEShapeBuilder === "undefined" || !AEShapeBuilder.addShapeGroup) {' +
     loadScript('host/figma/aeShapeBuilder.jsx') + '} ' + loadScript('host/photoshop/shapes.jsx');
   var groupMasks = loadScript('host/photoshop/groupMasks.jsx');
-  function evaluate(call, expected, loadShapes, loadGroupMasks) {
+  var sourceLinks = loadScript('host/photoshop/sourceLinks.jsx');
+  function evaluate(call, expected, job) {
     return new Promise(function (resolve, reject) {
-      options.evaluate(host + (loadShapes ? shapes : '') + (loadGroupMasks ? groupMasks : '') + 'F2APhotoshop.' + call, function (output) {
+      var scripts = job ? (job.shapeFile ? shapes : '') + (job.groupMaskTag ? groupMasks : '') +
+        (job.selection ? sourceLinks : '') : '';
+      options.evaluate(host + scripts + 'F2APhotoshop.' + call, function (output) {
         try {
           var fields = String(output || '').split('\t');
           if (fields[0] === 'error') throw new Error(decodeURIComponent(fields[1]));
@@ -44,12 +82,16 @@ function create(options) {
     return {id: Number(fields[1]), name: decodeURIComponent(fields[2]), projectFile: decodeURIComponent(fields[3])};
   }
 
-  async function receive(req, url) {
+  async function receive(req, url, linked) {
     if (busy) throw new Error('正在导入 Photoshop 图层，请稍候。');
-    if (req.headers['content-type'] !== 'application/octet-stream') throw new Error('请发送分层 PSD。');
+    var contentType = (req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+    if (contentType !== (linked ? 'application/json' : 'application/octet-stream')) {
+      throw new Error(linked ? 'PSD 链接数据无效。' : '请发送分层 PSD。');
+    }
     var size = req.headers['content-length'];
-    if (size != null && (!Number.isSafeInteger(Number(size)) || Number(size) < 26 || Number(size) > MAX_PSD_SIZE)) {
-      throw new Error('PSD 文件大小超出支持范围。');
+    if (size != null && (!Number.isSafeInteger(Number(size)) ||
+        Number(size) < (linked ? 1 : 26) || Number(size) > (linked ? MAX_LINK_REQUEST : MAX_PSD_SIZE))) {
+      throw new Error(linked ? 'PSD 选区数据大小超出支持范围。' : 'PSD 文件大小超出支持范围。');
     }
     var token = url.searchParams.get('target');
     if (!token || !/^[0-9a-f]{64}$/.test(token)) {
@@ -57,9 +99,9 @@ function create(options) {
     }
     var importAs = url.searchParams.get('importAs');
     if (importAs === null) importAs = 'COMP_CROPPED_LAYERS';
-    if (IMPORT_MODES.indexOf(importAs) === -1) throw new Error('PSD 导入方式无效。');
-    var convertShapes = importAs !== 'FOOTAGE' && url.searchParams.get('convertShapes') === '1';
-    var groupMaskTag = importAs !== 'FOOTAGE' && url.searchParams.get('groupMaskTag');
+    if (IMPORT_MODES.indexOf(importAs) === -1 || (linked && importAs === 'FOOTAGE')) throw new Error('PSD 导入方式无效。');
+    var convertShapes = !linked && importAs !== 'FOOTAGE' && url.searchParams.get('convertShapes') === '1';
+    var groupMaskTag = !linked && importAs !== 'FOOTAGE' && url.searchParams.get('groupMaskTag');
     if (groupMaskTag && !/^F2A_Mask_[1-9][0-9]{0,5}_[a-z0-9]{1,40}$/.test(groupMaskTag)) {
       throw new Error('Photoshop 组蒙版数据无效。');
     }
@@ -79,32 +121,33 @@ function create(options) {
       if (useActiveComp && destination.id !== compId) {
         throw new Error('AE 当前合成已切换，请重新发送。');
       }
-      scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'f2a-ps-ae-'));
-      var staging = path.join(scratch, 'selection.psd');
-      var bytes = 0;
-      var measure = new stream.Transform({transform: function (chunk, encoding, done) {
-        bytes += chunk.length;
-        if (bytes > MAX_PSD_SIZE) done(new Error('PSD 文件大小超出支持范围。'));
-        else done(null, chunk);
-      }});
-      await pipeline(req, measure, fs.createWriteStream(staging, {flags: 'wx'}));
-      if (bytes < 26) throw new Error('PSD 文件不完整。');
-      var header = Buffer.alloc(26);
-      var file = await fsp.open(staging, 'r');
-      try { await file.read(header, 0, header.length, 0); }
-      finally { await file.close(); }
-      if (header.toString('ascii', 0, 4) !== '8BPS' || header.readUInt16BE(4) !== 1 ||
-          header.readUInt32BE(14) < 1 || header.readUInt32BE(14) > 30000 ||
-          header.readUInt32BE(18) < 1 || header.readUInt32BE(18) > 30000) throw new Error('PSD 画布无效或超出 AE 的尺寸范围。');
-      var base = projectFile ? path.join(path.dirname(projectFile), 'Assets') :
-        (options.imageFolder() || path.join(process.env.LOCALAPPDATA || os.homedir(), 'F2A', 'Assets'));
-      var folder = path.join(base, 'Photoshop');
-      await fsp.mkdir(folder, {recursive: true});
-      // AE names the imported item from the PSD. Keep the filename and isolate repeated sends.
-      assetDir = await fsp.mkdtemp(path.join(folder, 'PSD-'));
-      asset = path.join(assetDir, assetName + '.psd');
-      await fsp.copyFile(staging, asset, fs.constants.COPYFILE_EXCL);
-      var job = {file: asset, projectFile: projectFile, importAs: importAs};
+      var job = {projectFile: projectFile, importAs: importAs};
+      if (linked) {
+        var source = await readSource(req);
+        job.file = source.file;
+        job.selection = source.selection;
+        job.name = assetName;
+      } else {
+        scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'f2a-ps-ae-'));
+        var staging = path.join(scratch, 'selection.psd');
+        var bytes = 0;
+        var measure = new stream.Transform({transform: function (chunk, encoding, done) {
+          bytes += chunk.length;
+          if (bytes > MAX_PSD_SIZE) done(new Error('PSD 文件大小超出支持范围。'));
+          else done(null, chunk);
+        }});
+        await pipeline(req, measure, fs.createWriteStream(staging, {flags: 'wx'}));
+        await checkPsd(staging);
+        var base = projectFile ? path.join(path.dirname(projectFile), 'Assets') :
+          (options.imageFolder() || path.join(process.env.LOCALAPPDATA || os.homedir(), 'F2A', 'Assets'));
+        var folder = path.join(base, 'Photoshop');
+        await fsp.mkdir(folder, {recursive: true});
+        // AE names the imported item from the PSD. Keep the filename and isolate repeated sends.
+        assetDir = await fsp.mkdtemp(path.join(folder, 'PSD-'));
+        asset = path.join(assetDir, assetName + '.psd');
+        await fsp.copyFile(staging, asset, fs.constants.COPYFILE_EXCL);
+        job.file = asset;
+      }
       if (compId) job.compId = compId;
       if (groupMaskTag) job.groupMaskTag = groupMaskTag;
       if (convertShapes) {
@@ -117,7 +160,7 @@ function create(options) {
           job.shapeFile = shapeFile;
         }
       }
-      var result = await evaluate('receive(' + options.literal(job) + ')', 'ok', !!shapeFile, !!groupMaskTag);
+      var result = await evaluate('receive(' + options.literal(job) + ')', 'ok', job);
       retained = true;
       var importedName = decodeURIComponent(result[1]);
       if (result[2] === 'footage') return {ok: true, footage: importedName, mode: 'footage'};
@@ -151,9 +194,11 @@ function create(options) {
       if (req.method === 'GET' && url.pathname === '/photoshop/target') {
         var destination = await target();
         send(res, 200, {id: destination.id, name: destination.name, token: targetToken(destination.projectFile),
-          importModes: IMPORT_MODES, canTargetComp: true, canConvertShapes: true, canPreserveGroupMasks: true});
+          importModes: IMPORT_MODES, canTargetComp: true, canConvertShapes: true, canPreserveGroupMasks: true, canLinkPsd: true});
       } else if (req.method === 'POST' && url.pathname === '/photoshop/import') {
         send(res, 200, await receive(req, url));
+      } else if (req.method === 'POST' && url.pathname === '/photoshop/import-source') {
+        send(res, 200, await receive(req, url, true));
       } else send(res, 404, {error: '接口不存在。'});
     } catch (error) { if (!res.destroyed) send(res, 400, {error: error.message}); }
   };

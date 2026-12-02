@@ -14,6 +14,31 @@ function selectionTree(document, ids) {
   return tree;
 }
 
+function linkedSelection(document, ids) {
+  function describe(layers, tree) {
+    const entries = [];
+    let clipping = [];
+    for (let i = 0; i < layers.length; i++) {
+      const layer = layers[i], node = tree[i];
+      const entry = {name: layer.name};
+      if (layer.kind === 'group') entry.group = true;
+      if (layer.isBackgroundLayer) entry.background = true;
+      if (node.selected) entry.selected = true;
+      else if (node.keep) entry.children = describe(layer.layers, node.children);
+      if (layer.isClippingMask) {
+        clipping.push(entry);
+      } else if (clipping.length) {
+        clipping.push(entry);
+        entries.push({name: entry.name, background: entry.background, clipping});
+        clipping = [];
+      } else entries.push(entry);
+    }
+    return entries.concat(clipping);
+  }
+
+  return describe(document.layers, selectionTree(document, ids));
+}
+
 async function isolateCopy(layers, tree, edits, ancestor = null) {
   const copy = Array.from(layers);
   if (copy.length !== tree.length) throw new Error('无法复制 Photoshop 图层结构。');
@@ -37,4 +62,4 @@ async function isolateCopy(layers, tree, edits, ancestor = null) {
   }
 }
 
-module.exports = {selectionTree, isolateCopy};
+module.exports = {selectionTree, linkedSelection, isolateCopy};

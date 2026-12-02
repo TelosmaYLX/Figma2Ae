@@ -29,13 +29,26 @@ var F2APhotoshop = (function () {
         return ids;
     }
 
-    function removeImportedItems(project, previousIds) {
+    function removeImportedItems(project, previousIds, kept) {
         var items = [];
         for (var i = 1; i <= project.numItems; i++) {
             var item = project.item(i);
-            if (!previousIds[item.id]) items.push(item);
+            if (!previousIds[item.id] && (!kept || !kept[item.id])) items.push(item);
         }
         for (var j = items.length - 1; j >= 0; j--) if (isValid(items[j])) items[j].remove();
+    }
+
+    function removeUnusedSourceItems(project, comp, previousIds) {
+        var kept = {};
+        function retain(item) {
+            if (!item || item === project.rootFolder || previousIds[item.id] || kept[item.id]) return;
+            kept[item.id] = true;
+            retain(item.parentFolder);
+            if (!(item instanceof CompItem)) return;
+            for (var i = 1; i <= item.numLayers; i++) retain(item.layer(i).source);
+        }
+        retain(comp);
+        removeImportedItems(project, previousIds, kept);
     }
 
     function fitDuration(comp, duration) {
@@ -86,9 +99,17 @@ var F2APhotoshop = (function () {
         }
     }
 
-    function appendLayers(source, destination, job, cropped) {
-        var count = source.numLayers;
-        if (!count) throw Error('PSD 没有可导入的图层。');
+    function prepareLayers(source, job, cropped, project, previousIds) {
+        if (job.selection) {
+            F2APhotoshopSourceLinks.retain(source, job.selection);
+            removeUnusedSourceItems(project, source, previousIds);
+            return;
+        }
+        removeFullCompMasks(source, {});
+        return convertShapes(source, job.shapeFile, cropped);
+    }
+
+    function appendLayers(source, destination, job, cropped, project, previousIds) {
         var before = destination.numLayers;
         var selected = destination.selectedLayers, selectedIndices = [];
         var shapes;
@@ -96,8 +117,9 @@ var F2APhotoshop = (function () {
         // Start the undo group after importFile, which manages its own undo history.
         app.beginUndoGroup('添加 Photoshop 图层');
         try {
-            removeFullCompMasks(source, {});
-            shapes = convertShapes(source, job.shapeFile, cropped);
+            shapes = prepareLayers(source, job, cropped, project, previousIds);
+            var count = source.numLayers;
+            if (!count) throw Error('PSD 没有可导入的图层。');
             fitDuration(source, destination.duration);
             // With an AE layer selected, copyToComp can insert above it instead of at the top.
             for (var n = 0; n < selectedIndices.length; n++) destination.layer(selectedIndices[n]).selected = false;
@@ -145,20 +167,21 @@ var F2APhotoshop = (function () {
             if (!destination || destination.id !== job.compId) return reply('error', 'AE 当前合成已切换，请重新发送。');
         }
         try {
-            var options = new ImportOptions(new File(job.file));
+            var file = job.selection ? File.encode(job.file.replace(/\\/g, '/')) : job.file;
+            var options = new ImportOptions(new File(file));
             var mode = ImportAsType[legacyActiveComp ? 'COMP_CROPPED_LAYERS' : (job.importAs || 'COMP_CROPPED_LAYERS')];
             if (!mode || !options.canImportAs(mode)) throw Error('AE 无法按所选方式导入 PSD。');
             options.importAs = mode;
             if (mode !== ImportAsType.FOOTAGE) previousIds = projectItemIds(project);
             var item = project.importFile(options);
             var cropped = mode === ImportAsType.COMP_CROPPED_LAYERS;
-            if (destination) return appendLayers(item, destination, job, cropped);
+            if (destination) return appendLayers(item, destination, job, cropped, project, previousIds);
             if (mode === ImportAsType.FOOTAGE) return reply('ok', item.name, 'footage');
             var shapes;
             app.beginUndoGroup('处理 Photoshop 图层');
             try {
-                removeFullCompMasks(item, {});
-                shapes = convertShapes(item, job.shapeFile, cropped);
+                shapes = prepareLayers(item, job, cropped, project, previousIds);
+                if (job.selection) item.name = job.name;
                 if (job.groupMaskTag) F2APhotoshopGroupMasks.restore(item, job.groupMaskTag, item.numLayers);
             }
             finally { app.endUndoGroup(); }

@@ -10,7 +10,7 @@ const {once} = require('node:events');
 const {create} = require('../client/photoshopBridge.js');
 const {start} = require('../client/mkBridgeServer.js');
 const {writePsd} = require('../scripts/psd/ag-psd.cjs');
-const {selectionTree, isolateCopy} = require('../photoshop/uxp/selection.js');
+const {selectionTree, linkedSelection, isolateCopy} = require('../photoshop/uxp/selection.js');
 const photoshopManifest = require('../photoshop/uxp/manifest.json');
 const {files} = require('../scripts/package-dist.cjs');
 const activeCompMode = 'ACTIVE_COMP';
@@ -74,20 +74,70 @@ async function checkSelection() {
   assert.deepEqual(await stage([21, 15, 13, 11]), [11, 13, 15, 21]);
 }
 
+async function checkLinkedLayers() {
+  class CompItem {
+    constructor(id, layers) {
+      this.id = id;
+      this.layers = layers;
+      this.selectedLayers = [];
+      for (const layer of layers) layer.comp = this;
+    }
+    get numLayers() { return this.layers.length; }
+    layer(index) { return this.layers[index - 1]; }
+  }
+  class Layer {
+    constructor(name, source, preserveTransparency = false) {
+      Object.assign(this, {name, source, preserveTransparency});
+    }
+    get index() { return this.comp.layers.indexOf(this) + 1; }
+    remove() { this.comp.layers.splice(this.index - 1, 1); }
+    moveToBeginning() { this.remove(); this.comp.layers.unshift(this); }
+    copyToComp(comp) {
+      const copy = new Layer(this.name, this.source, this.preserveTransparency);
+      copy.comp = comp;
+      comp.layers.unshift(copy);
+    }
+  }
+  const file = {name: '原 PSD'}, other = {name: '同名但未选中'};
+  const group = new CompItem(2, [new Layer('同名', other), new Layer('同名', file)]);
+  const clip = new CompItem(3, [new Layer('剪贴', file, true), new Layer('底层', other)]);
+  const root = new CompItem(1, [
+    new Layer('顶层', file), new Layer('底层', clip), new Layer('组', group), new Layer('背景', other),
+  ]);
+  const document = {layers: [
+    {id: 1, name: '顶层'}, {id: 2, name: '剪贴', isClippingMask: true}, {id: 3, name: '底层'},
+    {id: 4, name: '组', kind: 'group', layers: [{id: 5, name: '同名'}, {id: 6, name: '同名'}]},
+    {id: 7, name: 'Background', isBackgroundLayer: true},
+  ]};
+  const vmContext = vm.createContext({CompItem});
+  vm.runInContext(await fs.readFile(path.resolve(__dirname, '../host/photoshop/sourceLinks.jsx'), 'utf8'), vmContext);
+  const layout = linkedSelection(document, [1, 2, 6]);
+  vmContext.F2APhotoshopSourceLinks.retain(root, layout);
+  assert.deepEqual(root.layers.map(layer => layer.name), ['顶层', '剪贴', '同名']);
+  assert.ok(root.layers.every(layer => layer.source === file));
+  assert.equal(root.layer(2).preserveTransparency, false);
+}
+
 async function checkPanelSend() {
   const source = await fs.readFile(path.resolve(__dirname, '../photoshop/uxp/main.js'), 'utf8');
+  const {originalPsd, link} = await loadUxpModule('transfer.js', {
+    photoshop: {}, uxp: {}, './selection.js': {linkedSelection}, './groupMasks.js': {}, './vectorLayers.js': {},
+  });
   const receiver = {id: 0, name: '', token: 'scene', canTargetComp: true, canConvertShapes: true, canPreserveGroupMasks: true};
-  const posts = [];
+  const posts = [], sourcePosts = [];
   let stagingError;
   let current;
+  let copies = 0;
   const controls = {};
-  for (const id of ['send', 'target', 'selection', 'result', 'layer-size-field', 'convert-shapes']) {
+  for (const id of ['send', 'target', 'selection', 'result', 'layer-size-field', 'link-source', 'convert-shapes']) {
     controls[id] = {
       addEventListener(event, handler) { this[event] = handler; },
       setAttribute(name) { this[name] = true; },
       removeAttribute(name) { this[name] = false; },
     };
   }
+  const linkOption = controls['link-source'];
+  linkOption.checked = true;
   function radios(...values) {
     return values.map((value, index) => ({value, checked: index === 0,
       addEventListener(event, handler) { this[event] = handler; },
@@ -109,14 +159,16 @@ async function checkPanelSend() {
       if (id === 'uxp') return {
         entrypoints: {setup() {}},
         storage: {formats: {binary: 'binary'}, localFileSystem: {
-          getTemporaryFolder: async () => ({createFile: async () => file}),
+          getTemporaryFolder: async () => ({createFile: async () => { copies++; return file; }}),
         }},
       };
       assert.equal(id, './transfer.js');
       return {
+        originalPsd,
+        link,
         selection: () => current,
         async stage() {
-          assert.ok([...destinations, ...sizes, controls['convert-shapes']].every(option => option.disabled));
+          assert.ok([...destinations, ...sizes, linkOption, controls['convert-shapes']].every(option => option.disabled));
           if (stagingError) throw stagingError;
           return '';
         },
@@ -124,7 +176,12 @@ async function checkPanelSend() {
     },
     async fetch(url, options) {
       if (!options.method) return {ok: true, json: async () => receiver};
-      const query = new URL(url).searchParams;
+      const {pathname, searchParams: query} = new URL(url);
+      if (pathname === '/photoshop/import-source') {
+        assert.equal(options.headers['Content-Type'], 'application/json');
+        sourcePosts.push({query, body: JSON.parse(options.body)});
+        return {ok: true, json: async () => ({composition: receiver.name})};
+      }
       posts.push(query);
       return {ok: true, json: async () => ({composition: query.has('compId') ? receiver.name : '组'})};
     },
@@ -174,8 +231,49 @@ async function checkPanelSend() {
   await controls.send.click();
   assert.equal(controls.result.textContent, stagingError);
   assert.equal(controls.send.disabled, false);
-  assert.ok([...destinations, ...sizes, controls['convert-shapes']].every(option => !option.disabled));
+  assert.ok([...destinations, ...sizes, linkOption, controls['convert-shapes']].every(option => !option.disabled));
   assert.equal(posts.length, 3);
+
+  const document = {name: '原稿.psd', path: 'C:/Design/原稿.psd', saved: true,
+    layers: [{id: 2, kind: 'pixel', name: '其他'}, {id: 1, kind: 'group', name: '组'}]};
+  current.document = document;
+  await vm.runInContext('refresh()', context);
+  assert.equal(linkOption.hidden, true); // Older AE panels still accept the staged copy.
+
+  stagingError = null;
+  receiver.canLinkPsd = true;
+  await vm.runInContext('refresh()', context);
+  choose(destinations, 'current');
+  assert.equal(linkOption.hidden, false);
+  assert.equal(controls['convert-shapes'].disabled, true);
+  const previousCopies = copies;
+  await controls.send.click();
+  assert.equal(copies, previousCopies);
+  assert.equal(sourcePosts.length, 1);
+  assert.equal(sourcePosts[0].query.get('compId'), '12');
+  assert.equal(sourcePosts[0].query.get('importAs'), 'COMP');
+  assert.deepEqual(sourcePosts[0].body, {file: document.path,
+    selection: [{name: '其他'}, {name: '组', group: true, selected: true}]});
+
+  document.saved = false;
+  await controls.send.click();
+  assert.equal(controls.result.textContent, '请先保存 PSD。');
+  assert.equal(sourcePosts.length, 1);
+  assert.equal(copies, previousCopies);
+  linkOption.checked = false;
+  linkOption.change();
+  assert.equal(controls['convert-shapes'].disabled, false);
+  await controls.send.click();
+  assert.equal(copies, previousCopies + 1);
+  assert.equal(sourcePosts.length, 1);
+
+  linkOption.checked = true;
+  document.cloudDocument = true;
+  choose(destinations, 'new');
+  assert.equal(linkOption.hidden, true);
+  await controls.send.click();
+  assert.equal(copies, previousCopies + 2);
+  assert.equal(sourcePosts.length, 1);
 }
 
 async function checkGroupMaskStaging() {
@@ -342,6 +440,9 @@ async function checkBridge() {
   psd.writeUInt32BE(80, 14);
   psd.writeUInt32BE(90, 18);
   const vector = vectorPsd();
+  const original = path.join(scratch, '原稿 %20.psd');
+  const selection = [{name: '背景'}, {name: '组', group: true, selected: true}];
+  await fs.writeFile(original, psd);
   let job, rejectImport = false;
   const stored = [];
   const server = start({port: 0, onPhotoshop: create({
@@ -355,6 +456,7 @@ async function checkBridge() {
       fs.readFile(job.file).then(async bytes => {
         assert.deepEqual(bytes, job.shapeFile ? vector : psd);
         assert.equal(script.includes('host/photoshop/groupMasks.jsx'), !!job.groupMaskTag);
+        assert.equal(script.includes('host/photoshop/sourceLinks.jsx'), !!job.selection);
         if (job.shapeFile) {
           assert.match(script, /host\/photoshop\/shapes\.jsx/);
           const data = JSON.parse(await fs.readFile(job.shapeFile, 'utf8'));
@@ -390,6 +492,15 @@ async function checkBridge() {
     assert.equal(destination.canTargetComp, true);
     assert.equal(destination.canConvertShapes, true);
     assert.equal(destination.canPreserveGroupMasks, true);
+    assert.equal(destination.canLinkPsd, true);
+    function submitSource(file, importAs, compId) {
+      const query = new URLSearchParams({target: destination.token, name: '组', importAs});
+      if (compId !== undefined) query.set('compId', compId);
+      return fetch(url + '/import-source?' + query, {
+        method: 'POST', headers: {...headers, 'Content-Type': 'application/json'},
+        body: JSON.stringify({file, selection}),
+      });
+    }
     function submit(target, importAs, compId, asShapes = false, maskTag) {
       const query = new URLSearchParams({target, name: '组: 组合'});
       if (importAs !== undefined) query.set('importAs', importAs);
@@ -416,6 +527,24 @@ async function checkBridge() {
     assert.match((await switchedComp.json()).error, /当前合成已切换/);
     assert.equal(job, undefined);
     context.compId = destination.id;
+    const folder = path.join(scratch, 'Assets', 'Photoshop');
+    assert.equal((await submitSource('relative.psd', 'COMP')).status, 400);
+    assert.equal((await submitSource(path.join(scratch, 'missing.psd'), 'COMP')).status, 400);
+    assert.equal((await submitSource(original, 'FOOTAGE')).status, 400);
+    assert.equal(job, undefined);
+    for (const [importAs, compId] of [['COMP', undefined], ['COMP_CROPPED_LAYERS', destination.id]]) {
+      const linked = await submitSource(original, importAs, compId);
+      assert.equal(linked.status, 200);
+      assert.equal((await linked.json()).composition, compId ? context.compName : '组');
+      const expected = {file: original, projectFile, importAs, name: '组', selection};
+      if (compId) expected.compId = compId;
+      assert.deepEqual(job, expected);
+    }
+    await assert.rejects(fs.access(folder), {code:'ENOENT'});
+    rejectImport = true;
+    assert.equal((await submitSource(original, 'COMP')).status, 400);
+    assert.deepEqual(await fs.readFile(original), psd);
+    rejectImport = false;
     for (const importAs of [activeCompMode, 'COMP', 'COMP_CROPPED_LAYERS']) {
       const added = await submit(destination.token, importAs, destination.id);
       stored.push(job.file);
@@ -428,7 +557,6 @@ async function checkBridge() {
     const layered = {ok: true, composition: '组', mode: 'layers', layers: 2};
     assert.deepEqual(await response.json(), layered);
     assert.deepEqual(job, {file: delivered, projectFile, importAs: 'COMP_CROPPED_LAYERS'});
-    const folder = path.join(scratch, 'Assets', 'Photoshop');
     assert.equal(path.dirname(path.dirname(delivered)), folder);
     assert.doesNotMatch(path.basename(delivered), /:/);
     assert.equal(path.basename(delivered), '组_ 组合.psd');
@@ -459,6 +587,7 @@ async function checkBridge() {
     await assert.rejects(fs.access(path.dirname(job.file)), {code:'ENOENT'});
   } finally {
     await new Promise(resolve => server.stop(resolve));
+    await fs.unlink(original);
     for (const file of stored) {
       await fs.unlink(file);
       await fs.rmdir(path.dirname(file));
@@ -605,6 +734,7 @@ async function checkRestart() {
 
 (async () => {
   await checkSelection();
+  await checkLinkedLayers();
   await checkPanelSend();
   await checkGroupMaskStaging();
   await checkCoveringGroupClip();
@@ -621,9 +751,10 @@ async function checkRestart() {
   assert.equal(photoshopManifest.entrypoints.find(entry => entry.id === 'photoshopToAe').label.default, displayName);
   for (const entry of ['photoshop/uxp/manifest.json', 'photoshop/uxp/transfer.js', 'photoshop/uxp/groupMasks.js',
     'photoshop/uxp/layerActions.js', 'photoshop/uxp/vectorLayers.js',
-    'client/photoshopShapes.js', 'host/photoshop/import.jsx', 'host/photoshop/shapes.jsx', 'host/photoshop/groupMasks.jsx']) {
+    'client/photoshopShapes.js', 'host/photoshop/import.jsx', 'host/photoshop/sourceLinks.jsx',
+    'host/photoshop/shapes.jsx', 'host/photoshop/groupMasks.jsx']) {
     assert.ok(files.includes(entry), entry);
   }
   assert.ok(files.every(entry => !entry.startsWith('photoshop/sdk/')));
-  console.log('PASS: Photoshop selection, PSD import, group mattes, vector paths and bridge restart');
+  console.log('PASS: Photoshop selection, original PSD links, PSD import, group mattes, vector paths and bridge restart');
 })().catch(error => { console.error(error); process.exitCode = 1; });

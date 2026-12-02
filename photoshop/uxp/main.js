@@ -1,7 +1,7 @@
 'use strict';
 
 const {entrypoints, storage} = require('uxp');
-const {selection, stage} = require('./transfer.js');
+const {selection, originalPsd, link, stage} = require('./transfer.js');
 const base = 'http://localhost:7365/photoshop';
 
 const sendButton = document.getElementById('send');
@@ -11,6 +11,7 @@ const result = document.getElementById('result');
 const destinationOptions = Array.from(document.querySelectorAll('#destination input'));
 const layerSizeField = document.getElementById('layer-size-field');
 const layerSizeOptions = Array.from(document.querySelectorAll('#layer-size input'));
+const linkOption = document.getElementById('link-source');
 const shapeOption = document.getElementById('convert-shapes');
 let timer;
 let busy = false;
@@ -33,7 +34,7 @@ function choice(options) {
 }
 
 function setOptionsDisabled(disabled) {
-  for (const option of [...destinationOptions, ...layerSizeOptions, shapeOption]) option.disabled = disabled;
+  for (const option of [...destinationOptions, ...layerSizeOptions, linkOption, shapeOption]) option.disabled = disabled;
 }
 
 function updateSelection() {
@@ -48,6 +49,10 @@ function updateSelection() {
   const useActiveComp = destination === 'current';
   if (destination === 'footage') layerSizeField.setAttribute('hidden', '');
   else layerSizeField.removeAttribute('hidden');
+  const canLink = destination !== 'footage' && target?.canLinkPsd && originalPsd(current);
+  if (canLink) linkOption.removeAttribute('hidden');
+  else linkOption.setAttribute('hidden', '');
+  shapeOption.disabled = busy || !!(canLink && linkOption.checked);
   if (target) {
     targetLabel.textContent = !useActiveComp ? 'AE 已连接' :
       target.id ? '目标合成「' + target.name + '」' : '请在 AE 打开目标合成。';
@@ -74,6 +79,7 @@ async function refresh() {
 }
 
 for (const option of destinationOptions) option.addEventListener('change', updateSelection);
+linkOption.addEventListener('change', updateSelection);
 sendButton.addEventListener('click', async () => {
   if (sendButton.disabled) return;
   const current = selection();
@@ -82,23 +88,32 @@ sendButton.addEventListener('click', async () => {
   const destination = choice(destinationOptions);
   const importAs = destination === 'footage' ? 'FOOTAGE' : choice(layerSizeOptions);
   const compId = destination === 'current' ? receiver.id : 0;
-  const convertShapes = destination !== 'footage' && shapeOption.checked;
+  const source = destination !== 'footage' && receiver.canLinkPsd && linkOption.checked && originalPsd(current);
+  const convertShapes = !source && destination !== 'footage' && shapeOption.checked;
   let file;
   busy = sendButton.disabled = true;
   setOptionsDisabled(true);
   result.textContent = '正在发送图层…';
   try {
-    const temporary = await storage.localFileSystem.getTemporaryFolder();
-    file = await temporary.createFile('f2a-' + Date.now() + '.psd');
-    const groupMaskTag = await stage(current, file, importAs !== 'FOOTAGE');
-    if (groupMaskTag && !receiver.canPreserveGroupMasks) throw new Error('请更新并刷新 AE 的 F2A 面板。');
-    let query = '/import?target=' + receiver.token + '&name=' + encodeURIComponent(current.name) + '&importAs=' + importAs;
+    let query = (source ? '/import-source' : '/import') + '?target=' + receiver.token +
+      '&name=' + encodeURIComponent(current.name) + '&importAs=' + importAs;
     if (compId) query += '&compId=' + compId;
-    if (convertShapes) query += '&convertShapes=1';
-    if (groupMaskTag) query += '&groupMaskTag=' + groupMaskTag;
+    let contentType, body;
+    if (source) {
+      contentType = 'application/json';
+      body = JSON.stringify(link(current, source));
+    } else {
+      const temporary = await storage.localFileSystem.getTemporaryFolder();
+      file = await temporary.createFile('f2a-' + Date.now() + '.psd');
+      const groupMaskTag = await stage(current, file, importAs !== 'FOOTAGE');
+      if (groupMaskTag && !receiver.canPreserveGroupMasks) throw new Error('请更新并刷新 AE 的 F2A 面板。');
+      if (convertShapes) query += '&convertShapes=1';
+      if (groupMaskTag) query += '&groupMaskTag=' + groupMaskTag;
+      contentType = 'application/octet-stream';
+      body = await file.read({format: storage.formats.binary});
+    }
     const data = await request(query, {
-      method: 'POST', headers: {'Content-Type': 'application/octet-stream'},
-      body: await file.read({format: storage.formats.binary}),
+      method: 'POST', headers: {'Content-Type': contentType}, body,
     });
     const imported = (compId ? '已添加到「' : '已导入「') + (data.footage || data.composition) + '」';
     result.textContent = convertShapes ? imported + (data.shapes ? ' · ' + data.shapes + ' 个形状' : ' · 无可转换形状') : imported;
