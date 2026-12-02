@@ -73,19 +73,24 @@ var F2AAeToolsHost = (function () {
     widgets.pixelSquareRadio.value = true;
     findControl("tabNewbie").visible = false;
 
-    var anchorActions = widgets.btnAnchorExtract.parent;
-    var previousSiblings = anchorActions.parent.children;
-    for (var i = 0; i < previousSiblings.length; i++) {
-      if (previousSiblings[i] === anchorActions) {
-        previousSiblings.splice(i, 1);
-        break;
+    function moveRow(node, target) {
+      var siblings = node.parent.children;
+      for (var i = 0; i < siblings.length; i++) {
+        if (siblings[i] === node) {
+          siblings.splice(i, 1);
+          break;
+        }
       }
+      node.parent = target;
+      node.orientation = "row";
+      target.children.push(node);
     }
-    var exportTools = findControl("panel1");
-    anchorActions.parent = exportTools;
-    anchorActions.orientation = "row";
-    exportTools.children.push(anchorActions);
+
+    moveRow(widgets.btnAnchorExtract.parent, findControl("panel1"));
     findControl("panelAnchorHelper").visible = false;
+
+    moveRow(widgets.spriteMarkerButton.parent, findControl("panel2"));
+    widgets.spriteMarkerButtonNewbie.parent.visible = false;
 
     function describe(node) {
       var children = [];

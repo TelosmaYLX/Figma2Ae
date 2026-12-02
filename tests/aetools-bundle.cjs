@@ -17,6 +17,8 @@ function check(script, version) {
   let activeItem = null;
   const alerts = [];
   function CompItem() {}
+  function AVLayer(init) { Object.assign(this, init); }
+  function MarkerValue(comment) { this.comment = comment; }
   class ExtendScriptError extends Error {
     constructor(message) {
       super(message);
@@ -35,6 +37,8 @@ function check(script, version) {
     _pyvalue: undefined,
     File,
     CompItem,
+    AVLayer,
+    MarkerValue,
     Error: ExtendScriptError,
     app: {
       project: { get activeItem() { projectReads++; return activeItem; } },
@@ -53,12 +57,20 @@ function check(script, version) {
   const controls = node => [node, ...node.children.flatMap(controls)];
   const auxiliaryControls = controls(model.tabs[1]);
   assert.ok(!auxiliaryControls.some(node => node.name === 'panelAnchorHelper' || node.name === 'btnAnchorExtract'));
+  assert.ok(!auxiliaryControls.some(node => node.name === 'groupQuickNewbie' || node.name === 'spriteMarkerButtonNewbie'));
+  assert.ok(auxiliaryControls.some(node => node.name === 'noBrainMarkerButtonNewbie'));
   const exportControls = controls(model.tabs[0]);
   assert.equal(exportControls.find(node => node.name === 'version').text, version);
   const exportTools = exportControls.find(node => node.name === 'panel1');
   const anchorRow = exportTools.children.find(node => node.name === 'anchorLeft');
   assert.equal(anchorRow.row, true);
   assert.deepEqual(anchorRow.children.map(node => node.name), ['btnAnchorExtract', 'btnAnchorApply']);
+  const manualMarkPanel = exportControls.find(node => node.name === 'panel2');
+  const spriteRow = manualMarkPanel.children.find(node => node.name === 'groupQuick');
+  assert.equal(spriteRow.row, true);
+  assert.deepEqual(spriteRow.children.map(node => node.name), [
+    'spriteMarkerButton', 'btnSpriteMarkerHelp', 'quickLoopSprite', 'spriteFromCurrentCheck', 'spritePlusOneCheck',
+  ]);
 
   const atlasControls = controls(model.tabs[2]);
   const rectangle = atlasControls.find(node => node.name === 'rectangleRadio');
@@ -89,6 +101,24 @@ function check(script, version) {
   } }];
   assert.equal(JSON.parse(host.invoke(paste.id, null)).error, undefined);
   assert.deepEqual(applied, [0.25, 12, 34]);
+
+  let spriteMarker;
+  activeItem.frameRate = 30;
+  activeItem.workAreaStart = 0;
+  activeItem.workAreaDuration = 1;
+  activeItem.selectedLayers = [new AVLayer({
+    inPoint: 0,
+    outPoint: 1,
+    marker: {
+      numKeys: 0,
+      setValueAtTime(time, marker) { spriteMarker = [time, marker.comment]; },
+    },
+  })];
+  const [spriteButton, , quickLoop, , spritePlusOne] = spriteRow.children;
+  host.invoke(quickLoop.id, false);
+  host.invoke(spritePlusOne.id, true);
+  assert.equal(JSON.parse(host.invoke(spriteButton.id, null)).error, undefined);
+  assert.deepEqual(spriteMarker, [0, 'Sprite:31;false']);
 }
 
 const versionPattern = /var VERSION_STRING = ['"](v\d+\.\d+\.\d+)['"]/;
