@@ -1,5 +1,5 @@
-<!-- Keep the primary action visible. Settings scroll when the dock is short.
-     Use Spectrum controls, host colors, and 4px and 8px gaps. -->
+<!-- Send stays visible; AE target and PS selection sit above the import options.
+     Use host colors and the panel's 4px, 8px and 12px spacing. -->
 <!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -12,12 +12,28 @@
     .settings > * { flex-shrink: 0; }
     .actions { display: flex; flex-direction: column; flex-shrink: 0; margin-top: 8px; }
     sp-body { margin: 0 0 4px; }
+    .transfer-status { margin-bottom: 12px; padding-bottom: 8px; border-bottom: 1px solid var(--uxp-host-border-color, #737373); }
+    .status-row { display: flex; align-items: center; }
+    .status-row + .status-row { margin-top: 4px; }
+    .status-row sp-body { flex: 1 1 auto; min-width: 0; margin: 0 0 0 8px; }
+    .status-app {
+      display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+      width: 24px; height: 24px; border-radius: 4px;
+      background: var(--uxp-host-widget-hover-background-color, #404040);
+      color: var(--uxp-host-text-color, #e8e8e8);
+      font-size: var(--uxp-host-font-size-smaller, 12px); font-weight: 600;
+    }
+    #target { font-weight: 600; }
     #selection, #result { color: var(--uxp-host-text-color-secondary, #b5b5b5); }
+    #selection.has-selection { color: var(--uxp-host-text-color, #e8e8e8); }
     .field { display: flex; flex-direction: column; margin-bottom: 8px; }
     .field:last-child { margin-bottom: 0; }
     .field[hidden] { display: none; }
-    .field sp-dropdown { width: 100%; }
-    .field sp-checkbox { margin-top: 8px; }
+    .radio-options { display: flex; flex-wrap: wrap; font-size: var(--uxp-host-font-size, 14px); }
+    .radio-options label { display: flex; align-items: center; flex: 0 0 auto; margin: 0 8px 4px 0; }
+    .radio-options label:last-child { margin-right: 0; }
+    .radio-options input { flex-shrink: 0; margin: 0 4px 0 0; }
+    .field sp-checkbox { margin-top: 4px; }
     #result { margin-bottom: 4px; max-height: 48px; overflow-y: auto; }
     #result:empty { display: none; }
   </style>
@@ -25,26 +41,30 @@
 <body>
   <main>
     <div class="settings">
-      <sp-body id="target">正在连接 After Effects…</sp-body>
-      <sp-body id="selection"></sp-body>
+      <div class="transfer-status">
+        <div class="status-row">
+          <span class="status-app" aria-hidden="true">Ae</span>
+          <sp-body id="target">正在连接 After Effects…</sp-body>
+        </div>
+        <div class="status-row">
+          <span class="status-app" aria-hidden="true">Ps</span>
+          <sp-body id="selection"></sp-body>
+        </div>
+      </div>
       <div class="field">
         <sp-body id="destination-label">导入到</sp-body>
-        <sp-dropdown id="destination" aria-labelledby="destination-label">
-          <sp-menu slot="options">
-            <sp-menu-item data-value="current" selected>当前合成</sp-menu-item>
-            <sp-menu-item data-value="new">新建合成</sp-menu-item>
-            <sp-menu-item data-value="footage">项目面板（素材）</sp-menu-item>
-          </sp-menu>
-        </sp-dropdown>
+        <div id="destination" class="radio-options" role="radiogroup" aria-labelledby="destination-label">
+          <label><input type="radio" name="destination" value="current" checked>当前合成</label>
+          <label><input type="radio" name="destination" value="new">新建合成</label>
+          <label><input type="radio" name="destination" value="footage">项目面板</label>
+        </div>
       </div>
       <div class="field" id="layer-size-field">
         <sp-body id="layer-size-label">图层尺寸</sp-body>
-        <sp-dropdown id="layer-size" aria-labelledby="layer-size-label">
-          <sp-menu slot="options">
-            <sp-menu-item data-value="COMP_CROPPED_LAYERS" selected>保留图层大小</sp-menu-item>
-            <sp-menu-item data-value="COMP">PSD 画布大小</sp-menu-item>
-          </sp-menu>
-        </sp-dropdown>
+        <div id="layer-size" class="radio-options" role="radiogroup" aria-labelledby="layer-size-label">
+          <label><input type="radio" name="layer-size" value="COMP_CROPPED_LAYERS" checked>保留图层大小</label>
+          <label><input type="radio" name="layer-size" value="COMP">PSD 画布大小</label>
+        </div>
         <sp-checkbox id="convert-shapes">矢量转为形状图层</sp-checkbox>
       </div>
     </div>

@@ -8,9 +8,9 @@ const sendButton = document.getElementById('send');
 const targetLabel = document.getElementById('target');
 const selected = document.getElementById('selection');
 const result = document.getElementById('result');
-const destinationPicker = document.getElementById('destination');
+const destinationOptions = Array.from(document.querySelectorAll('#destination input'));
 const layerSizeField = document.getElementById('layer-size-field');
-const layerSizePicker = document.getElementById('layer-size');
+const layerSizeOptions = Array.from(document.querySelectorAll('#layer-size input'));
 const shapeOption = document.getElementById('convert-shapes');
 let timer;
 let busy = false;
@@ -28,9 +28,12 @@ async function request(url, options) {
   return data;
 }
 
-function choice(picker) {
-  const options = picker.children[0].children;
-  return (options[picker.selectedIndex] || options[0]).getAttribute('data-value');
+function choice(options) {
+  return options.find(option => option.checked).value;
+}
+
+function setOptionsDisabled(disabled) {
+  for (const option of [...destinationOptions, ...layerSizeOptions, shapeOption]) option.disabled = disabled;
 }
 
 function updateSelection() {
@@ -41,7 +44,8 @@ function updateSelection() {
   if (groups) counts.push(groups + ' 个组');
   if (layers) counts.push(layers + ' 个图层');
   selected.textContent = counts.length ? '已选 ' + counts.join('、') : '请选择图层或组';
-  const destination = choice(destinationPicker);
+  selected.classList.toggle('has-selection', counts.length > 0);
+  const destination = choice(destinationOptions);
   const useActiveComp = destination === 'current';
   if (destination === 'footage') layerSizeField.setAttribute('hidden', '');
   else layerSizeField.removeAttribute('hidden');
@@ -70,19 +74,19 @@ async function refresh() {
   }
 }
 
-destinationPicker.addEventListener('change', updateSelection);
+for (const option of destinationOptions) option.addEventListener('change', updateSelection);
 sendButton.addEventListener('click', async () => {
   if (sendButton.disabled) return;
   const current = selection();
   if (!current || !current.ids.length) { await refresh(); return; }
   const receiver = target;
-  const destination = choice(destinationPicker);
-  const importAs = destination === 'footage' ? 'FOOTAGE' : choice(layerSizePicker);
+  const destination = choice(destinationOptions);
+  const importAs = destination === 'footage' ? 'FOOTAGE' : choice(layerSizeOptions);
   const compId = destination === 'current' ? receiver.id : 0;
   const convertShapes = destination !== 'footage' && shapeOption.checked;
   let file;
-  busy = sendButton.disabled = destinationPicker.disabled = layerSizePicker.disabled = true;
-  shapeOption.disabled = true;
+  busy = sendButton.disabled = true;
+  setOptionsDisabled(true);
   result.textContent = '正在发送图层…';
   try {
     const temporary = await storage.localFileSystem.getTemporaryFolder();
@@ -103,8 +107,7 @@ sendButton.addEventListener('click', async () => {
   finally {
     if (file) await file.delete().catch(() => {});
     busy = false;
-    destinationPicker.disabled = layerSizePicker.disabled = false;
-    shapeOption.disabled = false;
+    setOptionsDisabled(false);
     await refresh();
   }
 });

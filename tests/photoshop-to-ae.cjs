@@ -79,24 +79,37 @@ async function checkPanelSend() {
   const receiver = {id: 0, name: '', token: 'scene', canTargetComp: true, canConvertShapes: true, canPreserveGroupMasks: true};
   const posts = [];
   let stagingError;
+  let current;
   const controls = {};
-  for (const id of ['send', 'target', 'selection', 'result', 'destination', 'layer-size-field', 'layer-size', 'convert-shapes']) {
+  for (const id of ['send', 'target', 'selection', 'result', 'layer-size-field', 'convert-shapes']) {
     controls[id] = {
       addEventListener(event, handler) { this[event] = handler; },
-      setAttribute() {},
-      removeAttribute() {},
+      setAttribute(name) { this[name] = true; },
+      removeAttribute(name) { this[name] = false; },
     };
   }
-  function menu(...values) {
-    return [{children: values.map(value => ({getAttribute: () => value}))}];
+  const selectionClasses = new Set();
+  controls.selection.classList = {toggle(name, active) {
+    if (active) selectionClasses.add(name);
+    else selectionClasses.delete(name);
+  }};
+  function radios(...values) {
+    return values.map((value, index) => ({value, checked: index === 0,
+      addEventListener(event, handler) { this[event] = handler; },
+    }));
   }
-  controls.destination.children = menu('current', 'new', 'footage');
-  controls.destination.selectedIndex = 0;
-  controls['layer-size'].children = menu('COMP_CROPPED_LAYERS', 'COMP');
-  controls['layer-size'].selectedIndex = 0;
+  const destinations = radios('current', 'new', 'footage');
+  const sizes = radios('COMP_CROPPED_LAYERS', 'COMP');
+  function choose(options, value) {
+    for (const option of options) option.checked = option.value === value;
+    options.find(option => option.checked).change?.();
+  }
   const file = {read: async () => new ArrayBuffer(30), delete: async () => {}};
   const context = vm.createContext({
-    document: {getElementById: id => controls[id]},
+    document: {
+      getElementById: id => controls[id],
+      querySelectorAll: selector => ({'#destination input': destinations, '#layer-size input': sizes})[selector],
+    },
     require(id) {
       if (id === 'uxp') return {
         entrypoints: {setup() {}},
@@ -106,8 +119,12 @@ async function checkPanelSend() {
       };
       assert.equal(id, './transfer.js');
       return {
-        selection: () => ({ids: [1], groupCount: 1, name: '组'}),
-        async stage() { if (stagingError) throw stagingError; return ''; },
+        selection: () => current,
+        async stage() {
+          assert.ok([...destinations, ...sizes, controls['convert-shapes']].every(option => option.disabled));
+          if (stagingError) throw stagingError;
+          return '';
+        },
       };
     },
     async fetch(url, options) {
@@ -120,11 +137,17 @@ async function checkPanelSend() {
   vm.runInContext(source, context);
 
   await vm.runInContext('refresh()', context);
+  assert.equal(controls.selection.textContent, '请选择图层或组');
+  assert.equal(selectionClasses.has('has-selection'), false);
   assert.equal(controls.send.disabled, true);
   await controls.send.click();
   assert.equal(posts.length, 0);
-  controls.destination.selectedIndex = 1;
-  controls.destination.change();
+  current = {ids: [1], groupCount: 1, name: '组'};
+  await vm.runInContext('refresh()', context);
+  assert.equal(controls.send.disabled, true);
+  choose(destinations, 'new');
+  assert.equal(controls.selection.textContent, '已选 1 个组');
+  assert.equal(selectionClasses.has('has-selection'), true);
   assert.equal(controls.send.disabled, false);
   await controls.send.click();
   assert.equal(posts.length, 1);
@@ -134,19 +157,32 @@ async function checkPanelSend() {
 
   receiver.id = 12;
   receiver.name = '当前合成';
-  controls.destination.selectedIndex = 0;
   await vm.runInContext('refresh()', context);
+  choose(destinations, 'current');
+  choose(sizes, 'COMP');
   assert.match(controls.target.textContent, /目标合成/);
   await controls.send.click();
   assert.equal(posts.length, 2);
   assert.equal(posts[1].get('compId'), '12');
+  assert.equal(posts[1].get('importAs'), 'COMP');
   assert.match(controls.result.textContent, /已添加到/);
+
+  choose(destinations, 'footage');
+  assert.equal(controls['layer-size-field'].hidden, true);
+  await controls.send.click();
+  assert.equal(posts.length, 3);
+  assert.equal(posts[2].get('importAs'), 'FOOTAGE');
+  assert.equal(posts[2].has('compId'), false);
+  choose(destinations, 'new');
+  assert.equal(controls['layer-size-field'].hidden, false);
+  assert.equal(sizes.find(option => option.checked).value, 'COMP');
 
   stagingError = 'Error: Invalid target for move.';
   await controls.send.click();
   assert.equal(controls.result.textContent, stagingError);
   assert.equal(controls.send.disabled, false);
-  assert.equal(posts.length, 2);
+  assert.ok([...destinations, ...sizes, controls['convert-shapes']].every(option => !option.disabled));
+  assert.equal(posts.length, 3);
 }
 
 async function checkGroupMaskStaging() {
