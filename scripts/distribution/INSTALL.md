@@ -4,7 +4,7 @@
 
 安装后在 Figma 导入插件，在 AE 打开 F2A。使用 agent 时接入 MCP。
 
-运行 `install.cmd` 时，在 Photoshop 扩展提示处输入 `y` 安装，回车跳过。也可稍后双击包内的 `F2A-Photoshop-Setup.exe` 补装。安装需管理员授权。重新打开 Photoshop 24.2 或更新版本，在 **增效工具** 中打开 F2A。后续通过 AE 更新时，仅在已安装的 PS 扩展版本较旧时升级。
+运行 `install.cmd` 时，在 Photoshop 扩展提示处输入 `y` 安装，回车跳过。也可稍后双击包内的 `F2A-Photoshop-Setup.exe` 补装。安装需管理员授权。重新打开 Photoshop 后，CC 2019（20.0）至 23.2.x 从 **窗口 → 扩展** 或 **扩展（旧版）** 打开 F2A，23.3 及以上从 **增效工具** 打开。AE CC 2019 及以上可接收图层。后续通过 AE 更新时，仅升级已选装的旧版 PS 扩展。
 
 ---
 

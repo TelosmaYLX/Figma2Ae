@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>F2A</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; background: #323232; color: #eee; font: 13px "Segoe UI", "Microsoft YaHei", sans-serif; }
+    main { display: flex; flex-direction: column; height: 100vh; padding: 8px 12px; }
+    .settings { flex: 1 1 auto; min-height: 0; overflow: auto; }
+    .status { display: flex; align-items: center; margin-bottom: 4px; }
+    .app { display: inline-block; min-width: 24px; margin-right: 8px; font-weight: 600; }
+    .options { border-top: 1px solid; margin-top: 8px; padding-top: 8px; }
+    fieldset { margin: 0 0 8px; padding: 0; border: 0; }
+    legend { margin-bottom: 4px; padding: 0; }
+    label { display: inline-flex; align-items: center; margin: 0 8px 4px 0; }
+    input { margin: 0 4px 0 0; vertical-align: middle; }
+    .check { margin-top: 4px; }
+    [hidden], input[hidden] + label { display: none; }
+    #result { max-height: 48px; overflow: auto; margin: 4px 0; }
+    button { width: 100%; min-height: 28px; border: 0; border-radius: 4px; background: #1769b5; color: white; font: inherit; }
+    button:disabled { opacity: .55; }
+  </style>
+</head>
+<body><main>
+  <div class="settings">
+    <div class="status"><span class="app">Ae</span><span id="target">正在连接 After Effects…</span></div>
+    <div class="status"><span class="app">Ps</span><span id="selection"></span></div>
+    <div class="options">
+      <fieldset id="destination"><legend>导入到</legend>
+        <label><input type="radio" name="destination" value="current" checked>当前合成</label>
+        <label><input type="radio" name="destination" value="new">新建合成</label>
+        <label><input type="radio" name="destination" value="footage">项目面板</label>
+      </fieldset>
+      <div id="layer-size-field">
+        <fieldset id="layer-size"><legend>图层尺寸</legend>
+          <label><input type="radio" name="size" value="COMP_CROPPED_LAYERS" checked>保留图层大小</label>
+          <label><input type="radio" name="size" value="COMP">PSD 画布大小</label>
+        </fieldset>
+        <div><input id="link-source" type="checkbox" checked hidden><label for="link-source">链接原 PSD</label></div>
+        <label class="check"><input id="convert-shapes" type="checkbox">矢量转为形状图层</label>
+      </div>
+    </div>
+  </div>
+  <footer><div id="result" role="status"></div><button id="send" disabled>发送到 After Effects</button></footer>
+</main>
+<script src="classic.js"></script>
+<script src="shared/main.js"></script>
+</body></html>

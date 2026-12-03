@@ -1,7 +1,8 @@
 'use strict';
 
-const {entrypoints, storage} = require('uxp');
-const {selection, originalPsd, link, stage} = require('./transfer.js');
+const classic = typeof window !== 'undefined' && window.F2AClassicPhotoshop;
+const {entrypoints, storage} = classic || require('uxp');
+const {selection, originalPsd, link, stage} = classic || require('./transfer.js');
 const base = 'http://localhost:7365/photoshop';
 
 const sendButton = document.getElementById('send');
@@ -20,8 +21,8 @@ let target = null;
 
 async function request(url, options) {
   let response;
-  const headers = {'X-F2A-Photoshop': '1', ...options?.headers};
-  try { response = await fetch(base + url, {...options, headers}); }
+  const headers = Object.assign({'X-F2A-Photoshop': '1'}, options && options.headers);
+  try { response = await (classic ? classic.fetch : fetch)(base + url, Object.assign({}, options, {headers})); }
   catch (error) { throw new Error('AE 未连接，请打开或刷新 F2A。'); }
   const data = await response.json().catch(() => null);
   if (!data) throw new Error('请更新并刷新 AE 的 F2A 面板。');
@@ -49,7 +50,7 @@ function updateSelection() {
   const useActiveComp = destination === 'current';
   if (destination === 'footage') layerSizeField.setAttribute('hidden', '');
   else layerSizeField.removeAttribute('hidden');
-  const canLink = destination !== 'footage' && target?.canLinkPsd && originalPsd(current);
+  const canLink = destination !== 'footage' && target && target.canLinkPsd && originalPsd(current);
   if (canLink) linkOption.removeAttribute('hidden');
   else linkOption.setAttribute('hidden', '');
   shapeOption.disabled = busy || !!(canLink && linkOption.checked);
@@ -61,11 +62,11 @@ function updateSelection() {
 }
 
 async function refresh() {
-  if (busy) return;
-  updateSelection();
-  if (refreshing) return;
+  if (busy || refreshing) return;
   refreshing = true;
   try {
+    if (classic) await classic.refreshSelection();
+    updateSelection();
     const receiver = await request('/target');
     if (!receiver.canTargetComp || !receiver.canConvertShapes) throw new Error('请刷新 AE 的 F2A 面板。');
     target = receiver;
@@ -81,20 +82,20 @@ async function refresh() {
 for (const option of destinationOptions) option.addEventListener('change', updateSelection);
 linkOption.addEventListener('change', updateSelection);
 sendButton.addEventListener('click', async () => {
-  if (sendButton.disabled) return;
-  const current = selection();
-  if (!current || !current.ids.length) { await refresh(); return; }
+  if (busy || sendButton.disabled) return;
   const receiver = target;
   const destination = choice(destinationOptions);
   const importAs = destination === 'footage' ? 'FOOTAGE' : choice(layerSizeOptions);
   const compId = destination === 'current' ? receiver.id : 0;
-  const source = destination !== 'footage' && receiver.canLinkPsd && linkOption.checked && originalPsd(current);
-  const convertShapes = !source && destination !== 'footage' && shapeOption.checked;
   let file;
   busy = sendButton.disabled = true;
   setOptionsDisabled(true);
   result.textContent = '正在发送图层…';
   try {
+    const current = classic ? await classic.refreshSelection() : selection();
+    if (!current || !current.ids.length) throw new Error('请选择图层或组。');
+    const source = destination !== 'footage' && receiver.canLinkPsd && linkOption.checked && originalPsd(current);
+    const convertShapes = !source && destination !== 'footage' && shapeOption.checked;
     const endpoint = source ? '/import-source' : receiver.canCopyStagedPsd ? '/import-staged' : '/import';
     let query = endpoint + '?target=' + receiver.token +
       '&name=' + encodeURIComponent(current.name) + '&importAs=' + importAs;
@@ -123,7 +124,7 @@ sendButton.addEventListener('click', async () => {
     });
     const imported = (compId ? '已添加到「' : '已导入「') + (data.footage || data.composition) + '」';
     result.textContent = convertShapes ? imported + (data.shapes ? ' · ' + data.shapes + ' 个形状' : ' · 无可转换形状') : imported;
-  } catch (error) { result.textContent = error?.message || String(error); }
+  } catch (error) { result.textContent = error && error.message || String(error); }
   finally {
     if (file) await file.delete().catch(() => {});
     busy = false;

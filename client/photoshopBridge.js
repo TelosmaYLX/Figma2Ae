@@ -1,12 +1,11 @@
 'use strict';
 
 var fs = require('fs');
-var fsp = fs.promises;
+var fsp = require('./cepFiles.js');
 var os = require('os');
 var path = require('path');
 var crypto = require('crypto');
-var stream = require('stream');
-var pipeline = require('util').promisify(stream.pipeline);
+var URL = require('url').URL;
 var filename = require('../host/figma/aeFilename.js');
 var photoshopLayout = require('./photoshopLayout.js');
 
@@ -31,13 +30,37 @@ async function checkPsd(filePath) {
       header.readUInt32BE(18) < 1 || header.readUInt32BE(18) > 30000) throw new Error('PSD 画布无效或超出 AE 的尺寸范围。');
 }
 
+// IncomingMessage on CEP 9 has no async iterator. Pause between writes so large
+// transfers apply backpressure and the last write finishes before closing the file.
+function readRequest(req, limit, message, append) {
+  return new Promise(function (resolve, reject) {
+    var size = 0, stopped = false, pending = Promise.resolve();
+    function fail(error) {
+      if (stopped) return;
+      stopped = true;
+      req.removeListener('data', receive);
+      req.resume();
+      pending.then(function () { reject(error); }, reject);
+    }
+    function abort() { fail(new Error('Photoshop 传输已中断。')); }
+    function receive(chunk) {
+      size += chunk.length;
+      if (size > limit) { fail(new Error(message)); return; }
+      req.pause();
+      pending = Promise.resolve().then(function () { return append(chunk); });
+      pending.then(function () { if (!stopped) req.resume(); }, fail);
+    }
+    req.once('error', fail);
+    req.once('aborted', abort);
+    req.once('end', function () { if (!stopped) pending.then(resolve, reject); });
+    if (req.aborted) abort();
+    else req.on('data', receive);
+  });
+}
+
 async function readSource(req, linked) {
-  var chunks = [], size = 0;
-  for await (var chunk of req) {
-    size += chunk.length;
-    if (size > MAX_SOURCE_REQUEST) throw new Error('PSD 文件信息过大。');
-    chunks.push(chunk);
-  }
+  var chunks = [];
+  await readRequest(req, MAX_SOURCE_REQUEST, 'PSD 文件信息过大。', function (chunk) { chunks.push(chunk); });
   var source;
   try { source = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
   catch (error) { throw new Error('PSD 文件信息无效。'); }
@@ -148,13 +171,12 @@ function create(options) {
         asset = path.join(await assetDirectory(), assetName + '.psd');
         if (source) await fsp.copyFile(source.file, asset, fs.constants.COPYFILE_EXCL);
         else {
-          var bytes = 0;
-          var measure = new stream.Transform({transform: function (chunk, encoding, done) {
-            bytes += chunk.length;
-            if (bytes > MAX_PSD_SIZE) done(new Error('PSD 文件大小超出支持范围。'));
-            else done(null, chunk);
-          }});
-          await pipeline(req, measure, fs.createWriteStream(asset, {flags: 'wx'}));
+          var output = await fsp.open(asset, 'wx');
+          try {
+            await readRequest(req, MAX_PSD_SIZE, 'PSD 文件大小超出支持范围。', function (chunk) {
+              return output.writeFile(chunk);
+            });
+          } finally { await output.close(); }
         }
         job.file = asset;
       }

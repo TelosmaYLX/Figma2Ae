@@ -4,12 +4,21 @@ param([switch]$Update, [switch]$Prompt)
 $ErrorActionPreference = 'Stop'
 $commonFiles = if ($env:CommonProgramW6432) { $env:CommonProgramW6432 } else { $env:CommonProgramFiles }
 $installedManifest = Join-Path $commonFiles 'Adobe\UXP\Extensions\com.f2a.photoshop-to-ae\manifest.json'
+$classicManifest = Join-Path $commonFiles 'Adobe\CEP\extensions\com.f2a.photoshop-classic\CSXS\manifest.xml'
 $packageRoot = Split-Path -Parent $PSScriptRoot
 $mode = '--update-only'
-if (Test-Path -LiteralPath $installedManifest -PathType Leaf) {
-    $installed = Get-Content -LiteralPath $installedManifest -Raw -Encoding UTF8 | ConvertFrom-Json
+if ((Test-Path -LiteralPath $installedManifest -PathType Leaf) -or (Test-Path -LiteralPath $classicManifest -PathType Leaf)) {
     $bundled = Get-Content -LiteralPath (Join-Path $packageRoot 'photoshop\uxp\manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($installed.id -ne $bundled.id -or [version]$installed.version -ge [version]$bundled.version) { return }
+    $upgrade = $false
+    if (Test-Path -LiteralPath $installedManifest -PathType Leaf) {
+        $installed = Get-Content -LiteralPath $installedManifest -Raw -Encoding UTF8 | ConvertFrom-Json
+        $upgrade = $installed.id -eq $bundled.id -and [version]$installed.version -lt [version]$bundled.version
+    }
+    if (Test-Path -LiteralPath $classicManifest -PathType Leaf) {
+        $classic = ([xml](Get-Content -LiteralPath $classicManifest -Raw -Encoding UTF8)).ExtensionManifest
+        if ($classic.ExtensionBundleId -eq 'com.f2a.photoshop-classic' -and [version]$classic.ExtensionBundleVersion -lt [version]$bundled.version) { $upgrade = $true }
+    }
+    if (-not $upgrade) { return }
 } else {
     if ($Update -or -not $Prompt) { return }
     Write-Host '安装 Photoshop 扩展？[y/N] ' -NoNewline

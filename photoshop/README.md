@@ -1,12 +1,10 @@
 # Photoshop → After Effects
 
 1. 在 Windows 上运行主包的 `install.cmd`，在 Photoshop 扩展提示处输入 `y` 选装，回车跳过。稍后也可双击 `F2A-Photoshop-Setup.exe` 离线补装。安装或升级时允许管理员授权。
-2. 重新打开 Photoshop 24.2 或更新版本，在 **增效工具** 中打开带版本号的 F2A 面板。
+2. 重新打开 Photoshop。CC 2019（20.0）至 23.2.x 从 **窗口 → 扩展** 或 **窗口 → 扩展（旧版）** 打开 F2A。23.3 及以上从 **增效工具** 打开。
 3. 在 AE 打开 **窗口 → 扩展 → F2A**。回到 Photoshop，选择图层或组，设置 **导入到** 和 **图层尺寸** 后点 **发送到 After Effects**。
 
-安装器将插件安装到 Adobe 的系统级 UXP 扩展目录。AE 端需另行安装支持 Photoshop 接收的 F2A。
-
-AE 面板更新 F2A 时会比较这个目录里的扩展版本。只升级已安装的旧版；跳过安装或卸载后，后续更新也会跳过。
+安装器同时提供 CEP 和 UXP 面板，Photoshop 按版本加载对应入口。AE CC 2019（16.0）及以上使用主包中的接收端。通过 AE 更新时，只升级已选装的 Photoshop 扩展。以前装过 UXP 的用户首次升级到 1.0.14 时会一并获得旧版入口。
 
 F2A 使用 AE 原生 PSD 导入。
 
@@ -24,11 +22,12 @@ F2A 使用 AE 原生 PSD 导入。
 | 路径 | 内容 |
 | --- | --- |
 | `uxp/` | Photoshop 面板、选区处理和 PSD 副本生成 |
+| `cep/` | 旧版 Photoshop 面板及 ExtendScript 文档操作，复用 UXP 的面板逻辑和选区规则 |
 | `../client/photoshopBridge.js` | AE 面板的本地接收和素材保存 |
 | `../host/photoshop/` | 调用 AE 原生 PSD 导入、匹配图层及处理蒙版 |
 | `sdk/adobe-photoshop-2027-win/` | 本地 Plug-In SDK 和 Connection SDK |
 | `sdk/uxp-hybrid/` | 本地 UXP Hybrid SDK |
 
-两套 SDK 放在 Git 忽略的目录内。本功能使用 Photoshop 的 UXP JavaScript API，运行插件只需要 `uxp/` 内的文件。
+本地 SDK 目录由 Git 忽略。CEP 和 UXP 的版本分界依据 Adobe 的 [CEP 宿主版本表](https://github.com/Adobe-CEP/CEP-Resources/blob/master/CEP_12.x/Documentation/CEP%2012%20HTML%20Extension%20Cookbook.md) 与 [UXP Manifest v5 要求](https://developer.adobe.com/photoshop/uxp/2022/guides/uxp-guide/uxp-misc/manifest-v5/)。
 
-`node tests/photoshop-to-ae.cjs` 检查选区、双端请求和 PSD 素材保存。
+`node tests/photoshop-to-ae.cjs` 检查选区、双端请求和 PSD 素材保存。`node tests/photoshop-legacy.cjs` 可在 CEP 9、10 对应的 Node 8.6 和 12.3.1 上运行。

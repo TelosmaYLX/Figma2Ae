@@ -1,0 +1,246 @@
+/* ExtendScript host for the Photoshop CEP panel. All edits are made on a duplicate. */
+var F2AClassicPS = (function () {
+    var type = stringIDToTypeID;
+    function json(value) {
+        if (value === null || typeof value === 'number' || typeof value === 'boolean') return String(value);
+        if (typeof value === 'string') return '"' + value.replace(/["\\\x00-\x1f\u2028\u2029]/g, function (c) {
+            return '\\u' + ('0000' + c.charCodeAt(0).toString(16)).slice(-4);
+        }) + '"';
+        var result = [], i;
+        if (value instanceof Array) {
+            for (i = 0; i < value.length; i++) result.push(json(value[i]));
+            return '[' + result.join(',') + ']';
+        }
+        for (i in value) if (value.hasOwnProperty(i)) result.push(json(i) + ':' + json(value[i]));
+        return '{' + result.join(',') + '}';
+    }
+    function reply(fn) {
+        return function () {
+            try { return json({value: fn.apply(null, arguments)}); }
+            catch (e) { return json({error: e.message || String(e)}); }
+        };
+    }
+    function activeProperty(key) {
+        var ref = new ActionReference();
+        ref.putProperty(type('property'), type(key));
+        ref.putEnumerated(type('document'), type('ordinal'), type('targetEnum'));
+        return executeActionGet(ref);
+    }
+    function layerProperty(id, key) {
+        var ref = new ActionReference();
+        ref.putProperty(type('property'), type(key));
+        ref.putIdentifier(type('layer'), id);
+        return executeActionGet(ref);
+    }
+    function layerInfo(layer) {
+        var ref = new ActionReference();
+        ref.putIdentifier(type('layer'), layer.id);
+        return executeActionGet(ref);
+    }
+    function activeId() { return activeProperty('documentID').getInteger(type('documentID')); }
+    function active(id) {
+        if (!app.documents.length || activeId() !== id) throw Error('Photoshop 文档已切换，请重新发送。');
+        return app.activeDocument;
+    }
+    function localPsd(doc) {
+        try {
+            var file = doc.fullName;
+            if (file.exists && /^[a-z]:\\.*\.psd$/i.test(file.fsName)) return file.fsName;
+        } catch (e) {} // An unsaved document has no fullName.
+        return '';
+    }
+    function selection() {
+        if (!app.documents.length) return null;
+        var doc = app.activeDocument, key = type('targetLayersIDs');
+        var list = activeProperty('targetLayersIDs').getList(key), ids = [], groups = 0;
+        for (var i = 0; i < list.count; i++) {
+            var id = list.getReference(i).getIdentifier();
+            ids.push(id);
+            if (list.count > 1 && layerProperty(id, 'layerSection').getEnumerationValue(type('layerSection')) === type('layerSectionStart')) groups++;
+        }
+        if (ids.length === 1 && doc.activeLayer.typename === 'LayerSet') groups++;
+        return {documentId: activeId(), ids: ids, groupCount: groups, file: localPsd(doc),
+            name: ids.length === 1 ? doc.activeLayer.name : doc.name.replace(/\.(psd|psb)$/i, '')};
+    }
+    function tree(documentId, linkedFile) {
+        var doc = active(documentId);
+        if (linkedFile && (!doc.saved || localPsd(doc) !== linkedFile)) throw Error('请先保存 PSD。');
+        function layersOf(parent) {
+            var layers = [], list = parent.layers;
+            for (var i = 0; i < list.length; i++) {
+                var layer = list[i], item = {id: layer.id, name: layer.name};
+                if (layer.typename === 'LayerSet') {
+                    item.kind = 'group';
+                    var clipping = layerInfo(layer);
+                    item.isClippingMask = clipping.hasKey(type('group')) && clipping.getBoolean(type('group'));
+                    item.layers = layersOf(layer);
+                } else {
+                    item.isBackgroundLayer = layer.isBackgroundLayer;
+                    item.isClippingMask = !item.isBackgroundLayer && layer.grouped;
+                }
+                layers.push(item);
+            }
+            return layers;
+        }
+        return {layers: layersOf(doc)};
+    }
+    function removeLayer(layer) {
+        if (layer.typename !== 'LayerSet') { layer.remove(); return; }
+        var cmd = new ActionDescriptor(), ref = new ActionReference();
+        ref.putIdentifier(type('layer'), layer.id);
+        cmd.putReference(type('null'), ref);
+        cmd.putBoolean(type('deleteContained'), true);
+        executeAction(type('delete'), cmd, DialogModes.NO);
+    }
+    function isolate(parent, flags, ancestor) {
+        var layers = [], i;
+        for (i = 0; i < parent.layers.length; i++) layers.push(parent.layers[i]);
+        if (layers.length !== flags.length) throw Error('Photoshop 图层已变化，请重新发送。');
+        for (i = 0; i < layers.length; i++) {
+            var layer = layers[i], flag = flags[i];
+            if (flag.selected) {
+                if (ancestor) {
+                    var locked = layer.allLocked;
+                    if (locked) layer.allLocked = false;
+                    layer.move(ancestor, ElementPlacement.PLACEBEFORE);
+                    if (locked) layer.allLocked = true;
+                }
+            } else if (!ancestor || flag.keep) {
+                if (layer.allLocked) layer.allLocked = false;
+                if (flag.keep) isolate(layer, flag.children, ancestor || layer);
+                if (!ancestor) removeLayer(layer);
+            }
+        }
+    }
+    function pathParts(layer) {
+        var ref = new ActionReference();
+        ref.putEnumerated(type('path'), type('path'), type('vectorMask'));
+        ref.putIdentifier(type('layer'), layer.id);
+        return executeActionGet(ref).getObjectValue(type('pathContents')).getList(type('pathComponents'));
+    }
+    function compoundPath(layer) {
+        var path = pathParts(layer);
+        for (var i = 0; i < path.count; i++) {
+            if (path.getObjectValue(i).getList(type('subpathListKey')).count > 1) return true;
+        }
+        return false;
+    }
+    function coveringRectangle(group) {
+        var parts = pathParts(group);
+        if (parts.count !== 1) return null;
+        var part = parts.getObjectValue(0), paths = part.getList(type('subpathListKey'));
+        if (part.getEnumerationValue(type('shapeOperation')) !== type('add') || paths.count !== 1) return null;
+        var path = paths.getObjectValue(0), points = path.getList(type('points'));
+        if (!path.getBoolean(type('closedSubpath')) || points.count !== 4) return null;
+        var x = [], y = [], handles = ['forward', 'backward'];
+        for (var i = 0; i < 4; i++) {
+            var point = points.getObjectValue(i), anchor = point.getObjectValue(type('anchor'));
+            x[i] = anchor.getUnitDoubleValue(type('horizontal')); y[i] = anchor.getUnitDoubleValue(type('vertical'));
+            for (var h = 0; h < handles.length; h++) {
+                if (!point.hasKey(type(handles[h]))) continue;
+                var handle = point.getObjectValue(type(handles[h]));
+                if (handle.getUnitDoubleValue(type('horizontal')) !== x[i] || handle.getUnitDoubleValue(type('vertical')) !== y[i]) return null;
+            }
+        }
+        for (var k = 0; k < 4; k++) {
+            var prev = (k + 3) % 4, next = (k + 1) % 4;
+            if (!((x[prev] === x[k] && y[prev] !== y[k] && x[next] !== x[k] && y[next] === y[k]) ||
+                  (y[prev] === y[k] && x[prev] !== x[k] && y[next] !== y[k] && x[next] === x[k]))) return null;
+        }
+        return [Math.min.apply(null, x), Math.min.apply(null, y), Math.max.apply(null, x), Math.max.apply(null, y)];
+    }
+    function bounded(group) {
+        for (var i = 0; i < group.layers.length; i++) {
+            var child = group.layers[i];
+            if (!child.visible) return false;
+            if (child.typename === 'LayerSet') { if (!bounded(child)) return false; continue; }
+            var kind = child.kind;
+            if (kind !== LayerKind.NORMAL && kind !== LayerKind.SMARTOBJECT && kind !== LayerKind.TEXT &&
+                kind !== LayerKind.SOLIDFILL && kind !== LayerKind.GRADIENTFILL && kind !== LayerKind.PATTERNFILL) return false;
+        }
+        return true;
+    }
+    function setVectorMask(group, enabled) {
+        var ref = new ActionReference(), cmd = new ActionDescriptor(), value = new ActionDescriptor();
+        ref.putIdentifier(type('layer'), group.id);
+        cmd.putReference(type('null'), ref);
+        value.putBoolean(type('vectorMaskEnabled'), enabled);
+        cmd.putObject(type('to'), type('layer'), value);
+        executeAction(type('set'), cmd, DialogModes.NO);
+    }
+    function prepareGroup(doc, group, canReadMasks) {
+        var info = layerInfo(group);
+        if (!canReadMasks && info.getBoolean(type('hasUserMask')) && info.getBoolean(type('userMaskEnabled')))
+            throw Error('请更新 AE 的 F2A 面板以导入组蒙版。');
+        if (!group.visible || !info.getBoolean(type('hasVectorMask')) || !info.getBoolean(type('vectorMaskEnabled')) ||
+            info.getDouble(type('vectorMaskFeather')) || info.getInteger(type('vectorMaskDensity')) !== 255 ||
+            (info.hasKey(type('layerEffects')) && info.getBoolean(type('layerFXVisible')))) return;
+        var rect = coveringRectangle(group);
+        if (!rect || !bounded(group)) return;
+        var locked = group.allLocked;
+        if (locked) group.allLocked = false;
+        try {
+            doc.activeLayer = group;
+            setVectorMask(group, false);
+            var b = group.bounds, left = b[0].as('px'), top = b[1].as('px'), right = b[2].as('px'), bottom = b[3].as('px');
+            var ex = doc.width.as('px') / 16777216, ey = doc.height.as('px') / 16777216;
+            if (right > left && bottom > top && left >= rect[0]-ex && top >= rect[1]-ey && right <= rect[2]+ex && bottom <= rect[3]+ey) {
+                var ref = new ActionReference(), cmd = new ActionDescriptor();
+                ref.putEnumerated(type('path'), type('path'), type('vectorMask'));
+                cmd.putReference(type('null'), ref);
+                executeAction(type('delete'), cmd, DialogModes.NO);
+            } else setVectorMask(group, true);
+        } finally { if (locked) group.allLocked = true; }
+    }
+    function prepareLayers(doc, parent, canReadMasks, visible) {
+        var separateFill = [BlendMode.COLORBURN, BlendMode.LINEARBURN, BlendMode.COLORDODGE, BlendMode.LINEARDODGE,
+            BlendMode.VIVIDLIGHT, BlendMode.LINEARLIGHT, BlendMode.HARDMIX, BlendMode.DIFFERENCE];
+        for (var i = 0; i < parent.layers.length; i++) {
+            var layer = parent.layers[i];
+            if (layer.typename === 'LayerSet') {
+                prepareGroup(doc, layer, canReadMasks);
+                prepareLayers(doc, layer, canReadMasks, visible && layer.visible);
+                continue;
+            }
+            if (!visible || !layer.visible) continue;
+            if (layer.kind !== LayerKind.SOLIDFILL && layer.kind !== LayerKind.GRADIENTFILL && layer.kind !== LayerKind.PATTERNFILL) continue;
+            var info = layerInfo(layer);
+            if (!info.getBoolean(type('hasVectorMask')) || (info.hasKey(type('vectorMaskEnabled')) && !info.getBoolean(type('vectorMaskEnabled')))) continue;
+            var changed = layer.fillOpacity !== 100, blend = layer.blendMode;
+            if (!changed && !compoundPath(layer)) continue;
+            var preserve = false;
+            for (var j = 0; changed && j < separateFill.length; j++) if (blend === separateFill[j]) preserve = true;
+            if (preserve) continue;
+            var locked = layer.allLocked;
+            if (locked) layer.allLocked = false;
+            if (changed) {
+                var name = layer.name, opacity = layer.opacity;
+                doc.activeLayer = layer;
+                layer.opacity = 100;
+                layer.blendMode = BlendMode.NORMAL;
+                executeAction(type('newPlacedLayer'), undefined, DialogModes.NO);
+                layer = doc.activeLayer;
+                layer.rasterize(RasterizeType.ENTIRELAYER);
+                layer.name = name; layer.opacity = opacity; layer.blendMode = blend;
+            } else layer.rasterize(RasterizeType.SHAPE);
+            if (locked) layer.allLocked = true;
+        }
+    }
+    function stage(documentId, flags, filename, layered, canReadMasks) {
+        var doc = active(documentId), dialogs = app.displayDialogs, copy;
+        try {
+            app.displayDialogs = DialogModes.NO;
+            copy = doc.duplicate('F2A');
+            isolate(copy, flags, null);
+            if (layered) prepareLayers(copy, copy, canReadMasks, true);
+            var options = new PhotoshopSaveOptions();
+            options.layers = true; options.embedColorProfile = true; options.maximizeCompatibility = true;
+            copy.saveAs(new File(filename), options, true, Extension.LOWERCASE);
+        } finally {
+            try { if (copy) copy.close(SaveOptions.DONOTSAVECHANGES); }
+            finally { app.displayDialogs = dialogs; }
+        }
+        return true;
+    }
+    return {selection: reply(selection), tree: reply(tree), stage: reply(stage)};
+})();

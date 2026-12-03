@@ -14,7 +14,7 @@ function selection() {
   const groups = layers.filter(layer => layer.kind === 'group');
   return {
     document, ids: layers.map(layer => layer.id), groupCount: groups.length,
-    name: layers.length === 1 ? layers[0].name : document.name.replace(/\.(psd|psb)$/i, ''),
+    name: layers.length === 1 ? layers[0].name : document.title.replace(/\.(psd|psb)$/i, ''),
   };
 }
 

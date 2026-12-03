@@ -1,7 +1,7 @@
 'use strict';
 
 const https = require('https');
-const fs = require('fs');
+const files = require('./cepFiles.js');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
@@ -94,7 +94,7 @@ async function check(installed, {get = request} = {}) {
       const body = await get(api + 'tags/v' + version, 'application/vnd.github.text+json', 1024 * 1024);
       const release = JSON.parse(body.toString('utf8'));
       notes = (typeof release.body_text === 'string' ? release.body_text : release.body || '').trim();
-    } catch {} // Older manifests use Release notes when the public API is available.
+    } catch (error) {} // Older manifests use Release notes when the public API is available.
   }
   return {version, notes, sha256: manifest.sha256, url: downloads + 'download/v' + version + '/' + manifest.file};
 }
@@ -102,10 +102,10 @@ async function check(installed, {get = request} = {}) {
 async function install(extension, update, {get = request, execute = run} = {}) {
   const buffer = await get(update.url, 'application/octet-stream', 128 * 1024 * 1024);
   if (crypto.createHash('sha256').update(buffer).digest('hex') !== update.sha256) throw updateError('安装包校验失败。');
-  const temporary = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'f2a-update-'));
+  const temporary = await files.mkdtemp(path.join(os.tmpdir(), 'f2a-update-'));
   try {
     const archive = path.join(temporary, archiveName);
-    await fs.promises.writeFile(archive, buffer);
+    await files.writeFile(archive, buffer);
     const powershell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
     try {
       await execute(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
@@ -118,10 +118,10 @@ async function install(extension, update, {get = request, execute = run} = {}) {
       throw updateError('安装失败，请重试。');
     }
   } finally {
-    await fs.promises.unlink(path.join(temporary, archiveName)).catch(error => {
+    await files.unlink(path.join(temporary, archiveName)).catch(error => {
       if (error.code !== 'ENOENT') throw error;
     });
-    await fs.promises.rmdir(temporary);
+    await files.rmdir(temporary);
   }
 }
 

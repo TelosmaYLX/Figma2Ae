@@ -86,13 +86,15 @@ async function verifyPanel() {
 }
 
 async function verifyCepTransport() {
-  const source = await fs.readFile(path.join(__dirname, '../client/updateRelease.js'), 'utf8');
+  const filename = path.join(__dirname, '../client/updateRelease.js');
+  const source = await fs.readFile(filename, 'utf8');
+  const requireFromUpdater = require('node:module').createRequire(filename);
   const module = {exports: {}};
   vm.runInNewContext(source, {
     module, Buffer,
     URL: class {constructor() {throw new Error('Browser URL passed into Node transport');}},
     require(name) {
-      if (name !== 'https') return require(name);
+      if (name !== 'https') return requireFromUpdater(name);
       return {get(options, listener) {
         assert.equal(typeof listener, 'function');
         assert.equal(options.hostname, 'github.com');

@@ -1,7 +1,7 @@
 'use strict';
 
 // Read PSD layer records and locate compressed channels without loading the artwork.
-const fs = require('fs').promises;
+const fs = require('./cepFiles.js');
 const path = require('path');
 const zlib = require('zlib');
 const {promisify} = require('util');
@@ -260,15 +260,24 @@ function pascal(name) {
   b[0] = name.length; b.write(name, 1, 'ascii'); return b;
 }
 
-async function whiteChannel(width, height, depth) {
+function whiteChannel(width, height, depth) {
   const row = Buffer.alloc(width * depth / 8, 255);
   const stream = zlib.createDeflate(), chunks = [word(2)];
-  const done = (async () => { for await (const chunk of stream) chunks.push(chunk); })();
-  for (let i = 0; i < height; i++) {
-    if (!stream.write(row)) await new Promise(resolve => stream.once('drain', resolve));
-  }
-  stream.end(); await done;
-  return Buffer.concat(chunks);
+  return new Promise((resolve, reject) => {
+    let rows = height;
+    function writeRows() {
+      while (rows > 0) {
+        rows--;
+        if (!stream.write(row)) return;
+      }
+      stream.end();
+    }
+    stream.on('data', chunk => chunks.push(chunk));
+    stream.on('error', reject);
+    stream.on('end', () => resolve(Buffer.concat(chunks)));
+    stream.on('drain', writeRows);
+    writeRows();
+  });
 }
 
 function unpackRows(data, width, height) {
@@ -354,8 +363,10 @@ async function writeMasks(file, target, layout, masks) {
         ? Buffer.concat([node.mask.subarray(0, 18), node.mask.subarray(36), node.mask.length === 36 ? word(0) : Buffer.alloc(0)])
         : node.mask;
       const extra = Buffer.concat([long(descriptor.length), descriptor, long(0), pascal('M' + node.index)]);
+      const channelInfo = [];
+      for (const c of channels) channelInfo.push(word(c.id), long(c.data.length));
       records.push(Buffer.concat([long(0), long(0), long(height), long(width), word(channels.length),
-        ...channels.flatMap(c => [word(c.id), long(c.data.length)]), Buffer.from('8BIMnorm'), Buffer.from([255, 0, 0, 0]),
+        ...channelInfo, Buffer.from('8BIMnorm'), Buffer.from([255, 0, 0, 0]),
         long(extra.length), extra]));
       for (const channel of channels) pixels.push(channel.data);
     }
@@ -418,7 +429,8 @@ function planSubset(layout, selection) {
 }
 
 async function writeSubset(file, target, layout, plan) {
-  const records = plan.records, channels = records.flatMap(node => node.channels);
+  const records = plan.records, channels = [];
+  for (const record of records) channels.push(...record.channels);
   const length = 2 + records.reduce((n, r) => n + r.recordLength, 0) + channels.reduce((n, c) => n + c.len, 0);
   const even = length + length % 2;
   const input = await fs.open(file, 'r');

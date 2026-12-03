@@ -39,8 +39,8 @@ F2A（Windows x64）
 
 运行 install.cmd 时输入 y 选装，回车跳过；也可稍后双击 F2A-Photoshop-Setup.exe 补装。
 通过 AE 更新时，仅升级已安装且版本较旧的 Photoshop 扩展。安装或升级需管理员授权。
-重新打开 Photoshop 24.2 或更新版本，
-在「增效工具」中打开带版本号的 F2A 面板。安装可离线完成。
+重新打开 Photoshop。CC 2019（20.0）至 23.2.x 从「窗口 → 扩展」或「扩展（旧版）」打开 F2A，
+23.3 及以上从「增效工具」打开。AE CC 2019 及以上可接收图层。
 发送时，在 After Effects 保持 F2A 面板打开。
 
 四、MCP（可选）

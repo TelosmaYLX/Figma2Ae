@@ -123,7 +123,7 @@ async function check() {
       if (file === photoshopInstaller) {
         assert.equal(data.toString('ascii', 0, 2), 'MZ');
         assert.ok(data.includes('requireAdministrator'));
-        for (const entry of manifest.files.filter(entry => entry.path.startsWith('photoshop/uxp/'))) {
+        for (const entry of manifest.files.filter(entry => /^photoshop\/(uxp|cep)\//.test(entry.path))) {
           assert.ok(data.includes(await fs.readFile(path.join(target, entry.path))), entry.path);
         }
       } else {

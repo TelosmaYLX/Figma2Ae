@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using System.Xml;
 
 [assembly: AssemblyTitle("F2A Photoshop 安装器")]
 [assembly: AssemblyDescription("安装 F2A Photoshop 扩展")]
@@ -14,7 +15,7 @@ internal static class Setup
 {
     private const string Title = "F2A Photoshop 安装器";
     private const string PluginId = "com.f2a.photoshop-to-ae";
-    private const string ResourcePrefix = "photoshop/uxp/";
+    private const string ClassicId = "com.f2a.photoshop-classic";
 
     // Windows supplies the dialog styling. The result and its next step are the only content.
     [STAThread]
@@ -36,7 +37,7 @@ internal static class Setup
                 finally { mutex.ReleaseMutex(); }
             }
             if (!quiet)
-                MessageBox.Show("安装完成。重新打开 Photoshop，在「增效工具」中打开带版本号的 F2A。",
+                MessageBox.Show("安装完成。重新打开 Photoshop，在「增效工具」或「窗口 → 扩展」中打开 F2A。",
                     Title, MessageBoxButtons.OK, MessageBoxIcon.Information);
             return 0;
         }
@@ -64,62 +65,91 @@ internal static class Setup
 
     private static void Install(string uxpRoot, bool updateOnly)
     {
-        string extensions = Path.Combine(uxpRoot, "Extensions");
-        string destination = Path.Combine(extensions, PluginId);
+        string modern = Path.Combine(uxpRoot, "Extensions", PluginId);
+        string classic = Path.Combine(Path.GetDirectoryName(uxpRoot), "CEP", "extensions", ClassicId);
+        string modernManifest = Path.Combine(modern, "manifest.json");
+        string classicManifest = Path.Combine(classic, "CSXS", "manifest.xml");
+        Version installed = File.Exists(modernManifest) ? ReadVersion(modernManifest) : null;
+        Version installedClassic = File.Exists(classicManifest) ? ReadClassicVersion(classicManifest) : null;
+        if (updateOnly && installed == null && installedClassic == null) return;
+
         string staging = Path.Combine(uxpRoot, "F2A-setup-" + Guid.NewGuid().ToString("N"));
-        string payload = Path.Combine(staging, "new");
-        string previous = Path.Combine(staging, "previous");
-        bool installed = false;
-        string manifest = Path.Combine(destination, "manifest.json");
-        if (updateOnly && !File.Exists(manifest)) return;
+        string uxpPayload = Path.Combine(staging, "uxp"), cepPayload = Path.Combine(staging, "cep");
+        var destinations = new List<string>();
+        var payloads = new List<string>();
+        bool committed = false;
+        int replaced = 0;
+        try {
+            ExtractPlugin("photoshop/uxp/", uxpPayload);
+            ExtractPlugin("photoshop/cep/", cepPayload);
+            Version bundled = ReadVersion(Path.Combine(uxpPayload, "manifest.json"));
+            if (!bundled.Equals(ReadClassicVersion(Path.Combine(cepPayload, "CSXS", "manifest.xml"))))
+                throw new InvalidDataException("Photoshop 扩展版本不一致。");
+            string shared = Directory.CreateDirectory(Path.Combine(cepPayload, "shared")).FullName;
+            foreach (string name in new[] {"main.js", "selection.js"})
+                File.Copy(Path.Combine(uxpPayload, name), Path.Combine(shared, name));
 
-        Directory.CreateDirectory(extensions);
-        try
-        {
-            ExtractPlugin(payload);
-            if (File.Exists(manifest)) {
-                int comparison = ReadVersion(manifest).CompareTo(ReadVersion(Path.Combine(payload, "manifest.json")));
-                if (comparison > 0 || (updateOnly && comparison == 0)) return;
+            // Existing opt-ins from before the CEP panel receive it on their first upgrade.
+            // Subsequent updates respect removal of either host component.
+            bool migrate = installed != null && installed < new Version(1, 0, 14);
+            if (NeedsCopy(installed, bundled, updateOnly)) {
+                destinations.Add(modern); payloads.Add(uxpPayload);
             }
-            if (Directory.Exists(destination))
-                Directory.Move(destination, previous);
-
-            try
-            {
-                Directory.Move(payload, destination);
-                installed = true;
+            if (NeedsCopy(installedClassic, bundled, updateOnly && !(migrate && installedClassic == null))) {
+                destinations.Add(classic); payloads.Add(cepPayload);
             }
-            catch
-            {
-                if (Directory.Exists(previous))
-                    Directory.Move(previous, destination);
-                throw;
+            for (int i = 0; i < destinations.Count; i++) {
+                string dest = destinations[i], previous = Path.Combine(staging, "previous-" + i);
+                Directory.CreateDirectory(Path.GetDirectoryName(dest));
+                if (Directory.Exists(dest)) Directory.Move(dest, previous);
+                try { Directory.Move(payloads[i], dest); }
+                catch { if (Directory.Exists(previous)) Directory.Move(previous, dest); throw; }
+                replaced++;
             }
-        }
-        finally
-        {
-            if (Directory.Exists(staging) && (installed || !Directory.Exists(previous)))
+            committed = true;
+        } catch {
+            for (int i = replaced - 1; i >= 0; i--) {
+                Directory.Move(destinations[i], payloads[i]);
+                string previous = Path.Combine(staging, "previous-" + i);
+                if (Directory.Exists(previous)) Directory.Move(previous, destinations[i]);
+            }
+            throw;
+        } finally {
+            if (Directory.Exists(staging) && (committed || Directory.GetDirectories(staging, "previous-*").Length == 0))
                 Directory.Delete(staging, true);
         }
     }
 
-    private static void ExtractPlugin(string target)
+    private static bool NeedsCopy(Version installed, Version bundled, bool updateOnly)
+    {
+        if (installed == null) return !updateOnly;
+        return installed < bundled || (!updateOnly && installed == bundled);
+    }
+
+    private static Version ReadClassicVersion(string manifest)
+    {
+        var xml = new XmlDocument();
+        xml.XmlResolver = null;
+        xml.Load(manifest);
+        if (xml.DocumentElement.GetAttribute("ExtensionBundleId") != ClassicId)
+            throw new InvalidDataException("Photoshop CEP 扩展 ID 不匹配。");
+        return new Version(xml.DocumentElement.GetAttribute("ExtensionBundleVersion"));
+    }
+
+    private static void ExtractPlugin(string prefix, string target)
     {
         Assembly assembly = Assembly.GetExecutingAssembly();
         foreach (string resource in assembly.GetManifestResourceNames())
         {
-            if (!resource.StartsWith(ResourcePrefix, StringComparison.Ordinal))
+            if (!resource.StartsWith(prefix, StringComparison.Ordinal))
                 continue;
 
-            string relative = resource.Substring(ResourcePrefix.Length).Replace('/', Path.DirectorySeparatorChar);
+            string relative = resource.Substring(prefix.Length).Replace('/', Path.DirectorySeparatorChar);
             string destination = Path.Combine(target, relative);
             Directory.CreateDirectory(Path.GetDirectoryName(destination));
             using (Stream source = assembly.GetManifestResourceStream(resource))
             using (Stream output = File.Create(destination))
                 source.CopyTo(output);
         }
-
-        if (!File.Exists(Path.Combine(target, "manifest.json")))
-            throw new InvalidDataException("安装包缺少 Photoshop 扩展文件。");
     }
 }

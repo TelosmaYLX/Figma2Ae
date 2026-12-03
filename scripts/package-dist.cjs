@@ -34,7 +34,7 @@ const skillFiles = existsSync(skillsRoot) ? readdirSync(skillsRoot, {withFileTyp
 const files = [
   'version.json',
   'CSXS/manifest.xml',
-  ...['client', 'figma-plugin', 'host/figma', 'host/motion', 'host/photoshop', 'motion-library', 'openpencil', 'photoshop/uxp'].flatMap(runtimeFiles),
+  ...['client', 'figma-plugin', 'host/figma', 'host/motion', 'host/photoshop', 'motion-library', 'openpencil', 'photoshop/uxp', 'photoshop/cep'].flatMap(runtimeFiles),
   'host/aetools/bridge.jsx', 'host/aetools/AETools.jsx',
   'host/quickcomp/bridge.jsx', 'host/quickcomp/QuickComp.jsx',
   ...skillFiles,
@@ -75,7 +75,7 @@ async function buildPhotoshopInstaller(target) {
   if (process.platform !== 'win32') throw new Error('Build the Photoshop installer on Windows.');
   const framework = path.join(process.env.SystemRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319');
   const source = path.join(root, 'photoshop', 'installer');
-  const photoshopFiles = runtimeFiles('photoshop/uxp').sort();
+  const photoshopFiles = [...runtimeFiles('photoshop/uxp'), ...runtimeFiles('photoshop/cep')].sort();
   const manifest = JSON.parse(await fs.readFile(path.join(root, 'photoshop/uxp/manifest.json'), 'utf8'));
   if (manifest.id !== 'com.f2a.photoshop-to-ae' || !photoshopFiles.includes('photoshop/uxp/' + manifest.main)) {
     throw new Error('The Photoshop installer requires the F2A panel manifest and entry point.');
