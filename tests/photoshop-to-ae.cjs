@@ -91,6 +91,13 @@ async function checkLayerLayout() {
     assert.equal(stack.unwrap, 1);
     assert.deepEqual(stack.present, [null, [[1, '剪贴组']], [[2, '底'], [1, '下剪贴']]]);
     assert.deepEqual(stack.gray, [0, 200, 255, 255]);
+    const partial = psdLayout.planLayout(await psdLayout.readLayout(file), [
+      {name: '底', clipping: [{name: '上剪贴'}, {name: '剪贴组', group: true}, {name: '下剪贴'}, {name: '底'}]},
+      {name: '背景', selected: true},
+    ]);
+    assert.deepEqual(partial.stacks, []);
+    assert.deepEqual(partial.offsets, []);
+    assert.deepEqual(partial.selection, [{name: '背景', selected: true, index: 3}]);
     const raw = Buffer.alloc(18), descriptor = Buffer.alloc(20);
     descriptor.writeInt32BE(1, 8);
     descriptor.writeInt32BE(4, 12);
@@ -186,6 +193,13 @@ async function checkLinkedLayers() {
   assert.deepEqual(root.layers.map(layer => layer.name), ['顶层', '剪贴', '同名']);
   assert.ok(root.layers.every(layer => layer.source === file));
   assert.equal(root.layer(2).preserveTransparency, false);
+  const wanted = new Layer('只发送这层', file);
+  const skipped = new CompItem(6, [new Layer('未选组的内容', other)]);
+  const separate = new CompItem(7, [new Layer('AE 生成的其他名字', skipped), wanted]);
+  vmContext.F2APhotoshopSourceLinks.retain(separate, [
+    {name: 'PS 的未选组', group: true}, {name: wanted.name, selected: true},
+  ]);
+  assert.deepEqual(separate.layers, [wanted]);
 }
 
 async function checkDistributedMasks() {
@@ -557,6 +571,7 @@ async function checkBridge() {
   const vector = vectorPsd();
   const maskedPixels = {width: 1, height: 1, data: Uint8ClampedArray.from([140, 128, 64, 200])};
   const maskedPsd = Buffer.from(writePsd({width: 2, height: 2, children: [
+    {name: '普通层', imageData: maskedPixels},
     {name: '组', children: [{name: '底', imageData: maskedPixels}], mask: {imageData: maskedPixels}},
     {name: '上', clipping: true, imageData: maskedPixels},
   ]}));
@@ -574,7 +589,7 @@ async function checkBridge() {
       }
       job = JSON.parse(script.slice(script.indexOf('F2APhotoshop.receive(') + 'F2APhotoshop.receive('.length, -1));
       fs.readFile(job.file).then(async bytes => {
-        assert.deepEqual(bytes, job.layout ? maskedPsd : job.shapeFile ? vector : psd);
+        assert.deepEqual(bytes, job.selection && job.selection.some(entry => entry.index) ? maskedPsd : job.shapeFile ? vector : psd);
         assert.equal(script.includes('host/photoshop/layerLayout.jsx'), !!(job.layout || job.groupMaskTag));
         if (job.layout) {
           await fs.access(job.layout.maskFile);
@@ -620,12 +635,12 @@ async function checkBridge() {
     assert.equal(destination.canPreserveGroupMasks, true);
     assert.equal(destination.canReadGroupMasks, true);
     assert.equal(destination.canLinkPsd, true);
-    function submitSource(file, importAs, compId) {
+    function submitSource(file, importAs, compId, requested = selection) {
       const query = new URLSearchParams({target: destination.token, name: '组', importAs});
       if (compId !== undefined) query.set('compId', compId);
       return fetch(url + '/import-source?' + query, {
         method: 'POST', headers: {...headers, 'Content-Type': 'application/json'},
-        body: JSON.stringify({file, selection}),
+        body: JSON.stringify({file, selection: requested}),
       });
     }
     function submit(target, importAs, compId, asShapes = false, maskTag) {
@@ -713,14 +728,25 @@ async function checkBridge() {
     await assert.rejects(fs.access(job.file), {code:'ENOENT'});
     await assert.rejects(fs.access(path.dirname(job.file)), {code:'ENOENT'});
     await fs.writeFile(original, maskedPsd);
-    assert.equal((await submitSource(original, 'COMP')).status, 400);
+    const requested = [
+      {name: '组', clipping: [{name: '上', selected: true}, {name: '组', group: true, selected: true}]},
+      {name: '普通层'},
+    ];
+    assert.equal((await submitSource(original, 'COMP', undefined, requested)).status, 400);
     await assert.rejects(fs.access(job.layout.donor), {code: 'ENOENT'});
     await assert.rejects(fs.access(job.layout.maskFile), {code: 'ENOENT'});
     rejectImport = false;
-    assert.equal((await submitSource(original, 'COMP')).status, 200);
+    assert.equal((await submitSource(original, 'COMP', undefined, requested)).status, 200);
     await assert.rejects(fs.access(path.dirname(job.layout.donor)), {code: 'ENOENT'});
     await fs.access(job.layout.maskFile);
     stored.push(job.layout.maskFile);
+    const plainSelection = [
+      {name: '组', clipping: [{name: '上'}, {name: '组', group: true}]},
+      {name: '普通层', selected: true},
+    ];
+    assert.equal((await submitSource(original, 'COMP', undefined, plainSelection)).status, 200);
+    assert.equal(job.layout, undefined);
+    assert.deepEqual(job.selection, [{name: '普通层', selected: true, index: 2}]);
     assert.deepEqual(await fs.readFile(original), maskedPsd);
   } finally {
     await new Promise(resolve => server.stop(resolve));

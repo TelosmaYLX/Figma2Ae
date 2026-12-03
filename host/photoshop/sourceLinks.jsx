@@ -55,13 +55,22 @@ var F2APhotoshopSourceLinks = (function () {
         }
     }
 
+    function hasSelection(entry) {
+        if (entry.selected || entry.children) return true;
+        for (var i = 0; entry.clipping && i < entry.clipping.length; i++) {
+            if (hasSelection(entry.clipping[i])) return true;
+        }
+        return false;
+    }
+
     function collect(comp, layout) {
-        if (comp.numLayers !== layout.length) throw Error('AE 图层结构与 PSD 不一致。请取消链接原 PSD 后重试。');
         var selected = [];
         for (var i = 0; i < layout.length; i++) {
-            var entry = layout[i], layer = comp.layer(i + 1);
+            var entry = layout[i];
+            if (!hasSelection(entry)) continue;
+            var index = entry.index || i + 1, layer = index <= comp.numLayers && comp.layer(index);
             // AE localizes the special PSD Background layer. Match it by stack position.
-            if ((!entry.background && layer.name !== entry.name) ||
+            if (!layer || (!entry.background && layer.name !== entry.name) ||
                 ((layer.source instanceof CompItem) !== !!(entry.group || entry.clipping))) {
                 throw Error('AE 无法匹配图层「' + entry.name + '」。请取消链接原 PSD 后重试。');
             }

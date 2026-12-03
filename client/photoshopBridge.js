@@ -159,7 +159,8 @@ function create(options) {
       if (groupMaskTag) job.groupMaskTag = groupMaskTag;
       if (importAs !== 'FOOTAGE') {
         var layout = await photoshopLayout.readLayout(job.file);
-        var plan = layout && photoshopLayout.planLayout(layout);
+        var plan = layout && photoshopLayout.planLayout(layout, job.selection);
+        if (plan && plan.selection) job.selection = plan.selection;
         if (plan && (plan.stacks.length || plan.masks.length || plan.ranges.length)) {
           job.layout = {stacks: plan.stacks, ranges: plan.ranges, masks: []};
           if (plan.offsets.length) {

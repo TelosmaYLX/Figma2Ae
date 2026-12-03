@@ -117,60 +117,96 @@ async function readLayout(file) {
 // Project both versions of the native tree before any AE layer is moved.
 // A pixel clipping base becomes a precomp. AE omits the layers clipped to a
 // group from its timeline, but creates their source footage in the project.
-function planLayout(layout) {
+function planLayout(layout, selection) {
   const stacks = [], masks = [], offsets = [], ranges = [];
   function independent(node) {
     return !node.backdrop && (node.blend === 'norm' || node.blend === 'pass') &&
       (!node.children || node.children.every(independent));
   }
-  function visit(layers, original, donor) {
-    let i = 0, originalIndex = 0, donorIndex = 0;
+  function selected(entry) {
+    return entry && (entry.selected || entry.children || (entry.clipping && entry.clipping.some(selected)));
+  }
+  function indexed(entry, index, children) {
+    return children ? {...entry, index, children} : {...entry, index};
+  }
+  function visit(layers, original, donor, scope) {
+    const retained = scope && [];
+    let i = 0, originalIndex = 0, donorIndex = 0, finalIndex = 0, selectionIndex = 0;
     function step(parent, index, node) {
       const ref = [index, node.name];
       // AE localizes the full-canvas Photoshop Background when it imports it.
       if (!node.index && !node.children && !node.channels.some(c => c.id === -1)) ref.push(true);
       return parent.concat([ref]);
     }
-    function child(node, a, b) {
+    function child(node, a, b, scope) {
       if (!node.children) return;
       if (node.mask && !(node.mask[17] & 2) && !(node.vectorMask && (node.mask[17] & 8)) &&
           node.channels.some(c => c.id === -2)) {
         masks.push({node, original: a, independent: independent(node)});
       }
-      visit(node.children, a, b);
+      return visit(node.children, a, b, scope);
     }
     while (i < layers.length) {
       const first = i;
       while (i + 1 < layers.length && layers[i].clipped) i++;
       const base = layers[i++];
       const clips = layers.slice(first, i - 1);
+      const entry = scope && scope[selectionIndex++];
+      const include = !scope || selected(entry);
       if (!clips.length || (!base.children && !clips.some(node => node.children))) {
         const a = step(original, ++originalIndex, base), b = step(donor, ++donorIndex, base);
-        child(base, a, b);
+        finalIndex++;
+        if (!include) continue;
+        const children = child(base, a, b, entry && entry.children);
         if (clips.length && base.sourceGray) ranges.push({path: a, gray: base.sourceGray});
+        if (retained) retained.push(indexed(entry, finalIndex, children));
         continue;
       }
       // AE leaves clipped folders at the same level. Only the consecutive
       // pixel clips immediately above a pixel base survive inside a native comp.
       const present = clips.map(node => node.children ? step(original, ++originalIndex, node) : null);
       const a = step(original, ++originalIndex, base);
+      if (!include) {
+        // The original and the donor both keep this stack in its native layout.
+        const span = 1 + clips.filter(node => node.children).length;
+        donorIndex += span;
+        finalIndex += span;
+        continue;
+      }
       let bottom = clips.length;
       if (!base.children) while (bottom && !clips[bottom - 1].children) bottom--;
       for (let j = bottom; j < clips.length; j++) present[j] = step(a, j - bottom + 1, clips[j]);
-      const top = clips.map((node, j) => {
-        const b = step(donor, ++donorIndex, node);
-        offsets.push(node.clipAt);
-        child(node, present[j], b);
-        return b;
-      });
+      const top = clips.map(node => step(donor, ++donorIndex, node));
       const b = step(donor, ++donorIndex, base);
-      child(base, a, b);
+      const members = entry && entry.clipping, keepMembers = members && [];
+      if (entry && (!members || members.length !== clips.length + 1)) {
+        throw Error('PSD 剪贴结构与选区不一致。请取消链接原 PSD 后重试。');
+      }
+      for (let j = 0; j < clips.length; j++) {
+        const clip = clips[j], member = members && members[j];
+        offsets.push(clip.clipAt);
+        if (!members || selected(member)) {
+          const children = child(clip, present[j], top[j], member && member.children);
+          if (keepMembers) keepMembers.push(indexed(member, j + 1, children));
+        }
+      }
+      const last = members && members[clips.length];
+      if (!members || selected(last)) {
+        const children = child(base, a, b, last && last.children);
+        if (keepMembers) keepMembers.push(indexed(last, clips.length + 1, children));
+      }
+      finalIndex++;
+      if (retained) retained.push({...entry, index: finalIndex, clipping: keepMembers});
       stacks.push({base: a, donorBase: b, top, present, unwrap: clips.length - bottom,
         independent: independent(base) && clips.every(independent), gray: base.sourceGray});
     }
+    if (scope && selectionIndex !== scope.length) {
+      throw Error('PSD 图层结构与选区不一致。请取消链接原 PSD 后重试。');
+    }
+    return retained;
   }
-  visit(layout.roots, [], []);
-  return {stacks, masks, ranges, offsets};
+  const retained = visit(layout.roots, [], [], selection);
+  return {stacks, masks, ranges, offsets, selection: retained};
 }
 
 function word(value) { const b = Buffer.alloc(2); b.writeUInt16BE(value & 65535); return b; }

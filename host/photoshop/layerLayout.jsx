@@ -41,8 +41,8 @@ var F2APhotoshopLayout = (function () {
         return byKey;
     }
 
-    function bindSources(tasks, originals) {
-        var seen = {}, required = {}, replacements = {};
+    function bindSources(tasks, originals, previous) {
+        var seen = {}, required = {}, replacements = {}, unused;
         for (var t = 0; t < tasks.length; t++) {
             var clips = tasks[t].clips;
             for (var c = 0; c < clips.length; c++) {
@@ -58,6 +58,16 @@ var F2APhotoshopLayout = (function () {
         function byImportOrder(a, b) { return a.id - b.id; }
         for (var key in required) if (required.hasOwnProperty(key)) {
             var from = required[key], to = originals[key];
+            if (to && to.length > from.length) {
+                // Unselected stacks stay clipped in the donor, leaving the same
+                // unused footage as the original. Include it when pairing duplicates.
+                if (!unused) unused = originalSources(app.project, previous);
+                var originalIds = {}, candidates = unused[key] || [];
+                for (var i = 0; i < to.length; i++) originalIds[to[i].id] = true;
+                for (var n = 0; n < candidates.length; n++) {
+                    if (!originalIds[candidates[n].id]) from.push(candidates[n]);
+                }
+            }
             if (!to || to.length !== from.length) throw Error('无法匹配原 PSD 剪贴素材「' + from[0].name + '」。');
             from.sort(byImportOrder); to.sort(byImportOrder);
             for (var j = 0; j < from.length; j++) replacements[from[j].id] = to[j];
@@ -149,7 +159,7 @@ var F2APhotoshopLayout = (function () {
         }
         if (spec.maskFile) maskComp.remove();
         if (tasks.length) {
-            var replacements = bindSources(tasks, originals);
+            var replacements = bindSources(tasks, originals, previous);
             for (var k = 0; k < tasks.length; k++) rebuild(tasks[k], replacements, passStacks, ranges);
         }
         return {groups: groups, independent: independent, passStacks: passStacks, ranges: ranges};
