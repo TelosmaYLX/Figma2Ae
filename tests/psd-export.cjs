@@ -280,9 +280,39 @@ async function checkInvisiblePaintsAndClips() {
   assert.ok(layer('Ellipse').vectorMask);
 }
 
+async function checkMaskedBlendsAndMinification() {
+  const pixels = new Uint8ClampedArray(10 * 5 * 4);
+  for (let i = 0; i < 50; i++) {
+    pixels.set(i % 5 === 0 ? [210, 80, 30, 255] : [0, 255, 0, 0], i * 4);
+  }
+  const image = {w: 2, h: 1, ext: 'png', data: encodePngRgba(10, 5, pixels).toString('base64')};
+  const modes = ['LINEAR_DODGE', 'LINEAR_BURN', 'PLUS_LIGHTER', 'PLUS_DARKER'];
+  const {buffer} = await buildPsdBuffer({
+    frame: {width: 4, height: 4},
+    containers: modes.map(mode => ({id: mode, name: mode, blend: mode, maskId: 'mask'})),
+    images: [
+      {w: 8, h: 8, data: REAL_PNG.toString('base64'), maskSource: 'mask'},
+      ...modes.map(mode => ({...image, name: 'Texture', path: [mode]})),
+      {...image, name: 'Raster export', rasterScale: 5},
+      {...image, name: 'Rotated fill', imageMatrix: [0, 2, -1, 0, 2, 0]},
+    ],
+  });
+  const {children} = readPsd(buffer, {useImageData: true, skipCompositeImageData: true});
+  for (const [index, mode] of modes.entries()) {
+    const group = children.find(layer => layer.name === mode);
+    assert.equal(group.blendMode, index % 2 === 0 ? 'linear dodge' : 'linear burn');
+    assert.ok(group.mask && group.children.length === 1);
+  }
+  const expected = [210, 80, 30, 51, 210, 80, 30, 51];
+  for (const layer of [children[0].children[0], ...children.filter(layer => !layer.children)]) {
+    assert.deepEqual(Array.from(layer.imageData.data), expected, layer.name);
+  }
+}
+
 (async () => {
   await checkImagePlacement();
   await checkInvisiblePaintsAndClips();
+  await checkMaskedBlendsAndMinification();
   // The curve peaks at y=75. Its two handles extend to 100.
   const ramp = {kind: 'grad', type: 'linear', p0: [52.5, 30], p1: [67.5, 45],
     stops: [{offset: 0, color: [0,0,0]}, {offset: 0.625, color: [1,1,1]}]};

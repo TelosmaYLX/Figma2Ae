@@ -14,11 +14,13 @@ const PSD_BLEND_MAP = {
   NORMAL: 'normal',
   DARKEN: 'darken',
   MULTIPLY: 'multiply',
+  LINEAR_BURN: 'linear burn',
   PLUS_DARKER: 'linear burn',
   COLOR_BURN: 'color burn',
   LIGHTEN: 'lighten',
   SCREEN: 'screen',
-  PLUS_LIGHTER: 'linear light',
+  LINEAR_DODGE: 'linear dodge',
+  PLUS_LIGHTER: 'linear dodge',
   COLOR_DODGE: 'color dodge',
   OVERLAY: 'overlay',
   SOFT_LIGHT: 'soft light',
@@ -35,35 +37,33 @@ function psdBlendMode(mode) {
   return PSD_BLEND_MAP[mode ? String(mode).toUpperCase() : ''] || 'normal';
 }
 
-function sampleBilinearPremul(src, sw, sh, sx, sy) {
-  if (sx <= -1 || sy <= -1 || sx >= sw || sy >= sh) return [0, 0, 0, 0];
-  const x0 = Math.floor(sx), y0 = Math.floor(sy);
-  const fx = sx - x0, fy = sy - y0;
-  const xs = [x0, x0 + 1], ys = [y0, y0 + 1];
-  const wx = [1 - fx, fx], wy = [1 - fy, fy];
-  let r = 0, g = 0, b = 0, a = 0;
-  for (let j = 0; j < 2; j++) {
-    const py = ys[j];
-    if (py < 0 || py >= sh) continue;
-    for (let i = 0; i < 2; i++) {
-      const px = xs[i];
-      if (px < 0 || px >= sw) continue;
-      const w = wx[i] * wy[j];
-      const idx = (py * sw + px) * 4;
-      const alpha = src[idx + 3] / 255;
-      r += src[idx] * alpha * w;
-      g += src[idx + 1] * alpha * w;
-      b += src[idx + 2] * alpha * w;
-      a += alpha * w;
+// A one-texel footprint gives bilinear interpolation. Widen it on each
+// shrinking axis so fine detail and translucent edges contribute by area.
+function sampleRgba(src, cx, cy, spanX, spanY, out, offset) {
+  const left = cx - spanX / 2, right = cx + spanX / 2;
+  const top = cy - spanY / 2, bottom = cy + spanY / 2;
+  const x0 = Math.max(0, Math.floor(left)), x1 = Math.min(src.width, Math.ceil(right));
+  const y0 = Math.max(0, Math.floor(top)), y1 = Math.min(src.height, Math.ceil(bottom));
+  if (x0 >= x1 || y0 >= y1) return;
+  let r = 0, g = 0, b = 0, alpha = 0;
+  for (let y = y0; y < y1; y++) {
+    const height = Math.min(y + 1, bottom) - Math.max(y, top);
+    let i = (y * src.width + x0) * 4;
+    for (let x = x0; x < x1; x++, i += 4) {
+      const width = Math.min(x + 1, right) - Math.max(x, left);
+      const weight = width * height * src.data[i + 3];
+      r += weight * src.data[i];
+      g += weight * src.data[i + 1];
+      b += weight * src.data[i + 2];
+      alpha += weight;
     }
   }
-  if (a <= 0) return [0, 0, 0, 0];
-  return [
-    Math.min(255, Math.max(0, Math.round(r / a))),
-    Math.min(255, Math.max(0, Math.round(g / a))),
-    Math.min(255, Math.max(0, Math.round(b / a))),
-    Math.min(255, Math.max(0, Math.round(a * 255))),
-  ];
+  if (alpha > 0) {
+    out[offset] = Math.round(r / alpha);
+    out[offset + 1] = Math.round(g / alpha);
+    out[offset + 2] = Math.round(b / alpha);
+    out[offset + 3] = Math.round(alpha / (spanX * spanY));
+  }
 }
 
 async function convertNonPngToPngWindows(rawBytes, ext) {
@@ -120,13 +120,12 @@ function resizeRgba(src, targetW, targetH) {
     return { width: tw, height: th, data: new Uint8ClampedArray(src.data) };
   }
   const out = new Uint8ClampedArray(tw * th * 4);
+  const scaleX = src.width / tw, scaleY = src.height / th;
+  const spanX = Math.max(1, scaleX), spanY = Math.max(1, scaleY);
   for (let y = 0; y < th; y++) {
-    const sy = ((y + 0.5) / th) * src.height - 0.5;
+    const sy = (y + 0.5) * scaleY;
     for (let x = 0; x < tw; x++) {
-      const sx = ((x + 0.5) / tw) * src.width - 0.5;
-      const p = sampleBilinearPremul(src.data, src.width, src.height, sx, sy);
-      const di = (y * tw + x) * 4;
-      out[di] = p[0]; out[di + 1] = p[1]; out[di + 2] = p[2]; out[di + 3] = p[3];
+      sampleRgba(src, (x + 0.5) * scaleX, sy, spanX, spanY, out, (y * tw + x) * 4);
     }
   }
   return { width: tw, height: th, data: out };
@@ -143,17 +142,16 @@ function warpRgbaAffine(src, outW, outH, mat) {
     return resizeRgba(src, tw, th);
   }
   const invA = d / det, invB = -b / det, invC = -c / det, invD = a / det;
+  const spanX = Math.max(1, 1 / Math.hypot(a, b)), spanY = Math.max(1, 1 / Math.hypot(c, d));
+  const bilinear = spanX === 1 && spanY === 1;
   const out = new Uint8ClampedArray(tw * th * 4);
   for (let y = 0; y < th; y++) {
     const dy = (y + 0.5) - f;
     for (let x = 0; x < tw; x++) {
       const dx = (x + 0.5) - e;
-      const sx = invA * dx + invC * dy - 0.5;
-      const sy = invB * dx + invD * dy - 0.5;
-      if (sx < -0.5 || sy < -0.5 || sx > src.width - 0.5 || sy > src.height - 0.5) continue;
-      const p = sampleBilinearPremul(src.data, src.width, src.height, sx, sy);
-      const di = (y * tw + x) * 4;
-      out[di] = p[0]; out[di + 1] = p[1]; out[di + 2] = p[2]; out[di + 3] = p[3];
+      const sx = invA * dx + invC * dy, sy = invB * dx + invD * dy;
+      if (bilinear && (sx < 0 || sy < 0 || sx > src.width || sy > src.height)) continue;
+      sampleRgba(src, sx, sy, spanX, spanY, out, (y * tw + x) * 4);
     }
   }
   return { width: tw, height: th, data: out };
