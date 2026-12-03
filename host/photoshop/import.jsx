@@ -9,12 +9,28 @@ var F2APhotoshop = (function () {
         return project.file ? project.file.fsName : '';
     }
 
+    function layerLibrary() {
+        if (typeof ExternalObject === 'undefined') return null;
+        if ($.global.f2aPhotoshopLayerLibrary === undefined) {
+            var library = null;
+            try {
+                var file = new File(Folder.startup.fullName + '/Plug-ins/F2A/F2APhotoshopLayer.aex');
+                if (file.exists) {
+                    var candidate = new ExternalObject('lib:' + file.fsName);
+                    if (candidate.available()) library = candidate;
+                }
+            } catch (error) {}
+            $.global.f2aPhotoshopLayerLibrary = library;
+        }
+        return $.global.f2aPhotoshopLayerLibrary;
+    }
+
     function target() {
         var project = app.project;
         if (!project) return reply('error', '请先打开 AE 项目。');
         var comp = activeComp(project);
         return ['target', comp ? comp.id : 0, encodeURIComponent(comp ? comp.name : ''),
-            encodeURIComponent(projectFile(project))].join('\t');
+            encodeURIComponent(projectFile(project)), layerLibrary() ? 1 : 0].join('\t');
     }
 
     function reply(kind, text, mode, count, shapes, masks) {
@@ -50,6 +66,37 @@ var F2APhotoshop = (function () {
         }
         retain(comp);
         removeImportedItems(project, previousIds, kept);
+    }
+
+    function importSubset(project, original, mode, subset, previousIds) {
+        var library = layerLibrary();
+        if (!library) return null;
+        function sameSource() {
+            return original.length === subset.size && Math.floor(original.modified.getTime() / 1000) === subset.modified;
+        }
+        try {
+            if (!sameSource()) return null;
+            var io = new ImportOptions(new File(File.encode(subset.file.replace(/\\/g, '/'))));
+            io.importAs = mode;
+            var comp = project.importFile(io);
+            F2APhotoshopSourceLinks.retain(comp, subset.selection);
+            if (comp.numLayers !== subset.layers.length) throw Error();
+            for (var i = 0; i < subset.layers.length; i++) {
+                var spec = subset.layers[i], layer = comp.layer(i + 1), source = layer.source;
+                // retain verified the original names. Copying a child into a
+                // comp with a namesake can make AE suffix its timeline name.
+                if (!(source instanceof FootageItem)) throw Error();
+                var width = source.width, height = source.height;
+                if (!library.relink(original.fsName, source.id, spec.id, spec.index) ||
+                    source.footageMissing || source.width !== width || source.height !== height) throw Error();
+            }
+            if (!sameSource()) throw Error();
+            return comp;
+        } catch (error) {
+            // The destination has not been touched. Retry the native full-document import.
+            removeImportedItems(project, previousIds);
+            return null;
+        }
     }
 
     function fitDuration(comp, duration) {
@@ -104,7 +151,7 @@ var F2APhotoshop = (function () {
         var shapes;
         if (job.selection) {
             if (state) F2APhotoshopLayout.capture(source, state);
-            F2APhotoshopSourceLinks.retain(source, job.selection);
+            if (!job.subsetRetained) F2APhotoshopSourceLinks.retain(source, job.selection);
         } else {
             removeFullCompMasks(source, {});
             shapes = convertShapes(source, job.shapeFile, cropped);
@@ -175,12 +222,17 @@ var F2APhotoshop = (function () {
         }
         try {
             var file = job.selection || job.layout ? File.encode(job.file.replace(/\\/g, '/')) : job.file;
-            var options = new ImportOptions(new File(file));
+            var originalFile = new File(file);
+            var options = new ImportOptions(originalFile);
             var mode = ImportAsType[legacyActiveComp ? 'COMP_CROPPED_LAYERS' : (job.importAs || 'COMP_CROPPED_LAYERS')];
-            if (!mode || !options.canImportAs(mode)) throw Error('AE 无法按所选方式导入 PSD。');
-            options.importAs = mode;
             if (mode !== ImportAsType.FOOTAGE) previousIds = projectItemIds(project);
-            var item = project.importFile(options);
+            var item = job.subset && importSubset(project, originalFile, mode, job.subset, previousIds);
+            job.subsetRetained = !!item;
+            if (!item) {
+                if (!mode || !options.canImportAs(mode)) throw Error('AE 无法按所选方式导入 PSD。');
+                options.importAs = mode;
+                item = project.importFile(options);
+            }
             if (!item) throw Error('AE 无法读取 PSD。');
             var cropped = mode === ImportAsType.COMP_CROPPED_LAYERS;
             if (mode === ImportAsType.FOOTAGE) return reply('ok', item.name, 'footage');

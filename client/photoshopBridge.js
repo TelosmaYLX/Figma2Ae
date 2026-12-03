@@ -80,7 +80,8 @@ function create(options) {
 
   async function target() {
     var fields = await evaluate('target()', 'target');
-    return {id: Number(fields[1]), name: decodeURIComponent(fields[2]), projectFile: decodeURIComponent(fields[3])};
+    return {id: Number(fields[1]), name: decodeURIComponent(fields[2]), projectFile: decodeURIComponent(fields[3]),
+      canRelinkLayers: fields[4] === '1'};
   }
 
   async function receive(req, url, sourceKind) {
@@ -115,7 +116,7 @@ function create(options) {
     var name = (url.searchParams.get('name') || 'Photoshop').slice(0, 100);
     var assetName = filename(name, 'Photoshop', 100);
     busy = true;
-    var scratch, shapeFile, assetDir, asset, donor, maskFile, keepMasks, retained = false;
+    var scratch, shapeFile, assetDir, asset, donor, subsetFile, maskFile, keepMasks, retained = false;
     try {
       var destination = await target();
       var projectFile = destination.projectFile;
@@ -161,7 +162,7 @@ function create(options) {
       if (compId) job.compId = compId;
       if (groupMaskTag) job.groupMaskTag = groupMaskTag;
       if (importAs !== 'FOOTAGE') {
-        var layout = await photoshopLayout.readLayout(job.file);
+        var layout = await photoshopLayout.readLayout(job.file, linked && destination.canRelinkLayers);
         var plan = layout && photoshopLayout.planLayout(layout, job.selection);
         if (plan && plan.selection) job.selection = plan.selection;
         if (plan && (plan.stacks.length || plan.masks.length || plan.ranges.length)) {
@@ -178,6 +179,16 @@ function create(options) {
             }
             job.layout.masks = plan.masks.map(m => ({key: 'M' + m.node.index, path: m.original,
               independent: m.independent}));
+          }
+        } else if (linked && layout && destination.canRelinkLayers) {
+          var subset = photoshopLayout.planSubset(layout, source.selection);
+          if (subset) {
+            try {
+              subsetFile = path.join(await scratchDirectory(), path.basename(job.file));
+              await photoshopLayout.writeSubset(job.file, subsetFile, layout, subset);
+              job.subset = {file: subsetFile, layers: subset.layers, selection: subset.selection,
+                size: layout.size, modified: layout.modified};
+            } catch (error) { console.warn('[Photoshop layer subset]', error.message); }
           }
         }
       }
@@ -204,6 +215,7 @@ function create(options) {
       if (maskFile && !keepMasks) await fsp.unlink(maskFile).catch(logCleanupError);
       if (assetDir && !(asset && retained) && !keepMasks) await fsp.rmdir(assetDir).catch(logCleanupError);
       if (scratch) {
+        if (subsetFile) await fsp.unlink(subsetFile).catch(logCleanupError);
         if (donor) await fsp.unlink(donor).catch(logCleanupError);
         if (shapeFile) await fsp.unlink(shapeFile).catch(logCleanupError);
         await fsp.rmdir(scratch).catch(logCleanupError);

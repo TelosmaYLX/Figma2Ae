@@ -38,6 +38,71 @@ function vectorPsd() {
   return Buffer.from(writePsd({width: 100, height: 80, children: [layer]}));
 }
 
+async function checkLinkedSubset() {
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'f2a-linked-layers-'));
+  try {
+    const pixel = id => ({name: '同名', id, left: id, top: 3,
+      imageData: {width: 2, height: 2, data: new Uint8ClampedArray(16).fill(id + 50)}});
+    const nodes = Array.from({length: 40}, (_, i) => pixel(i + 1));
+    nodes.push({name: '组', id: 100, children: [pixel(41), pixel(42)]});
+    const source = path.join(folder, 'source.psd'), target = path.join(folder, 'subset.psd');
+    const original = Buffer.from(writePsd({width: 64, height: 16, children: nodes}));
+    await fs.writeFile(source, original);
+    const layout = await psdLayout.readLayout(source, true);
+    const selection = layout.roots.map(n => ({name: n.name}));
+    selection[0] = {name: '组', group: true, children: [{name: '同名'}, {name: '同名', selected: true}]};
+    selection[4].selected = true;
+    const plan = psdLayout.planSubset(layout, selection);
+    assert.deepEqual(plan.layers.map(l => [l.id, l.index]), [[41, layout.roots[0].children[1].index], [37, 36]]);
+    await psdLayout.writeSubset(source, target, layout, plan);
+    const small = await psdLayout.readLayout(target, true), bytes = await fs.readFile(target);
+    assert.equal(Math.abs(small.signedCount), 4);
+    for (const [a, b] of [[layout.roots[0].children[1], small.roots[0].children[0]], [layout.roots[4], small.roots[1]]]) {
+      assert.equal(b.id, a.id);
+      assert.deepEqual(bytes.subarray(b.recordAt, b.recordAt + b.recordLength), original.subarray(a.recordAt, a.recordAt + a.recordLength));
+      b.channels.forEach((c, i) => assert.deepEqual(bytes.subarray(c.at, c.at + c.len),
+        original.subarray(a.channels[i].at, a.channels[i].at + a.channels[i].len)));
+    }
+    assert.deepEqual(await fs.readFile(source), original);
+    let ready = true, fail = false, staged;
+    const server = http.createServer(create({extension: path.resolve(__dirname, '..'), literal: JSON.stringify,
+      imageFolder: () => folder, evaluate(script, done) {
+        if (script.endsWith('.target()')) { done('target\t0\t\t\t' + Number(ready)); return; }
+        const call = 'F2APhotoshop.receive(';
+        const job = JSON.parse(script.slice(script.indexOf(call) + call.length, -1));
+        assert.equal(job.file, source);
+        assert.equal(!!job.subset, ready);
+        if (job.subset) {
+          assert.deepEqual(job.subset.layers, plan.layers);
+          staged = job.subset.file;
+          assert.equal(path.basename(staged), path.basename(source));
+        }
+        done(fail ? 'error\tfailed' : 'ok\tselection\tlayers\t2');
+      }}));
+    server.listen(0, '127.0.0.1');
+    try {
+      await once(server, 'listening');
+      const url = 'http://127.0.0.1:' + server.address().port + '/photoshop';
+      const headers = {'x-f2a-photoshop': '1', 'content-type': 'application/json'};
+      const {token} = await (await fetch(url + '/target', {headers})).json();
+      for (const state of ['fast', 'error', 'legacy']) {
+        ready = state !== 'legacy'; fail = state === 'error'; staged = null;
+        const res = await fetch(url + '/import-source?target=' + token, {
+          method: 'POST', headers, body: JSON.stringify({file: source, selection}),
+        });
+        assert.equal(res.ok, !fail);
+        if (ready) await assert.rejects(fs.stat(path.dirname(staged)), {code: 'ENOENT'});
+      }
+    } finally { await new Promise(resolve => server.close(resolve)); }
+    assert.equal(psdLayout.planSubset(layout, [{name: '组', group: true, selected: true}, ...selection.slice(1)]), null);
+    selection[4].name = 'stale';
+    assert.equal(psdLayout.planSubset(layout, selection), null);
+    selection[4].name = '同名';
+    layout.roots[4].id = 0;
+    assert.equal(psdLayout.planSubset(layout, selection), null);
+  } finally { await fs.rm(folder, {recursive: true, force: true}); }
+}
+
 async function checkLayerLayout() {
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'f2a-psd-layout-'));
   try {
@@ -1003,6 +1068,7 @@ async function checkRestart() {
 (async () => {
   await checkSelection();
   await checkBulkSelection();
+  await checkLinkedSubset();
   await checkLayerLayout();
   await checkDistributedMasks();
   await checkLinkedLayers();

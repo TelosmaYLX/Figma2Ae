@@ -1,7 +1,6 @@
 'use strict';
 
-// Read layer records and channel locations. The artwork stays on disk, including
-// smart objects; only the original compressed group-mask channels are copied.
+// Read PSD layer records and locate compressed channels without loading the artwork.
 const fs = require('fs').promises;
 const path = require('path');
 const zlib = require('zlib');
@@ -9,11 +8,12 @@ const {promisify} = require('util');
 const inflate = promisify(zlib.inflate), deflate = promisify(zlib.deflate);
 
 const adjustmentTags = new Set('brit levl curv expA vibA hue2 blnc blwh phfl mixr clrL nvrt post thrs grdm selc CgEd'.split(' '));
+const pixelTags = new Set('luni lyid lyvr lclr lspf lnsr fxrp iOpa clbl infx knko tsly lsct lsdk shmd'.split(' '));
 
-async function readLayout(file) {
+async function readLayout(file, inspectSubset = false) {
   const input = await fs.open(file, 'r');
   let cache = Buffer.alloc(0), start = 0;
-  const size = (await input.stat()).size;
+  const stat = await input.stat(), size = stat.size;
   async function bytes(at, len) {
     if (at < 0 || len < 0 || at + len > size) throw Error('PSD 图层记录不完整。');
     if (at < start || at + len > start + cache.length) {
@@ -32,7 +32,23 @@ async function readLayout(file) {
     const height = h.readUInt32BE(14), width = h.readUInt32BE(18), depth = h.readUInt16BE(22);
     if (h.toString('ascii', 0, 4) !== '8BPS' || h.readUInt16BE(4) !== 1 || ![8, 16, 32].includes(depth)) return null;
     let at = 30 + await u32(26);
-    at += 4 + await u32(at);
+    const resourcesEnd = at + 4 + await u32(at);
+    let subset = inspectSubset && depth === 8 && h.readUInt16BE(24) === 3;
+    const docChannels = h.readUInt16BE(12);
+    subset = subset && (docChannels === 3 || docChannels === 4);
+    // Layer comps and animation resources can override a layer's position or visibility.
+    for (let pos = at + 4; subset && pos < resourcesEnd;) {
+      if (pos + 7 > resourcesEnd) { subset = false; break; }
+      const tag = await bytes(pos, 7);
+      const id = tag.readUInt16BE(4);
+      if (tag.toString('ascii', 0, 4) !== '8BIM' || id === 1065 || id === 1075 || id === 4000) { subset = false; break; }
+      pos += 6 + Math.ceil((tag[6] + 1) / 2) * 2;
+      if (pos + 4 > resourcesEnd) { subset = false; break; }
+      const length = await u32(pos);
+      pos += 4 + length + length % 2;
+      if (pos > resourcesEnd) subset = false;
+    }
+    at = resourcesEnd;
     const end = at + 4 + await u32(at);
     if (end <= at + 4) return null;
     at += 4;
@@ -52,17 +68,19 @@ async function readLayout(file) {
     }
     if (!len) return null;
     at = recordsAt;
-    const count = Math.abs((await bytes(at, 2)).readInt16BE(0)), records = [];
+    const signedCount = (await bytes(at, 2)).readInt16BE(0), count = Math.abs(signedCount), records = [];
+    const ids = new Map();
     at += 2;
     for (let i = 0; i < count; i++) {
-      const channels = [], n = (await bytes(at, 18)).readUInt16BE(16);
+      const recordAt = at, channels = [], n = (await bytes(at, 18)).readUInt16BE(16);
       at += 18;
       const info = await bytes(at, 6 * n + 16);
       for (let j = 0; j < n; j++) channels.push({id: info.readInt16BE(6 * j), len: info.readUInt32BE(6 * j + 2)});
       at += n * 6;
-      const layer = {index: i, clipAt: at + 9, clipped: info[n * 6 + 9] === 1, channels,
+      const layer = {index: i, recordAt, simple: true, clipAt: at + 9, clipped: info[n * 6 + 9] === 1, channels,
         blend: info.toString('ascii', n * 6 + 4, n * 6 + 8), backdrop: false};
       const extraEnd = at + 16 + info.readUInt32BE(n * 6 + 12);
+      layer.recordLength = extraEnd - recordAt;
       at += 16;
       const maskLen = await u32(at);
       if (maskLen >= 18) layer.mask = Buffer.from(await bytes(at + 4, maskLen));
@@ -82,7 +100,21 @@ async function readLayout(file) {
       while (at + 12 <= extraEnd) {
         const tag = await bytes(at, 12), key = tag.toString('ascii', 4, 8), nbytes = tag.readUInt32BE(8);
         at += 12;
-        if (key === 'luni' && nbytes >= 4) {
+        if (subset && !pixelTags.has(key)) layer.simple = false;
+        if (key === 'artb' || key === 'artd' || key === 'abdd') subset = false;
+        if (key === 'shmd' && subset) {
+          let pos = at + 4, remaining = nbytes >= 4 ? await u32(at) : 0;
+          while (remaining-- && layer.simple) {
+            if (pos + 16 > at + nbytes) { layer.simple = false; break; }
+            const meta = await bytes(pos, 16);
+            layer.simple = meta.toString('ascii', 0, 8) === '8BIMcust';
+            pos += 16 + meta.readUInt32BE(12);
+          }
+        } else if (subset && key === 'lyid' && nbytes === 4) {
+          const id = await u32(at);
+          if (ids.has(id)) ids.get(id).id = 0;
+          else { ids.set(id, layer); layer.id = id; }
+        } else if (key === 'luni' && nbytes >= 4) {
           const textLength = Math.min(await u32(at) * 2, nbytes - 4);
           layer.name = Buffer.from(await bytes(at + 4, textLength)).swap16().toString('utf16le').replace(/\0+$/, '');
         } else if ((key === 'lsct' || key === 'lsdk') && nbytes >= 4) {
@@ -104,13 +136,14 @@ async function readLayout(file) {
       at += channel.len;
     }
     if (at > recordsAt + len) throw Error('PSD 通道数据不完整。');
-    const roots = [], stack = [roots];
+    const roots = [], stack = [{children: roots}];
     for (const layer of records.reverse()) {
-      if (layer.section === 3) { stack.pop(); continue; }
-      stack[stack.length - 1].push(layer);
-      if (layer.section === 1 || layer.section === 2) { layer.children = []; stack.push(layer.children); }
+      if (layer.section === 3) { stack.pop().endRecord = layer; continue; }
+      stack[stack.length - 1].children.push(layer);
+      if (layer.section === 1 || layer.section === 2) { layer.children = []; stack.push(layer); }
     }
-    return {width, height, depth, roots};
+    return {width, height, depth, roots, subset: subset && recordsAt === resourcesEnd + 8,
+      resourcesEnd, docChannels, signedCount, size, modified: Math.floor(stat.mtimeMs / 1000)};
   } finally { await input.close(); }
 }
 
@@ -291,13 +324,13 @@ async function floatMask(data, descriptor) {
 
 // AE's layered PSD reader accepts ZIP for individual channels, and requires
 // raw or PackBits for the composite. Its RGB is unused by the track mattes.
-function mergedImage(width, height, depth) {
+function mergedImage(width, height, depth, channels = 3) {
   const runs = [];
   for (let left = width * depth / 8; left > 0; left -= 128) {
     const count = Math.min(128, left);
     runs.push(count === 1 ? 0 : 257 - count, 0);
   }
-  const row = Buffer.from(runs), count = height * 3;
+  const row = Buffer.from(runs), count = height * channels;
   const lengths = Buffer.alloc(count * 2, word(row.length));
   return Buffer.concat([word(1), lengths, Buffer.alloc(count * row.length, row)]);
 }
@@ -344,4 +377,71 @@ async function writeDonor(file, folder, offsets) {
   return target;
 }
 
-module.exports = {readLayout, planLayout, writeMasks, writeDonor};
+// Keep native records for the selected pixels and their ancestor folders. AE
+// supplies the transforms and interpretation; large unrelated channels stay on disk.
+function planSubset(layout, selection) {
+  if (!layout.subset || Math.abs(layout.signedCount) < 32) return null;
+  const records = [], layers = [];
+  function chosen(entry) {
+    return entry.selected || entry.children || (entry.clipping && entry.clipping.some(chosen));
+  }
+  function visit(nodes, entries) {
+    const retained = [];
+    let i = 0;
+    for (const entry of entries) {
+      i += entry.clipping ? entry.clipping.length : 1;
+      const node = nodes[i - 1];
+      if (!node) return null;
+      if (!chosen(entry)) continue;
+      if (entry.clipping || entry.background || node.clipped || !node.simple || node.mask || node.backdrop ||
+          node.name !== entry.name || !!node.children !== !!entry.group) return null;
+      if (node.children) {
+        if (entry.selected || !entry.children || !node.endRecord) return null;
+        const children = visit(node.children, entry.children);
+        if (!children) return null;
+        retained.push({name: node.name, group: true, children});
+        records.push(node, node.endRecord);
+      } else {
+        if (!entry.selected || !node.id || node.id > 0x7fffffff || !node.channels.some(c => c.id === -1) ||
+            layers.length >= 8) return null;
+        retained.push({name: node.name, selected: true});
+        layers.push({id: node.id, index: node.index});
+        records.push(node);
+      }
+    }
+    return i === nodes.length ? retained : null;
+  }
+  const retained = visit(layout.roots, selection);
+  if (!retained || !layers.length || records.length * 4 > Math.abs(layout.signedCount)) return null;
+  records.sort((a, b) => a.index - b.index);
+  return {selection: retained, records, layers};
+}
+
+async function writeSubset(file, target, layout, plan) {
+  const records = plan.records, channels = records.flatMap(node => node.channels);
+  const length = 2 + records.reduce((n, r) => n + r.recordLength, 0) + channels.reduce((n, c) => n + c.len, 0);
+  const even = length + length % 2;
+  const input = await fs.open(file, 'r');
+  try {
+    const output = await fs.open(target, 'wx');
+    try {
+      const buffer = Buffer.allocUnsafe(256 * 1024);
+      async function copy(at, size) {
+        while (size > 0) {
+          const n = (await input.read(buffer, 0, Math.min(buffer.length, size), at)).bytesRead;
+          if (!n) throw Error('PSD 通道数据不完整。');
+          await output.writeFile(buffer.subarray(0, n));
+          size -= n; at += n;
+        }
+      }
+      await copy(0, layout.resourcesEnd);
+      await output.writeFile(Buffer.concat([long(8 + even), long(even), word(layout.signedCount < 0 ? -records.length : records.length)]));
+      for (const node of records) await copy(node.recordAt, node.recordLength);
+      for (const channel of channels) await copy(channel.at, channel.len);
+      await output.writeFile(Buffer.alloc(4 + even - length)); // Padding and empty global mask.
+      await output.writeFile(mergedImage(layout.width, layout.height, layout.depth, layout.docChannels));
+    } finally { await output.close(); }
+  } finally { await input.close(); }
+}
+
+module.exports = {readLayout, planLayout, writeMasks, writeDonor, planSubset, writeSubset};

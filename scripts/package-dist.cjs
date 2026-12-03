@@ -118,6 +118,7 @@ async function stagePackage(target) {
   entries.push(['ae-plugin/FigmaImageGradePlugin/FigmaImageGrade.aex', 'ae-plugins/FigmaImageGrade.aex']);
   entries.push(['ae-plugin/FigmaBackgroundBlurPlugin/FigmaBackgroundBlur.aex', 'ae-plugins/FigmaBackgroundBlur.aex']);
   entries.push(['ae-plugin/QuickComp/QuickComp.aex', 'ae-plugins/QuickComp.aex']);
+  entries.push(['ae-plugin/PhotoshopLayer/F2APhotoshopLayer.aex', 'ae-plugins/F2APhotoshopLayer.aex']);
   for (const file of ['README.txt', 'INSTALL.md', 'install.cmd']) entries.push(['scripts/distribution/' + file, file]);
   for (const vendor of ['cursor-talk-to-figma-mcp', 'figwright']) {
     entries.push(['mcp/vendor/' + vendor + '/LICENSE', 'licenses/' + vendor + '.txt']);

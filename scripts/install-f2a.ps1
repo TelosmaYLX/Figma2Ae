@@ -77,6 +77,10 @@ try {
     if (Test-Path -LiteralPath $f2aQuickCompPlugin) {
         & (Join-Path $PSScriptRoot 'install-ae-plugins.ps1') -AexPath $f2aQuickCompPlugin -MinVersion 24 -KeepStandalone
     }
+    $f2aPhotoshopLayerPlugin = Join-Path (Split-Path -Parent $PSScriptRoot) 'ae-plugins\F2APhotoshopLayer.aex'
+    if (Test-Path -LiteralPath $f2aPhotoshopLayerPlugin) {
+        & (Join-Path $PSScriptRoot 'install-ae-plugins.ps1') -AexPath $f2aPhotoshopLayerPlugin
+    }
 
     if (-not $Update) {
         foreach ($f2aVersion in 9..12) {

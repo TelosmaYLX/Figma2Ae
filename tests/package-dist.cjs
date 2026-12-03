@@ -110,6 +110,7 @@ async function check() {
     assert.ok(packaged.includes('host/quickcomp/bridge.jsx'));
     assert.ok(packaged.includes('host/quickcomp/QuickComp.jsx'));
     assert.ok(packaged.includes('ae-plugins/QuickComp.aex'));
+    assert.ok(packaged.includes('ae-plugins/F2APhotoshopLayer.aex'));
     assert.ok(packaged.includes('scripts/install-ae-plugins.ps1'));
     assert.ok(packaged.includes('scripts/install-f2a.ps1'));
     assert.ok(packaged.includes('scripts/update-f2a.ps1'));
@@ -239,6 +240,7 @@ async function check() {
       'the update copies FigmaImageGrade.aex into the AE Plug-ins folder');
     assert.ok((await fs.stat(path.join(fakePlugins, 'F2A/FigmaBackgroundBlur.aex'))).isFile(),
       'the update copies FigmaBackgroundBlur.aex into the AE Plug-ins folder');
+    assert.ok((await fs.stat(path.join(fakePlugins, 'F2A/F2APhotoshopLayer.aex'))).isFile());
     assert.ok((await fs.stat(path.join(target, added))).isFile());
     for (const file of removed) await assert.rejects(fs.access(path.join(target, file)), {code:'ENOENT'});
     const skillEntry = await fs.readFile(path.join(target, 'skills', skill, 'SKILL.md'), 'utf8');
