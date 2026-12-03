@@ -793,7 +793,12 @@ var SVGParser = (function () {
             shape.hidden = base.hidden; shape.maskId = base.maskId; shapes.push(shape);
           } else {
             var paints = shape.extraPaints || [];
-            paints = paints.filter(function (p) { return p.under; }).concat([{kind:'fill',color:shape.fill,gradient:shape.gradient,opacity:shape.fillOpacity}]).concat(paints.filter(function (p) { return !p.under; }));
+            var under = [], above = [{kind:'fill',color:shape.fill,gradient:shape.gradient,opacity:shape.fillOpacity}];
+            for (var pi = 0; pi < paints.length; pi++) {
+              if (paints[pi].under) under.push(paints[pi]);
+              else above.push(paints[pi]);
+            }
+            paints = under.concat(above);
             base.extraPaints = base.extraPaints || [];
             for (var op = 0; op < paints.length; op++) base.extraPaints.push({kind:'fill',color:paints[op].color,gradient:paints[op].gradient,opacity:paints[op].opacity,fillRule:shape.fillRule,subpaths:shape.subpaths});
           }
@@ -807,15 +812,18 @@ var SVGParser = (function () {
   function layerStyleStrokes(shapes) {
     var out = [];
     for (var i = 0; i < shapes.length; i++) {
-      var s = shapes[i], closed = !!s.prim, j;
+      var s = shapes[i], closed = !!s.prim, allOpen = false, j;
       if (!closed && s.subpaths.length) {
-        closed = true;
-        for (j = 0; j < s.subpaths.length; j++) if (!s.subpaths[j].closed) closed = false;
+        closed = allOpen = true;
+        for (j = 0; j < s.subpaths.length; j++) {
+          if (s.subpaths[j].closed) allOpen = false;
+          else closed = false;
+        }
       }
       if (!closed) {
         // For an open centerline without a source outline, keep a native centered
         // stroke. AE Offset Paths would stroke both edges of the offset band.
-        if (s.subpaths.length && s.subpaths.every(function (subpath) { return !subpath.closed; })) {
+        if (allOpen) {
           s.strokeAlign = 'CENTER';
           var extraPaints = s.extraPaints || [];
           for (j = 0; j < extraPaints.length; j++) {

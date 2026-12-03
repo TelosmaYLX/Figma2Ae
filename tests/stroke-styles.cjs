@@ -39,7 +39,30 @@ function fixture(thin=false){
   const packet={name:'Stroke styles',svg:'<svg width="440" height="430"></svg>',frame:{width:440,height:430},nodes,texts,imageCount:0};
   return {packet,model:normalize(packet),gradient,texts};
 }
+async function checkHostPaths(){
+  const vm=require('node:vm');
+  const host=vm.createContext({});
+  vm.runInContext('delete Array.prototype.every; delete Array.prototype.filter;',host);
+  vm.runInContext(await fs.readFile(require.resolve('../host/figma/svgParser.js'),'utf8'),host);
+  const open='M0 0H60L70 12',closed='M0 0H60V40Z';
+  const vector=(paths,extra={})=>rect('Vector','OUTSIDE',0,0,{prim:null,paths:paths.map(d=>({d})),...extra});
+  const parse=node=>host.SVGParser.fromNodes([node],100,80).shapes[0];
+  const line=parse(vector([open,open],{strokes:[stroke,stroke]}));
+  assert.equal(line.strokeAlign,'CENTER');
+  assert.equal(line.extraPaints[0].align,'CENTER');
+  assert.equal(parse(vector([closed])).layerStroke.align,'OUTSIDE');
+  for(const paths of [[open,closed],[closed,open]]){
+    const mixed=parse(vector(paths));
+    assert.equal(mixed.strokeAlign,'OUTSIDE');
+    assert.ok(!mixed.layerStroke);
+  }
+  const outlined=parse(vector([open],{strokes:[],outlinedStrokes:[{
+    paths:[{d:closed}],matrix:[1,0,0,1,0,0],fills:[fill,stroke],
+  }]}));
+  assert.deepEqual(Array.from(outlined.extraPaints,p=>Array.from(p.color)),[fill.color,stroke.color]);
+}
 async function check(){
+  await checkHostPaths();
   const thin=process.argv.includes('--thin');
   const {packet,model,gradient,texts}=fixture(thin),styles=model.shapes.filter(s=>s.layerStroke);
   assert.equal(styles.length,8);assert.ok(model.shapes.every(s=>!s.stroke&&!s.strokeGradient));
@@ -76,4 +99,4 @@ async function check(){
   console.log('PASS: solid closed borders and editable text use Layer Styles; native alignments, fill/stroke alpha, no-fill, gradients, multiple borders; real AEP generation');
 }
 if(require.main===module)check().catch(error=>{console.error(error);process.exitCode=1;});
-module.exports={fixture};
+module.exports={fixture,checkHostPaths};
