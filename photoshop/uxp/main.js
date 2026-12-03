@@ -95,13 +95,14 @@ sendButton.addEventListener('click', async () => {
   setOptionsDisabled(true);
   result.textContent = '正在发送图层…';
   try {
-    let query = (source ? '/import-source' : '/import') + '?target=' + receiver.token +
+    const endpoint = source ? '/import-source' : receiver.canCopyStagedPsd ? '/import-staged' : '/import';
+    let query = endpoint + '?target=' + receiver.token +
       '&name=' + encodeURIComponent(current.name) + '&importAs=' + importAs;
     if (compId) query += '&compId=' + compId;
     let contentType, body;
     if (source) {
       contentType = 'application/json';
-      body = JSON.stringify(link(current, source));
+      body = JSON.stringify(await link(current, source));
     } else {
       const temporary = await storage.localFileSystem.getTemporaryFolder();
       file = await temporary.createFile('f2a-' + Date.now() + '.psd');
@@ -109,8 +110,13 @@ sendButton.addEventListener('click', async () => {
       if (groupMaskTag && !receiver.canPreserveGroupMasks) throw new Error('请更新并刷新 AE 的 F2A 面板。');
       if (convertShapes) query += '&convertShapes=1';
       if (groupMaskTag) query += '&groupMaskTag=' + groupMaskTag;
-      contentType = 'application/octet-stream';
-      body = await file.read({format: storage.formats.binary});
+      if (receiver.canCopyStagedPsd) {
+        contentType = 'application/json';
+        body = JSON.stringify({file: file.nativePath});
+      } else {
+        contentType = 'application/octet-stream';
+        body = await file.read({format: storage.formats.binary});
+      }
     }
     const data = await request(query, {
       method: 'POST', headers: {'Content-Type': contentType}, body,

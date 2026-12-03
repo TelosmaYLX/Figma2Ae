@@ -18,4 +18,33 @@ async function play(commands) {
   return results;
 }
 
-module.exports = {layerRef, selectLayer, play};
+async function readLayerTree(document) {
+  const [result] = await play([{
+    _obj: 'multiGet', _target: {_ref: [{_ref: 'document', _id: document.id}]},
+    extendedReference: [
+      ['layerID', 'name', 'layerSection', 'group', 'background'],
+      {_obj: 'layer', index: document.backgroundLayer ? 0 : 1, count: -1},
+    ],
+    options: {failOnMissingProperty: false, failOnMissingElement: false},
+  }]);
+  const root = {layers: []}, parents = [root];
+  // Photoshop lists records from the bottom up, with both ends of each group.
+  for (let i = result.list.length - 1; i >= 0; i--) {
+    const record = result.list[i], section = record.layerSection._value;
+    if (section === 'layerSectionEnd') {
+      parents.pop();
+      continue;
+    }
+    const layer = {id: record.layerID, name: record.name,
+      isClippingMask: record.group, isBackgroundLayer: record.background};
+    parents[parents.length - 1].layers.push(layer);
+    if (section === 'layerSectionStart') {
+      layer.kind = 'group';
+      layer.layers = [];
+      parents.push(layer);
+    }
+  }
+  return root;
+}
+
+module.exports = {layerRef, selectLayer, play, readLayerTree};

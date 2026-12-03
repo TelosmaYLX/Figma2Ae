@@ -166,25 +166,36 @@ function planLayout(layout, selection) {
       // pixel clips immediately above a pixel base survive inside a native comp.
       const present = clips.map(node => node.children ? step(original, ++originalIndex, node) : null);
       const a = step(original, ++originalIndex, base);
-      if (!include) {
+      const members = entry && entry.clipping;
+      if (include && entry && (!members || members.length !== clips.length + 1)) {
+        throw Error('PSD 剪贴结构与选区不一致。请取消链接原 PSD 后重试。');
+      }
+      let bottom = clips.length;
+      if (!base.children) while (bottom && !clips[bottom - 1].children) bottom--;
+      // A base already exposed as its own layer keeps its native attributes.
+      // A base inside a pixel clipping precomp can have its blending moved to the wrapper.
+      const baseOnly = members && bottom === clips.length && !members.slice(0, -1).some(selected);
+      if (!include || baseOnly) {
         // The original and the donor both keep this stack in its native layout.
         const span = 1 + clips.filter(node => node.children).length;
         donorIndex += span;
         finalIndex += span;
+        if (include) {
+          const last = members[clips.length];
+          const children = child(base, a, step(donor, donorIndex, base), last.children);
+          retained.push(indexed(last, finalIndex, children));
+        }
         continue;
       }
-      let bottom = clips.length;
-      if (!base.children) while (bottom && !clips[bottom - 1].children) bottom--;
       for (let j = bottom; j < clips.length; j++) present[j] = step(a, j - bottom + 1, clips[j]);
       const top = clips.map(node => step(donor, ++donorIndex, node));
       const b = step(donor, ++donorIndex, base);
-      const members = entry && entry.clipping, keepMembers = members && [];
-      if (entry && (!members || members.length !== clips.length + 1)) {
-        throw Error('PSD 剪贴结构与选区不一致。请取消链接原 PSD 后重试。');
-      }
+      const keepMembers = members && [];
+      // Clipped groups already exist alongside the base in AE's original import.
+      const needsDonor = clips.some(node => !node.children);
       for (let j = 0; j < clips.length; j++) {
         const clip = clips[j], member = members && members[j];
-        offsets.push(clip.clipAt);
+        if (needsDonor) offsets.push(clip.clipAt);
         if (!members || selected(member)) {
           const children = child(clip, present[j], top[j], member && member.children);
           if (keepMembers) keepMembers.push(indexed(member, j + 1, children));

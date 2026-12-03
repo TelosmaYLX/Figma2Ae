@@ -121,17 +121,17 @@ var F2APhotoshopLayout = (function () {
 
     function prepare(comp, spec, mode, previous) {
         var groups = {}, independent = {}, passStacks = {}, tasks = [], originals, donor;
-        if (spec.stacks.length) {
+        if (spec.donor) {
             originals = originalSources(app.project, previous);
             donor = importComp(spec.donor, mode);
         }
         for (var i = 0; i < spec.stacks.length; i++) {
             var s = spec.stacks[i], clips = [], present = [];
             for (var j = 0; j < s.top.length; j++) {
-                clips.push(at(donor, s.top[j]));
                 present.push(s.present && s.present[j] ? at(comp, s.present[j]) : null);
+                clips.push(donor ? at(donor, s.top[j]) : present[j]);
             }
-            tasks.push({base: at(comp, s.base), donorBase: at(donor, s.donorBase), clips: clips, present: present,
+            tasks.push({base: at(comp, s.base), donorBase: s.unwrap ? at(donor, s.donorBase) : null, clips: clips, present: present,
                 unwrap: s.unwrap, independent: s.independent, gray: s.gray});
         }
         var ranges = {};
@@ -159,7 +159,7 @@ var F2APhotoshopLayout = (function () {
         }
         if (spec.maskFile) maskComp.remove();
         if (tasks.length) {
-            var replacements = bindSources(tasks, originals, previous);
+            var replacements = donor ? bindSources(tasks, originals, previous) : {};
             for (var k = 0; k < tasks.length; k++) rebuild(tasks[k], replacements, passStacks, ranges);
         }
         return {groups: groups, independent: independent, passStacks: passStacks, ranges: ranges};

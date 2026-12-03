@@ -3,6 +3,7 @@
 const {app, action, constants, core} = require('photoshop');
 const {storage} = require('uxp');
 const {selectionTree, linkedSelection, isolateCopy} = require('./selection.js');
+const {readLayerTree} = require('./layerActions.js');
 const {stageGroupMasks} = require('./groupMasks.js');
 const {prepareVectorLayers} = require('./vectorLayers.js');
 
@@ -24,9 +25,9 @@ function originalPsd(current) {
   return typeof file === 'string' && /^(?:[a-z]:[\\/]|\/(?!\/)).*\.psd$/i.test(file) ? file : '';
 }
 
-function link(current, file) {
+async function link(current, file) {
   if (!current.document.saved) throw new Error('请先保存 PSD。');
-  return {file, selection: linkedSelection(current.document, current.ids)};
+  return {file, selection: linkedSelection(await readLayerTree(current.document), current.ids)};
 }
 
 async function removeLayer(layer) {
@@ -42,7 +43,7 @@ async function removeLayer(layer) {
 async function stage(current, file, layered, readGroupMasks) {
   let groupMaskTag = '';
   await core.executeAsModal(async () => {
-    const tree = selectionTree(current.document, current.ids);
+    const tree = selectionTree(await readLayerTree(current.document), current.ids);
     const copy = await current.document.duplicate('F2A');
     try {
       await isolateCopy(copy.layers, tree, {

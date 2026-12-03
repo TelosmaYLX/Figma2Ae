@@ -98,6 +98,31 @@ async function checkLayerLayout() {
     assert.deepEqual(partial.stacks, []);
     assert.deepEqual(partial.offsets, []);
     assert.deepEqual(partial.selection, [{name: '背景', selected: true, index: 3}]);
+    const pixelBase = psdLayout.planLayout(await psdLayout.readLayout(file), [
+      {name: '底', clipping: [{name: '上剪贴'}, {name: '剪贴组', group: true}, {name: '下剪贴'}, {name: '底', selected: true}]},
+      {name: '背景'},
+    ]);
+    assert.equal(pixelBase.stacks[0].unwrap, 1);
+    assert.ok(pixelBase.offsets.length);
+    const grouped = Buffer.from(writePsd({width: 8, height: 7, children: [
+      pixel('下方'), group('底组', [pixel('内部')], {mask}), group('剪贴组', [pixel('上方')], {clipping: true}),
+    ]}));
+    await fs.writeFile(file, grouped);
+    const groupedLayout = await psdLayout.readLayout(file);
+    const groupStack = psdLayout.planLayout(groupedLayout);
+    assert.equal(groupStack.stacks.length, 1);
+    assert.deepEqual(groupStack.offsets, []);
+    const baseSelection = psdLayout.planLayout(groupedLayout, [
+      {name: '底组', clipping: [{name: '剪贴组', group: true}, {name: '底组', group: true,
+        children: [{name: '内部', selected: true}]}]}, {name: '下方', selected: true},
+    ]);
+    assert.deepEqual(baseSelection.offsets, []);
+    assert.deepEqual(baseSelection.stacks, []);
+    assert.deepEqual(baseSelection.masks.map(m => m.original), [[[2, '底组']]]);
+    assert.deepEqual(baseSelection.selection, [
+      {name: '底组', group: true, index: 2, children: [{name: '内部', selected: true, index: 1}]},
+      {name: '下方', selected: true, index: 3},
+    ]);
     const raw = Buffer.alloc(18), descriptor = Buffer.alloc(20);
     descriptor.writeInt32BE(1, 8);
     descriptor.writeInt32BE(4, 12);
@@ -149,6 +174,40 @@ async function checkSelection() {
   assert.deepEqual(await stage([12]), [[12, [13, 14]]]);
   assert.deepEqual(await stage([10, 13]), [[10, [11, [12, [13, 14]], 15]]]);
   assert.deepEqual(await stage([21, 15, 13, 11]), [11, 13, 15, 21]);
+}
+
+async function checkBulkSelection() {
+  const record = (layerID, name, section, properties) =>
+    ({layerID, name, layerSection: {_value: 'layerSection' + section}, ...properties});
+  const records = [
+    record(1, 'Background', 'Content', {background: true}),
+    record(2, '</Layer group>', 'End'), record(3, '</Layer group>', 'End'),
+    record(4, '同名', 'Content'), record(5, '同名', 'Content', {group: true}),
+    record(6, '内组', 'Start'), record(7, '外组', 'Start'), record(8, '顶层', 'Content'),
+  ];
+  let calls = 0;
+  const photoshop = {action: {async batchPlay([command]) {
+    calls++;
+    assert.equal(command._obj, 'multiGet');
+    assert.equal(command._target._ref[0]._id, 9);
+    const range = command.extendedReference[1];
+    assert.equal(range.count, -1);
+    return [{list: range.index === 0 ? records : records.slice(1)}];
+  }}};
+  const {readLayerTree} = await loadUxpModule('layerActions.js', {photoshop});
+  for (const backgroundLayer of [null, {id: 1}]) {
+    const doc = {id: 9, backgroundLayer, get layers() { throw Error('per-layer host access'); }};
+    const snapshot = await readLayerTree(doc);
+    assert.deepEqual(linkedSelection(snapshot, [5, 1]), [
+      {name: '顶层'}, {name: '外组', group: true, children: [
+        {name: '内组', group: true, children: [
+          {name: '同名', background: undefined, clipping: [{name: '同名', selected: true}, {name: '同名'}]},
+        ]},
+      ]}, ...(backgroundLayer ? [{name: 'Background', background: true, selected: true}] : []),
+    ]);
+    assert.equal(snapshot.layers.map(layer => layer.id).join(','), backgroundLayer ? '8,7,1' : '8,7');
+  }
+  assert.equal(calls, 2);
 }
 
 async function checkLinkedLayers() {
@@ -251,9 +310,10 @@ async function checkPanelSend() {
   const source = await fs.readFile(path.resolve(__dirname, '../photoshop/uxp/main.js'), 'utf8');
   const {originalPsd, link} = await loadUxpModule('transfer.js', {
     photoshop: {}, uxp: {}, './selection.js': {linkedSelection}, './groupMasks.js': {}, './vectorLayers.js': {},
+    './layerActions.js': {readLayerTree: async doc => doc},
   });
   const receiver = {id: 0, name: '', token: 'scene', canTargetComp: true, canConvertShapes: true, canPreserveGroupMasks: true};
-  const posts = [], sourcePosts = [];
+  const posts = [], sourcePosts = [], stagedPosts = [];
   let stagingError;
   let current;
   let copies = 0;
@@ -278,7 +338,9 @@ async function checkPanelSend() {
     for (const option of options) option.checked = option.value === value;
     options.find(option => option.checked).change?.();
   }
-  const file = {read: async () => new ArrayBuffer(30), delete: async () => {}};
+  let binaryReads = 0;
+  const file = {nativePath: 'C:/Temp/f2a-123.psd',
+    read: async () => { binaryReads++; return new ArrayBuffer(30); }, delete: async () => {}};
   const context = vm.createContext({
     document: {
       getElementById: id => controls[id],
@@ -310,6 +372,13 @@ async function checkPanelSend() {
         assert.equal(options.headers['Content-Type'], 'application/json');
         sourcePosts.push({query, body: JSON.parse(options.body)});
         return {ok: true, json: async () => ({composition: receiver.name})};
+      }
+      if (pathname === '/photoshop/import-staged') {
+        assert.equal(options.headers['Content-Type'], 'application/json');
+        stagedPosts.push(JSON.parse(options.body));
+      } else {
+        assert.equal(pathname, '/photoshop/import');
+        assert.equal(options.headers['Content-Type'], 'application/octet-stream');
       }
       posts.push(query);
       return {ok: true, json: async () => ({composition: query.has('compId') ? receiver.name : '组'})};
@@ -403,6 +472,12 @@ async function checkPanelSend() {
   await controls.send.click();
   assert.equal(copies, previousCopies + 2);
   assert.equal(sourcePosts.length, 1);
+  receiver.canCopyStagedPsd = true;
+  const previousReads = binaryReads;
+  await vm.runInContext('refresh()', context);
+  await controls.send.click();
+  assert.deepEqual(stagedPosts, [{file: file.nativePath}]);
+  assert.equal(binaryReads, previousReads);
 }
 
 async function checkGroupMaskStaging() {
@@ -550,6 +625,7 @@ async function checkStagedMaskTag() {
       return 'staged-psd';
     }}}},
     './selection.js': {selectionTree, isolateCopy},
+    './layerActions.js': {readLayerTree: async doc => doc},
     './vectorLayers.js': {async prepareVectorLayers(doc) { assert.equal(doc, copy); prepare.push('vectors'); }},
     './groupMasks.js': {async stageGroupMasks() { prepare.push('masks'); return groupMaskTag; }},
   };
@@ -591,10 +667,8 @@ async function checkBridge() {
       fs.readFile(job.file).then(async bytes => {
         assert.deepEqual(bytes, job.selection && job.selection.some(entry => entry.index) ? maskedPsd : job.shapeFile ? vector : psd);
         assert.equal(script.includes('host/photoshop/layerLayout.jsx'), !!(job.layout || job.groupMaskTag));
-        if (job.layout) {
-          await fs.access(job.layout.maskFile);
-          await fs.access(job.layout.donor);
-        }
+        if (job.layout?.maskFile) await fs.access(job.layout.maskFile);
+        if (job.layout?.donor) await fs.access(job.layout.donor);
         assert.equal(script.includes('host/photoshop/groupMasks.jsx'), !!job.groupMaskTag);
         assert.equal(script.includes('host/photoshop/sourceLinks.jsx'), !!job.selection);
         if (job.shapeFile) {
@@ -635,6 +709,7 @@ async function checkBridge() {
     assert.equal(destination.canPreserveGroupMasks, true);
     assert.equal(destination.canReadGroupMasks, true);
     assert.equal(destination.canLinkPsd, true);
+    assert.equal(destination.canCopyStagedPsd, true);
     function submitSource(file, importAs, compId, requested = selection) {
       const query = new URLSearchParams({target: destination.token, name: '组', importAs});
       if (compId !== undefined) query.set('compId', compId);
@@ -683,6 +758,29 @@ async function checkBridge() {
       assert.deepEqual(job, expected);
     }
     await assert.rejects(fs.access(folder), {code:'ENOENT'});
+    const malformed = await fetch(url + '/import?target=' + destination.token, {
+      method: 'POST', headers: {...headers, 'Content-Type': 'application/octet-stream'}, body: Buffer.alloc(40),
+    });
+    assert.equal(malformed.status, 400);
+    assert.deepEqual(await fs.readdir(folder), []);
+    function submitStaged(file, importAs) {
+      return fetch(url + '/import-staged?target=' + destination.token + '&importAs=' + importAs, {
+        method: 'POST', headers: {...headers, 'Content-Type': 'application/json'}, body: JSON.stringify({file}),
+      });
+    }
+    for (const invalid of ['relative.psd', projectFile, path.join(scratch, 'absent.psd')]) {
+      assert.equal((await submitStaged(invalid, 'FOOTAGE')).status, 400);
+    }
+    assert.equal((await submitStaged(original, 'COMP')).status, 200);
+    const snapshot = job.file;
+    stored.push(snapshot);
+    assert.notEqual(snapshot, original);
+    assert.equal(job.selection, undefined);
+    await fs.writeFile(original, Buffer.alloc(40));
+    assert.deepEqual(await fs.readFile(snapshot), psd);
+    assert.equal((await submitStaged(original, 'FOOTAGE')).status, 400);
+    assert.deepEqual(await fs.readdir(folder), [path.basename(path.dirname(snapshot))]);
+    await fs.writeFile(original, psd);
     rejectImport = true;
     assert.equal((await submitSource(original, 'COMP')).status, 400);
     assert.deepEqual(await fs.readFile(original), psd);
@@ -747,6 +845,13 @@ async function checkBridge() {
     assert.equal((await submitSource(original, 'COMP', undefined, plainSelection)).status, 200);
     assert.equal(job.layout, undefined);
     assert.deepEqual(job.selection, [{name: '普通层', selected: true, index: 2}]);
+    const onlyBase = [{name: '组', clipping: [{name: '上'}, {name: '组', group: true, selected: true}]}, {name: '普通层'}];
+    assert.equal((await submitSource(original, 'COMP', undefined, onlyBase)).status, 200);
+    assert.equal(job.layout.donor, undefined);
+    assert.deepEqual(job.layout.stacks, []);
+    assert.deepEqual(job.selection, [{name: '组', group: true, selected: true, index: 1}]);
+    await fs.access(job.layout.maskFile);
+    stored.push(job.layout.maskFile);
     assert.deepEqual(await fs.readFile(original), maskedPsd);
   } finally {
     await new Promise(resolve => server.stop(resolve));
@@ -897,6 +1002,7 @@ async function checkRestart() {
 
 (async () => {
   await checkSelection();
+  await checkBulkSelection();
   await checkLayerLayout();
   await checkDistributedMasks();
   await checkLinkedLayers();
