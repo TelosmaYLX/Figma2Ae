@@ -7,7 +7,7 @@ var path = require('path');
 var crypto = require('crypto');
 var URL = require('url').URL;
 var mkdir = require('util').promisify(fs.mkdir);
-var filename = require('../host/figma/aeFilename.js');
+var photoshopFilename = require('../host/figma/aeFilename.js').fromPhotoshopLayer;
 var photoshopLayout = require('./photoshopLayout.js');
 var smartObjects = require('./photoshopSmartObjects.js');
 
@@ -150,8 +150,7 @@ function create(options) {
     if (useActiveComp && (!Number.isSafeInteger(compId) || compId <= 0 || importAs === 'FOOTAGE')) {
       throw new Error('AE 目标合成无效。');
     }
-    var name = (url.searchParams.get('name') || 'Photoshop').slice(0, 100);
-    var assetName = filename(name, 'Photoshop', 100);
+    var name = url.searchParams.get('name') || 'Photoshop';
     busy = true;
     var scratch, shapeFile, assetDir, asset, donor, subsetFile, maskFile, keepMasks, retained = false;
     var transfer = {files: []}, keptFiles = [], extracted, sourceStamp;
@@ -176,7 +175,7 @@ function create(options) {
       async function sourceGroup() {
         if (!groupDir) {
           var suffix = smartObjects.groupSuffix;
-          var base = filename(path.parse(documentPath).name, 'Photoshop', 255 - suffix.length);
+          var base = photoshopFilename(path.parse(documentPath).name, 'Photoshop', 255 - suffix.length);
           groupDir = await ensureDirectory(path.join(path.dirname(documentPath), base + suffix));
         }
         return groupDir;
@@ -204,8 +203,9 @@ function create(options) {
       if (linked) {
         job.file = source.file;
         job.selection = source.selection;
-        job.name = assetName;
+        job.name = name.slice(0, 100).replace(/[\uD800-\uDBFF]$/, '');
       } else {
+        var assetName = photoshopFilename(name, 'Photoshop', 100);
         asset = path.join(await assetDirectory(), assetName + '.psd');
         if (source) await fsp.copyFile(source.file, asset, fs.constants.COPYFILE_EXCL);
         else {

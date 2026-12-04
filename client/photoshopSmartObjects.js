@@ -3,7 +3,7 @@
 const fs = require('./cepFiles.js');
 const path = require('path');
 const crypto = require('crypto');
-const safeName = require('../host/figma/aeFilename.js');
+const {fromPhotoshopLayer} = require('../host/figma/aeFilename.js');
 
 function documentData(bytes) {
   const psd = require('../scripts/psd/ag-psd.cjs').readPsd(bytes, {
@@ -130,10 +130,11 @@ function digest(bytes) { return crypto.createHash('sha256').update(bytes).digest
 const manifest = 'f2a-smart-links.json';
 const groupSuffix = '_智能对象组';
 const supportName = '.f2a';
+const artworkExtension = /\.(?:ps[db]|png|jpe?g|tiff?)[. ]*$/i;
 
 async function writeArtwork(directory, title, ext, bytes, transfer, usedNames) {
-  const stem = title.replace(/\.(?:ps[db]|png|jpe?g|tiff?)$/i, '') || title;
-  const base = safeName(stem, '智能对象', 220);
+  const stem = title.replace(artworkExtension, '') || title;
+  const base = fromPhotoshopLayer(title, '智能对象', 220, artworkExtension);
   for (let number = 1; ; number++) {
     const suffix = number === 1 ? '' : ' (' + number + ')';
     const name = stem + suffix + title.slice(stem.length);

@@ -818,7 +818,7 @@ async function checkBridge() {
     assert.equal(destination.canLinkPsd, true);
     assert.equal(destination.canCopyStagedPsd, true);
     function submitSource(file, importAs, compId, requested = selection) {
-      const query = new URLSearchParams({target: destination.token, name: '组', importAs});
+      const query = new URLSearchParams({target: destination.token, name: '组: 组合', importAs});
       if (compId !== undefined) query.set('compId', compId);
       return fetch(url + '/import-source?' + query, {
         method: 'POST', headers: {...headers, 'Content-Type': 'application/json'},
@@ -860,7 +860,7 @@ async function checkBridge() {
       const linked = await submitSource(original, importAs, compId);
       assert.equal(linked.status, 200);
       assert.equal((await linked.json()).composition, compId ? context.compName : '组');
-      const expected = {file: original, projectFile, importAs, name: '组', selection};
+      const expected = {file: original, projectFile, importAs, name: '组: 组合', selection};
       if (compId) expected.compId = compId;
       assert.deepEqual(job, expected);
     }
@@ -906,7 +906,7 @@ async function checkBridge() {
     assert.deepEqual(job, {file: delivered, projectFile, importAs: 'COMP_CROPPED_LAYERS'});
     assert.equal(path.dirname(path.dirname(delivered)), folder);
     assert.doesNotMatch(path.basename(delivered), /:/);
-    assert.equal(path.basename(delivered), '组_ 组合.psd');
+    assert.equal(path.basename(delivered), '组 组合.psd');
     for (const importAs of importModes) {
       const imported = await submit(destination.token, importAs);
       stored.push(job.file);

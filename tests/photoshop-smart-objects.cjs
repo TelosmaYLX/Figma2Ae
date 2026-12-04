@@ -64,7 +64,7 @@ async function checkLayerNames(root) {
   const transfer = {files: []}, exported = await extract(original, plan.smartObjects, () => group, transfer);
   const resources = exported.job.resources;
   const filenames = resources.map(x => path.basename(x.file)).sort();
-  assert.deepEqual(filenames, ['主标题.png', '副标题.png', '徽章 (2).png', '徽章.png', '装饰_发光.v2.png'].sort());
+  assert.deepEqual(filenames, ['主标题.png', '副标题.png', '徽章 (2).png', '徽章.png', '装饰发光.v2.png'].sort());
   assert.deepEqual(resources.map(x => x.name).sort(), ['主标题', '副标题', '徽章', '徽章 (2)', '装饰/发光.v2.PNG'].sort());
   for (const r of resources) assert.equal(path.dirname(r.file), group);
   assert.deepEqual(await fs.readFile(path.join(group, '主标题.png')), common);
@@ -89,6 +89,34 @@ async function checkLayerNames(root) {
   assert.deepEqual(reloaded.sort(), [path.join(group, '副标题.png'), path.join(legacy, oldName)].sort());
   assert.deepEqual(await fs.readFile(path.join(group, '主标题.png')), common);
   assert.deepEqual(await fs.readFile(path.join(group, '副标题.png')), other);
+}
+
+async function checkWindowsLayerFilenames(root) {
+  const folder = path.join(root, '符号_智能对象组'), original = path.join(root, '符号.psd');
+  const invalid = '<>:"/\\|?*';
+  const cases = [
+    ['装' + invalid + '饰', '装饰.png'],
+    ['购/买', '购买.png'], ['购:买', '购买 (2).png', '购:买 (2)'],
+    [invalid, '智能对象.png'], ['??', '智能对象 (2).png', '?? (2)'],
+    ['C?ON.v2', '_CON.v2.png'], ['标\x01题\x1f.  ', '标题.png'],
+    ['图.v2.P?NG*.', '图.v2.png'], ['100%_全角：？', '100%_全角：？.png'],
+    ['字面%2F', '字面_2F.png'],
+  ];
+  const bytes = png(80);
+  const children = cases.map(([title], i) => placed(title, i + 1)).reverse();
+  await fs.mkdir(folder);
+  await fs.writeFile(original, Buffer.from(writePsd({width: 40, height: 40, children,
+    linkedFiles: [{id: bitmap, name: 'stock.png', data: bytes}]})));
+  const plan = planLayout(await readLayout(original), null, true);
+  const {job, bindings} = await extract(original, plan.smartObjects, () => folder, {files: []});
+  assert.equal(job.resources.length, cases.length);
+  for (const [i, [title, filename, display = title]] of cases.entries()) {
+    const resource = job.resources[i];
+    assert.equal(resource.name, display);
+    assert.equal(resource.file, path.join(folder, filename));
+    assert.equal(bindings[i].name, filename);
+    assert.deepEqual(await fs.readFile(resource.file), bytes);
+  }
 }
 
 async function run(root) {
@@ -223,10 +251,10 @@ async function run(root) {
     assert.ok((await send('/import', external, original)).ok);
     checkFolder(sidecar);
     assert.deepEqual(await fs.readFile(jobSent.smartObjects.resources[0].file), before);
-    const largeDoc = path.join(root, 'Large.psb');
+    const largeDoc = path.join(root, 'Large 100%.psb');
     await fs.writeFile(largeDoc, source.inner);
     assert.ok((await send('/import-staged', {file: staged}, largeDoc)).ok);
-    checkFolder(path.join(root, 'Large_智能对象组'));
+    checkFolder(path.join(root, 'Large 100%_智能对象组'));
     assert.ok((await send('/import-staged', {file: staged})).ok);
     checkFolder(path.join(savedProjectDir, 'Assets', 'Photoshop'), true);
     projectFile = '';
@@ -251,6 +279,10 @@ async function run(root) {
 
 (async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'f2a-smart-objects-'));
-  try { await run(root); await checkLayerNames(root); } finally { await fs.rm(root, {recursive: true, force: true}); }
+  try {
+    await run(root);
+    await checkLayerNames(root);
+    await checkWindowsLayerFilenames(root);
+  } finally { await fs.rm(root, {recursive: true, force: true}); }
   console.log('PASS: PS layer names, aliases, duplicate names, nested PSB, flat storage, legacy links and cleanup');
 })().catch(error => { console.error(error); process.exitCode = 1; });
