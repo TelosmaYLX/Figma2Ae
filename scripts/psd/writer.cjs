@@ -4,9 +4,11 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { execFile } = require('node:child_process');
+const { randomUUID } = require('node:crypto');
 const { promisify } = require('node:util');
 const { writePsd } = require('./ag-psd.cjs');
 const { decodePngRgba, detectImageExt } = require('../../openpencil/png.cjs');
+const safeFilename = require('../../host/figma/aeFilename.js');
 const run = promisify(execFile);
 
 const PSD_BLEND_MAP = {
@@ -96,8 +98,7 @@ async function convertNonPngToPngWindows(rawBytes, ext) {
   }
 }
 
-async function decodeImageRgba(base64, ext) {
-  const raw = Buffer.from(base64, 'base64');
+async function decodeImageRgba(raw, ext) {
   const actualExt = detectImageExt(raw);
   if (actualExt === 'png') {
     try {
@@ -607,7 +608,7 @@ function packetStrokeToPsd(paint, nd, bounds, fillEnabled) {
 }
 
 async function buildRasterMaskFromImage(im) {
-  const decoded = await decodeImageRgba(im.data, im.ext);
+  const decoded = await decodeImageRgba(Buffer.from(im.data, 'base64'), im.ext);
   const resized = resizeRgba(decoded, im.w || decoded.width, im.h || decoded.height);
   const isLuma = im.maskType === 'LUMINANCE';
   const buf = resized.data;
@@ -841,9 +842,10 @@ async function buildPsdTextLayers(t, vectorMasksById, rasterMasksById) {
   return applyPacketMask([textObj], t.name, t.maskId, vectorMasksById, rasterMasksById);
 }
 
-async function buildPsdImageLayers(im, vectorMasksById, rasterMasksById) {
+async function buildPsdImageLayers(im, vectorMasksById, rasterMasksById, linkedFiles) {
   if (!im.data) return [];
-  const src = await decodeImageRgba(im.data, im.ext);
+  const encoded = Buffer.from(im.data, 'base64');
+  const src = await decodeImageRgba(encoded, im.ext);
   const nw = src.width || im.natW || 1;
   const nh = src.height || im.natH || 1;
   let blend = psdBlendMode(im.blend);
@@ -866,10 +868,13 @@ async function buildPsdImageLayers(im, vectorMasksById, rasterMasksById) {
     }
   }
 
-  let placement;
+  let placement, placedLayer;
   if (im.imageMatrix && im.imageMatrix.length === 6) {
     const [a, b, c, d, x, y] = im.imageMatrix;
     placement = [a / nw, b / nw, c / nh, d / nh, x, y];
+  } else if (im.rasterScale > 1) {
+    const scale = 1 / im.rasterScale;
+    placement = [scale, 0, 0, scale, im.x || 0, im.y || 0];
   } else if (!im.rasterScale && !im.reference) {
     const boxW = im.cw || im.w || 1, boxH = im.ch || im.h || 1;
     const icx = im.cx != null ? im.cx : (im.x || 0) + boxW / 2;
@@ -893,6 +898,16 @@ async function buildPsdImageLayers(im, vectorMasksById, rasterMasksById) {
     const right = Math.ceil(Math.max(...xs) - 1e-6);
     const bottom = Math.ceil(Math.max(...ys) - 1e-6);
     imageData = warpRgbaAffine(src, right - left, bottom - top, [a, b, c, d, x - left, y - top]);
+    if (im.rasterScale > 1) {
+      const id = randomUUID();
+      const name = safeFilename(im.name, 'Image', 100) + '.' + detectImageExt(encoded);
+      linkedFiles.push({ id, name, data: encoded });
+      // Photoshop stores the four corners clockwise, independently of the integer pixel cache.
+      placedLayer = {
+        id, type: 'raster', width: nw, height: nh,
+        transform: [xs[0], ys[0], xs[1], ys[1], xs[3], ys[3], xs[2], ys[2]],
+      };
+    }
   } else {
     imageData = resizeRgba(src, im.w || nw, im.h || nh);
   }
@@ -905,6 +920,7 @@ async function buildPsdImageLayers(im, vectorMasksById, rasterMasksById) {
     blendMode: blend,
     opacity,
   };
+  if (placedLayer) imgObj.placedLayer = placedLayer;
   if (im.hidden || im.reference) imgObj.hidden = true;
   if (matteVectorMask && !clipCoversLayers(matteVectorMask, [imgObj])) imgObj.vectorMask = matteVectorMask;
   if (im.reference) return [imgObj];
@@ -918,6 +934,7 @@ async function buildPsdBuffer(packet, { photoshopTransfer = false } = {}) {
 
   const vectorMasksById = {};
   const rasterMasksById = {};
+  const linkedFiles = [];
   const nodes = packet.nodes || [];
   const texts = packet.texts || [];
   const images = packet.images || [];
@@ -990,7 +1007,7 @@ async function buildPsdBuffer(packet, { photoshopTransfer = false } = {}) {
         counts.texts += txts.length;
         for (const tx of txts) out.push(tx);
       } else if (e.kind === 'image') {
-        const imgs = await buildPsdImageLayers(e.item, vectorMasksById, rasterMasksById);
+        const imgs = await buildPsdImageLayers(e.item, vectorMasksById, rasterMasksById, linkedFiles);
         counts.images += imgs.length;
         for (const im of imgs) out.push(im);
       }
@@ -1001,7 +1018,7 @@ async function buildPsdBuffer(packet, { photoshopTransfer = false } = {}) {
   const psdChildren = await renderEntries(rootEntries);
   if (photoshopTransfer && !psdChildren.length) throw new Error('所选内容没有可发送的图层。');
   for (const ref of refImages) {
-    const builtRef = await buildPsdImageLayers(ref, vectorMasksById, rasterMasksById);
+    const builtRef = await buildPsdImageLayers(ref, vectorMasksById, rasterMasksById, linkedFiles);
     for (const r of builtRef) {
       r.hidden = true;
       psdChildren.push(r);
@@ -1012,7 +1029,7 @@ async function buildPsdBuffer(packet, { photoshopTransfer = false } = {}) {
   const children = photoshopTransfer
     ? [{ name: packet.name || 'F2A', blendMode: 'pass through', children: psdChildren }]
     : psdChildren;
-  const psd = { width: docW, height: docH, children };
+  const psd = { width: docW, height: docH, children, linkedFiles };
   const arrayBuffer = writePsd(psd);
   const buffer = Buffer.from(arrayBuffer);
   return {

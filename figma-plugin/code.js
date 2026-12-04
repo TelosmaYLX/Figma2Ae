@@ -2181,9 +2181,10 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
     var texts = collectTexts(node, { x: 0, y: 0 }, node.id, !!organize, !!useNodes);
     if ((_webTarget || options.target === 'psd') && texts.length) await _resolveWebTextAutoLineHeight(texts, workspace);
     var effects = collectEffects(node, { x: 0, y: 0 });
-    var matchImageSampling = (matchSourceRendering || (_webTarget && _rasterScale === 1)) &&
+    var matchImageSampling = (matchSourceRendering || _webTarget || options.target === 'psd') &&
       _rasterOptions.imageCrops && !_bicubicExport;
-    var images = await collectImages(node, node.id, !!organize, rasterFillByNode, matchImageSampling);
+    var keepImageCrop = _nativeImageMasks && (_webTarget || options.target === 'psd');
+    var images = await collectImages(node, node.id, !!organize, rasterFillByNode, matchImageSampling, keepImageCrop);
     images = images.concat(blendBake.images, shadowImages, maskImages);
     for (var rci = 0; rci < rasterCandidates.length; rci++) {
       var candidate = rasterCandidates[rci], rn = candidate.node;
@@ -3089,11 +3090,15 @@ function _imagePaintMeta(n, f, rootId, organize, editable) {
     rotation: _rotOf(n), flipY: flipY, matte: needsMatte ? m : null
   };
 }
-async function _imageNeedsSourceSampling(im, imageSizes) {
+async function _imageNeedsSourceSampling(im, imageSizes, keepImageCrop) {
+  var matte = keepImageCrop && im.matte;
+  if (matte && (matte.kind !== 'rect' || matte.r || (matte.radii && matte.radii.some(function (r) { return r > 0; })))) return false;
   var size = imageSizes[im.hash];
   if (!size) size = imageSizes[im.hash] = await figma.getImageByHash(im.hash).getSizeAsync();
   var scale = im.scaleMode === 'FIT' ? Math.min(im.cw / size.width, im.ch / size.height) :
     Math.max(im.cw / size.width, im.ch / size.height);
+  // Keep the original pixels behind an editable crop when they extend beyond the displayed box.
+  if (matte && (Math.round(size.width * scale) > Math.round(im.cw) || Math.round(size.height * scale) > Math.round(im.ch))) return false;
   var quarterTurns = Math.round(im.rotation / 90);
   var sideways = quarterTurns % 2 !== 0;
   var x = im.cx - (sideways ? size.height : size.width) / 2 - _rasterOrigin.x;
@@ -3102,7 +3107,7 @@ async function _imageNeedsSourceSampling(im, imageSizes) {
     Math.abs(x - Math.round(x)) > 1e-3 || Math.abs(y - Math.round(y)) > 1e-3;
 }
 
-async function collectImages(root, rootId, organize, rasterFillByNode, matchImageSampling) {
+async function collectImages(root, rootId, organize, rasterFillByNode, matchImageSampling, keepImageCrop) {
   // METADATA ONLY. Bytes are fetched later, ONE image at a time (shipImages) — holding every
   // photo in the plugin VM at once is what blew its memory cap.
   var out = [];
@@ -3120,7 +3125,7 @@ async function collectImages(root, rootId, organize, rasterFillByNode, matchImag
           if (f.type !== 'IMAGE' || f.visible === false || !f.imageHash) continue;
           var im = _imagePaintMeta(n, f, rootId, organize, false);
           if (matchImageSampling && !im.preserveSource && (im.scaleMode === 'FILL' || im.scaleMode === 'FIT') &&
-              (!f.blendMode || f.blendMode === 'NORMAL') && await _imageNeedsSourceSampling(im, imageSizes)) {
+              (!f.blendMode || f.blendMode === 'NORMAL') && await _imageNeedsSourceSampling(im, imageSizes, keepImageCrop)) {
             im = _rasterFillMeta(n, root, organize);
             im._node = n; // Keep the image placeholder in legacy SVG exports.
             im.paints = [f];

@@ -280,6 +280,37 @@ async function checkInvisiblePaintsAndClips() {
   assert.ok(layer('Ellipse').vectorMask);
 }
 
+async function checkRasterScaleSmartObjects() {
+  for (const scale of [1, 2, 3, 4]) {
+    const width = 6 * scale, height = 4 * scale;
+    const name = 'Logo', x = 1 / scale, y = -1 / scale;
+    const rgba = new Uint8ClampedArray(width * height * 4).fill(255);
+    const source = encodePngRgba(width, height, rgba);
+    const image = {name, x, y, w: 6, h: 4, rasterScale: scale, data: source.toString('base64'), ext: 'png'};
+    const {buffer} = await buildPsdBuffer({frame: {width: 12, height: 10}, images: [image, {...image, reference: true}]});
+    const doc = readPsd(buffer, {useImageData: true, skipCompositeImageData: true});
+    assert.equal(doc.children[1].hidden, true);
+    if (scale === 1) {
+      assert.equal(doc.children[0].placedLayer, undefined);
+      assert.deepEqual(Buffer.from(doc.children[0].imageData.data), Buffer.from(rgba));
+      continue;
+    }
+    assert.equal(doc.linkedFiles.length, 2);
+    assert.notEqual(doc.children[0].placedLayer.id, doc.children[1].placedLayer.id);
+    for (const layer of doc.children) {
+      const placed = layer.placedLayer;
+      assert.deepEqual([placed.width, placed.height], [width, height]);
+      assert.deepEqual(placed.transform, [x, y, x + 6, y, x + 6, y + 4, x, y + 4]);
+      assert.deepEqual([layer.left, layer.top, layer.right, layer.bottom], [0, -1, 7, 4]);
+      const file = doc.linkedFiles.find(f => f.id === placed.id);
+      assert.deepEqual(Buffer.from(file.data), source);
+      assert.equal(file.name, 'Logo.png');
+      // The first pixel only intersects the upper-left corner of the subpixel placement.
+      assert.equal(layer.imageData.data[3], Math.round(255 * (1 - x) * -y));
+    }
+  }
+}
+
 async function checkMaskedBlendsAndMinification() {
   const pixels = new Uint8ClampedArray(10 * 5 * 4);
   for (let i = 0; i < 50; i++) {
@@ -313,6 +344,7 @@ async function checkMaskedBlendsAndMinification() {
   await checkImagePlacement();
   await checkInvisiblePaintsAndClips();
   await checkMaskedBlendsAndMinification();
+  await checkRasterScaleSmartObjects();
   // The curve peaks at y=75. Its two handles extend to 100.
   const ramp = {kind: 'grad', type: 'linear', p0: [52.5, 30], p1: [67.5, 45],
     stops: [{offset: 0, color: [0,0,0]}, {offset: 0.625, color: [1,1,1]}]};

@@ -15,16 +15,18 @@ async function check() {
   const logo = picture('Logo', 'large', 'FIT', {opacity: 0.75});
   logo.opacity = 0.5;
   const cover = picture('Cover', 'large', 'FILL');
+  const cropped = picture('Editable crop', 'wide', 'FILL');
   const native = picture('Native', 'native', 'FILL');
   const graded = picture('Graded', 'large', 'FIT', {filters: {exposure: 0.4}});
   const mask = node('RECTANGLE', 'Mask', {isMask: true, maskType: 'ALPHA',
     fills: [{type: 'SOLID', color: {r: 1, g: 1, b: 1}}],
     fillGeometry: [{data: 'M0 0H100V60H0Z', windingRule: 'NONZERO'}]});
   const masked = picture('Masked', 'large', 'FILL');
-  const scene = group('Scene', [logo, cover, native, graded, group('Masked group', [mask, masked])]);
+  const scene = group('Scene', [logo, cover, cropped, native, graded, group('Masked group', [mask, masked])]);
   const h = harness(scene);
-  const largePng = png(400, 240), nativePng = png(100, 60);
+  const largePng = png(400, 240), nativePng = png(100, 60), widePng = png(800, 240);
   h.figma.getImageByHash = hash => {
+    if (hash === 'wide') return {getSizeAsync: async () => ({width: 800, height: 240}), getBytesAsync: async () => widePng};
     const large = hash === 'large';
     return {getSizeAsync: async () => ({width: large ? 400 : 100, height: large ? 240 : 60}),
       getBytesAsync: async () => large ? largePng : nativePng};
@@ -38,9 +40,9 @@ async function check() {
     };
     rect.exportAsync = async options => {
       assert.equal(options.format, 'PNG');
-      assert.equal(options.constraint.value, 1);
+      const scale = options.constraint.value;
       renderedPaints.push(...rect.fills);
-      return png(rect.width, rect.height);
+      return png(rect.width * scale, rect.height * scale);
     };
     rect.remove = () => {};
     return rect;
@@ -49,7 +51,7 @@ async function check() {
   const settings = {target: 'web', skipReferences: true, nativeImageMasks: true, preserveImageFilters: true};
   const {images, ship} = await h.run(true, true, true, false, settings);
   const byId = layer => images.find(image => image.sourceId === layer.id);
-  assert.equal(images.length, 5);
+  assert.equal(images.length, 6);
   for (const layer of [logo, cover]) {
     const im = byId(layer);
     assert.deepEqual([im.rasterScale, im.natW, im.natH, im.cw, im.ch, im.matte],
@@ -82,12 +84,28 @@ async function check() {
   assert.equal(legacy.images.find(im => im.sourceId === logo.id).rasterScale, 1);
   assert.equal(logo.fills[0].imageHash, 'large');
 
-  for (const options of [{rasterScale: 2}, {bicubicExport: true}, {rasterize: {imageCrops: false}}, {target: 'aep'}]) {
+  h.figma.currentPage.selection = [scene];
+  for (const target of ['web', 'psd']) {
+    for (const scale of [1, 2, 3, 4]) {
+      const result = await h.run(true, true, true, false, {...settings, target, rasterScale: scale});
+      for (const layer of [logo, cover]) {
+        const im = result.images.find(image => image.sourceId === layer.id);
+        assert.deepEqual([im.natW, im.natH, im.rasterScale, im.w, im.h], [100 * scale, 60 * scale, scale, 100, 60]);
+      }
+      for (const layer of [graded, masked]) {
+        const im = result.images.find(image => image.sourceId === layer.id);
+        assert.deepEqual([im.natW, im.natH, im.rasterScale], [400, 240, null]);
+      }
+      const crop = result.images.find(image => image.sourceId === cropped.id);
+      assert.deepEqual([crop.natW, crop.natH, crop.rasterScale, crop.matte.kind], [800, 240, null, 'rect']);
+    }
+  }
+  for (const options of [{bicubicExport: true}, {rasterize: {imageCrops: false}}, {target: 'ae'}, {target: 'aep'}]) {
     await h.run(true, true, true, false, {...settings, ...options, deferHashImages: true});
     assert.ok(h.messages.some(m => m.type === 'image-deferred' && m.meta.sourceId === logo.id && m.hash === 'large'),
       'Original Logo should remain available for ' + JSON.stringify(options));
   }
-  console.log('PASS: 1x HTML Logo sampling, original assets, editable grading and independent mask');
+  console.log('PASS: native 1–4x web and PSD image sampling, source assets, editable grading and independent masks');
 }
 
 check().catch(error => { console.error(error); process.exitCode = 1; });
