@@ -173,6 +173,14 @@ function _rememberExportSource(original, copy) {
   if (original.children && copy.children)
     for (var i = 0; i < original.children.length; i++) _rememberExportSource(original.children[i], copy.children[i]);
 }
+// Keep bound paints and effects in the same variable mode when moving artwork.
+async function _copyVariableModes(source, target) {
+  var modes = source.resolvedVariableModes || {}, current = target.resolvedVariableModes || {};
+  for (var id in modes) if (modes[id] !== current[id]) {
+    var collection = await figma.variables.getVariableCollectionByIdAsync(id);
+    if (collection) target.setExplicitVariableModeForCollection(collection, modes[id]);
+  }
+}
 function _layerError(node, message) {
   var error = new Error(message);
   error.nodeId = node.sourceId || _exportSourceIds[node.id] || node.id || null;
@@ -816,12 +824,7 @@ async function _bakeIndependentMasks(root, organize) {
     var copy = _isolatedExportCopy(n, root);
     try {
       copy.isMask = false;
-      // Keep variable modes inherited from the mask's original ancestors.
-      var modes = n.resolvedVariableModes || {}, copyModes = copy.resolvedVariableModes || {};
-      for (var collectionId in modes) if (copyModes[collectionId] !== modes[collectionId]) {
-        var collection = await figma.variables.getVariableCollectionByIdAsync(collectionId);
-        if (collection) copy.setExplicitVariableModeForCollection(collection, modes[collectionId]);
-      }
+      await _copyVariableModes(n, copy);
       if (maskType === 'VECTOR') {
         copy.fills = [{ type: 'SOLID', color: { r: 1, g: 1, b: 1 } }];
         copy.strokes = []; copy.effects = []; copy.opacity = 1;
@@ -1364,6 +1367,7 @@ async function _exportRasterPng(im) {
       parent.insertChild(parent.children.indexOf(n), frame);
       if (parent.layoutMode && parent.layoutMode !== 'NONE') frame.layoutPositioning = 'ABSOLUTE';
     }
+    await _copyVariableModes(n, frame);
     var copy = null;
     var sections = tiled && im.reference ? _referenceRasterSections(n, needsBackdrop) : null;
     var plainImage = im.fillOnly && _isRect(n) && n.fills && n.fills.length === 1 && n.fills[0].type === 'IMAGE';
@@ -1436,11 +1440,7 @@ async function _exportRasterFill(im) {
       var key = corners[i];
       if (typeof n[key] === 'number') paint[key] = n[key];
     }
-    var modes = n.resolvedVariableModes || {}, paintModes = paint.resolvedVariableModes || {};
-    for (var id in modes) if (paintModes[id] !== modes[id]) {
-      var collection = await figma.variables.getVariableCollectionByIdAsync(id);
-      if (collection) paint.setExplicitVariableModeForCollection(collection, modes[id]);
-    }
+    await _copyVariableModes(n, paint);
     paint.fills = im.paints || n.fills;
     im.rasterNode = paint;
     return await _exportRasterPass(im);
@@ -2062,12 +2062,16 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
     workspace = figma.createFrame();
     workspace.name = 'F2A 临时导出'; workspace.fills = []; workspace.clipsContent = false;
     workspace.x = 0; workspace.y = 0;
+    // A single selection can inherit its palette immediately on reparenting.
+    // A mixed selection needs each root's own palette.
+    if (originals.length === 1) await _copyVariableModes(originals[0], workspace);
     var copies = [];
     for (var ci0 = 0; ci0 < originals.length; ci0++) {
       var copy = originals[ci0].clone();
       try {
         workspace.appendChild(copy);
         _rememberExportSource(originals[ci0], copy);
+        if (originals.length > 1) await _copyVariableModes(originals[ci0], copy);
         if ((copy.width !== sizes[ci0].width || copy.height !== sizes[ci0].height) && typeof copy.resizeWithoutConstraints === 'function')
           copy.resizeWithoutConstraints(sizes[ci0].width, sizes[ci0].height);
         copy.relativeTransform = _matrixProduct(_inverseMatrix(workspace.absoluteTransform), transforms[ci0]);
@@ -2447,6 +2451,7 @@ async function _exportReferenceNode(nodeId, origin, rasterOrigin, rasterScale, b
     workspace = figma.createFrame();
     workspace.name = 'F2A 临时导出'; workspace.fills = []; workspace.clipsContent = false;
     workspace.x = 0; workspace.y = 0;
+    await _copyVariableModes(original, workspace);
     var copy = original.clone();
     try {
       workspace.appendChild(copy);

@@ -18,12 +18,20 @@ async function run({failReference=false,failClone=false,failPng=false,multi=fals
   const ancestor=node('FRAME','original ancestor',{children:[scene,other],clipsContent:true});
   const h=harness(ancestor),events=[],copies=[],workspaces=[];
   const originalSelection=multi?[scene,other]:[scene];h.figma.currentPage.selection=originalSelection;
+  if (multi) h.figma.variables = {getVariableCollectionByIdAsync: async id => ({id})};
   for(const original of originalSelection) {
+    if (multi) original.resolvedVariableModes = {palette:original.name};
     const render=original.exportAsync,clone=original.clone;
     original.exportAsync=async()=>{throw new Error('The guide must render in the export workspace');};
     original.clone=function(){
       events.push('clone');if(failClone&&(failClone!==2||copies.length===1))throw new Error('clone failed');
       const copy=clone.call(this);copies.push(copy);
+      if (multi) {
+        copy.resolvedVariableModes = {palette:'default'};
+        copy.setExplicitVariableModeForCollection = (collection, mode) => {
+          copy.resolvedVariableModes[collection.id] = mode;
+        };
+      }
       (function attach(n){
         const exportAsync=n.exportAsync;
         n.exportAsync=async function(options){
@@ -32,6 +40,7 @@ async function run({failReference=false,failClone=false,failPng=false,multi=fals
             events.push('reference');
             assert.equal(options.format,'PNG');
             assert.equal(n.parent.name,'F2A 临时导出');
+            if (multi) assert.deepEqual(n.resolvedVariableModes, original.resolvedVariableModes);
             assert.equal(n.clipsContent,original.clipsContent);
             if(failReference)throw new Error('reference failed');
             return render(options);
@@ -74,17 +83,31 @@ async function checkFractionalReference() {
   const baked = group('*Raster', [node('RECTANGLE','Artwork',geometry)], geometry);
   const frame = node('FRAME','Photo',{...geometry,children:[baked],clipsContent:true});
   const parent = node('FRAME','Clipping parent',{children:[frame],clipsContent:true});
+  parent.resolvedVariableModes = {palette:'artwork'};
+  for (const source of [frame,baked]) {
+    Object.defineProperty(source,'resolvedVariableModes',{get() {
+      return this.parent?.resolvedVariableModes || {palette:'white'};
+    }});
+  }
   Object.defineProperty(frame,'absoluteRenderBounds',{enumerable:true,get(){
     return this.parent===parent ? {...box,height:box.height-42} : box;
   }});
   const h = harness(parent);
+  h.figma.variables = {getVariableCollectionByIdAsync: async id => ({id})};
+  h.figma.getNodeByIdAsync = async id => id === frame.id ? frame : null;
   h.figma.currentPage.selection = [frame];
   const createFrame = h.figma.createFrame;
   h.figma.createFrame = () => {
     const canvas = createFrame();
+    canvas.setExplicitVariableModeForCollection = (collection, mode) => {
+      assert.equal(canvas.children.length, 0, 'Set the palette before attaching artwork');
+      canvas.resolvedVariableModes = {[collection.id]:mode};
+    };
     const render = canvas.exportAsync;
     canvas.exportAsync = function (options) {
       if (!options.useAbsoluteBounds) return render.call(this, options);
+      assert.equal(this.children[0].resolvedVariableModes.palette, 'artwork',
+        'The padded PNG and reference must inherit the selected artwork palette');
       const bytes = Buffer.alloc(25);
       bytes[0] = 0x89; bytes[1] = 0x50;
       bytes.writeUInt32BE(this.width * options.constraint.value,16);
@@ -99,6 +122,10 @@ async function checkFractionalReference() {
   const placement = im => [im.x,im.y,im.w,im.h,im.cx,im.cy,im.natW,im.natH];
   assert.deepEqual(placement(images[0]),[0,0,570,342,285,171,570,342]);
   assert.deepEqual(placement(references[0]),placement(images[0]));
+  const deferred = await h.context._exportReferenceNode(frame.id,box,box,1,false,null);
+  assert.deepEqual([deferred.meta.natW,deferred.meta.natH],[570,342]);
+  assert.equal(frame.parent, parent);
+  assert.equal(baked.parent, frame);
 }
 (async()=>{
   await run();await run({multi:true});await run({failReference:true});await run({failClone:true});await run({multi:true,failClone:2});await run({failPng:true});

@@ -130,6 +130,44 @@ for (const image of savedImages) {
   assert.equal(fs.readFileSync(file, 'utf8'), image.name, 'Similar names do not overwrite each other');
 }
 filenames.finish();
+{
+  const {encodePngRgba} = require('../openpencil/png.cjs');
+  const batch = harness();
+  function png(rgba) {
+    return encodePngRgba(1, 1, Buffer.from(rgba)).toString('base64');
+  }
+  const name = '简中slogan';
+  const outer = {name, data: png([219, 31, 49, 255]), z: 1};
+  const inner = {name, data: png([23, 71, 211, 255]), path: ['group'], maskId: 'mask', z: 30};
+  const matte = {name, data: png([255, 255, 255, 255]), path: ['group'], maskSource: 'mask', z: 11};
+  const texture = {name: '纹理', data: png([9, 163, 81, 255]), path: ['group'], z: 20};
+  function send(images) {
+    batch.start('duplicate image names', images.length);
+    batch.callbacks.onImages(images);
+    const job = batch.native.at(-1).job;
+    const records = JSON.parse(fs.readFileSync(job.imagesPath, 'utf8'));
+    batch.finish();
+    return records;
+  }
+  function checkSources(records, images) {
+    assert.equal(records.length, images.length);
+    for (const [index, record] of records.entries()) {
+      const bytes = fs.readFileSync(path.join(batch.assets, record.file));
+      assert.equal(bytes.toString('base64'), images[index].data,
+        'Linked footage changed for ' + record.file + ' (z=' + record.z + ')');
+    }
+  }
+  const first = [outer, matte, inner, texture], reordered = [matte, texture, inner, outer];
+  const previous = send(first);
+  checkSources(previous, first);
+  const swappedSlogans = [inner, matte, outer, texture];
+  checkSources(send(swappedSlogans), swappedSlogans);
+  checkSources(previous, first);
+  const current = send(reordered);
+  checkSources(current, reordered);
+  checkSources(previous, first);
+  assert.deepEqual(send(reordered), current, 'Identical imports reuse the same footage paths');
+}
 const locked = harness({lockedImageName: safeMask + '.png'});
 locked.start('locked mask', 1); locked.images(mask);
 assert.equal(locked.native.length, 1, locked.messages.at(-1));

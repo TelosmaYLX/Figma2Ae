@@ -377,9 +377,18 @@
       }
     });
   }
-  function reserveImageFilename(base, extension, used, suffix) {
-    var file = base + '.' + extension;
-    while (used[file.toLowerCase()]) file = base + '_' + (suffix++) + '.' + extension;
+  function writeOrReuseImage(fs, target, bytes) {
+    // Existing AE layers keep referencing this path after the current import.
+    try { fs.writeFileSync(target, bytes, {flag: 'wx'}); return true; }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
+    return fs.readFileSync(target).equals(bytes);
+  }
+  function saveImageFile(folder, base, extension, bytes, used, index) {
+    var fs = require('fs'), path = require('path');
+    var file = base + '.' + extension, suffix = Math.max(1, index);
+    while (used[file.toLowerCase()] || !writeOrReuseImage(fs, path.join(folder, file), bytes)) {
+      file = base + '_' + (suffix++) + '.' + extension;
+    }
     used[file.toLowerCase()] = true;
     return file;
   }
@@ -415,22 +424,16 @@
         folder = (folder || '').replace(/^\s+|\s+$/g, '');
         if (!folder) { finishImport('已取消导入', true); return; }
         rememberImageFolder(folder);
-        var fs2 = require('fs'), path2 = require('path'), list = [], used = Object.create(null);
+        var list = [], used = Object.create(null);
         var aeFilename = require(host + '/aeFilename.js');
         for (var k = 0; k < images.length; k++) {
           var im = images[k], base = aeFilename(im.name, 'image');
           var extension = String(im.ext || 'png').replace(/[^a-z0-9]/gi, '') || 'png';
-          var fname = reserveImageFilename(base, extension, used, k);
-          var buf = Buffer.from(im.data, 'base64'), target = path2.join(folder, fname), needWrite = true;
-          try {
-            if (fs2.existsSync(target)) { var cur = fs2.readFileSync(target); if (cur.length === buf.length && cur.equals(buf)) needWrite = false; }
-          } catch (eCompare) {}
-          if (needWrite) {
-            try { fs2.writeFileSync(target, buf); }
-            catch (eLocked) {
-              fname = reserveImageFilename(base + '_' + Date.now() + '_' + (++tempSerial), extension, used, k);
-              fs2.writeFileSync(path2.join(folder, fname), buf);
-            }
+          var buf = Buffer.from(im.data, 'base64'), fname;
+          try { fname = saveImageFile(folder, base, extension, buf, used, k); }
+          catch (error) {
+            if (!/^(EBUSY|EACCES|EPERM)$/.test(error.code)) throw error;
+            fname = saveImageFile(folder, base + '_' + Date.now() + '_' + (++tempSerial), extension, buf, used, k);
           }
           list.push({ file: fname, name: im.name, x: im.x, y: im.y, w: im.w, h: im.h,
                       natW: im.natW, natH: im.natH, scaleMode: im.scaleMode, rasterScale: im.rasterScale || null,
