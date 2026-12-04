@@ -68,6 +68,9 @@ function mockFigma(root) {
     loadFontAsync() { calls.fonts++; return Promise.resolve(); }, base64Encode: b => Buffer.from(b).toString('base64'),
     createFrame() {
       const frame=node('FRAME','temporary',{children:[],parent:{type:'PAGE'}});
+      frame.setExplicitVariableModeForCollection = function(collection, mode) {
+        this.resolvedVariableModes = {...this.resolvedVariableModes, [collection.id]: mode};
+      };
       frame.appendChild=function(n){n.parent=this;this.children.push(n);};
       frame.remove=function(){this.children.slice().forEach(c=>c.remove());this.removed=true;};
       frame.x=frame.y=0;

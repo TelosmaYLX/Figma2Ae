@@ -766,6 +766,11 @@ function _collectRasterCandidates(root, organize, matchSourceRendering, mergedSc
     }
     if (_rasterOptions.effects) {
       var localEffects = visibleEffects.filter(function (e) { return e.type !== 'DROP_SHADOW'; });
+      // A blurred mask group must sample the combined silhouette on Figma's pixel grid.
+      if (_webTarget && _isContainer(n) && n.children.some(function (c) { return c.isMask && c.visible !== false; }) &&
+          localEffects.some(function (e) { return e.type === 'LAYER_BLUR'; })) {
+        add(n); return;
+      }
       if (_isContainer(n) && localEffects.length && !organize) throw _layerError(n, '图层「' + n.name + '」的组效果需要启用预合成');
       if (!_isContainer(n) && n.type !== 'TEXT' && localEffects.length) { add(n); return; }
     }
@@ -944,8 +949,39 @@ function _distributeBlendMasks(root, channels, containers) {
   for (i = 0; i < additions.length; i++) containers.push(additions[i]);
 }
 
-// Blend pixels depend on the paint below them. Baking only the blend layer still asks AE to
-// repeat that operation. Render the smallest closed sibling range instead, on the export copy.
+function _webMaskedBlendHasBacking(group) {
+  if (group.type !== 'GROUP' || group.children.length !== 2) return false;
+  var base = group.children[0], stack = group.children[1];
+  if (base.type !== 'VECTOR' || base.isMask || base.visible === false || base.opacity !== 1 ||
+      (base.blendMode !== 'NORMAL' && base.blendMode !== 'PASS_THROUGH') ||
+      !base.fillGeometry || !base.fillGeometry.length || !Array.isArray(base.fills) || base.fills.length !== 1 ||
+      !base.fills.some(function (p) {
+        if (p.visible === false || (p.opacity != null && p.opacity !== 1) ||
+            (p.blendMode && p.blendMode !== 'NORMAL')) return false;
+        return p.type === 'SOLID' || (/^GRADIENT_/.test(p.type) && p.gradientStops.every(function (s) { return s.color.a === 1; }));
+      }) || base.effects.some(function (e) { return e.visible !== false && e.type !== 'INNER_SHADOW'; })) return false;
+
+  // A shared glyph silhouette can close a blend just as an opaque rectangle can.
+  // Keep all the texture passes and the base together so its antialiased edge is sampled once.
+  while (stack.type === 'GROUP' && stack.visible !== false && !stack.isMask &&
+         stack.blendMode === 'PASS_THROUGH' && stack.opacity === 1 &&
+         !stack.effects.some(function (e) { return e.visible !== false; })) {
+    if (stack.children.length === 1) { stack = stack.children[0]; continue; }
+    var children = stack.children, mask = children[0];
+    if (!mask || !mask.isMask || mask.maskType !== 'ALPHA' || mask.type !== 'VECTOR' || mask.visible === false ||
+        mask.strokes.some(function (s) { return s.visible !== false; }) ||
+        mask.effects.some(function (e) { return e.visible !== false && e.type !== 'INNER_SHADOW'; }) ||
+        JSON.stringify(mask.absoluteTransform) !== JSON.stringify(base.absoluteTransform) ||
+        JSON.stringify(mask.fillGeometry) !== JSON.stringify(base.fillGeometry)) return false;
+    var content = children.slice(1).filter(function (n) { return n.visible !== false; });
+    return content.some(function (n) { return n.blendMode === 'LINEAR_BURN'; }) &&
+      !_subtreeFlags(group).marked && !_rasterNeedsBackdrop(group) &&
+      content.every(function (n) { return !_maskBoundary(n); });
+  }
+  return false;
+}
+
+// Blend pixels depend on the paint below them. Bake only a closed sibling range on the export copy.
 async function _bakeBlendStacks(root, organize) {
   var images = [], paintOwners = [], stats = { merged: 0, layers: 0, external: 0 };
   function mode(n) { return n.blendMode || 'NORMAL'; }
@@ -973,6 +1009,7 @@ async function _bakeBlendStacks(root, organize) {
   function outsideBlend(n) {
     if (mixed(n)) return true;
     if (mode(n) !== 'PASS_THROUGH') return false;
+    if (_webTarget && _webMaskedBlendHasBacking(n)) return false;
     if (_isContainer(n) && n.opacity === 1 && !paints(n).length && !effects(n)) {
       var passes = _rasterBlendPasses(n);
       if (passes.length === 1 && !passes[0].atoms) return false;
@@ -1007,6 +1044,7 @@ async function _bakeBlendStacks(root, organize) {
   }
   async function visit(ctx) {
     if (_isHidden(ctx) || _blendMerged[ctx.id] || _rasterWhole(ctx)) return;
+    if (_webTarget && _webMaskedBlendHasBacking(ctx)) { await whole(ctx); return; }
     if (!ctx.children || ctx.type === 'BOOLEAN_OPERATION') {
       // Normal isolates paint blends inside this one node; no siblings need to be absorbed.
       if (paintBlend(ctx) && mode(ctx) !== 'PASS_THROUGH') await whole(ctx);
@@ -1021,7 +1059,8 @@ async function _bakeBlendStacks(root, organize) {
     if (ownPaint) atoms.push({ node: ctx, paint: true, blend: paintBlend(ctx), bounds: box(ctx) });
     function flatten(n) {
       if (_isHidden(n)) return;
-      if (_isContainer(n) && mode(n) === 'PASS_THROUGH' && n.opacity === 1 && !paints(n).length && !effects(n) && !hasMask(n) && !n.clipsContent && !_rasterWhole(n)) n.children.forEach(flatten);
+      if (_isContainer(n) && mode(n) === 'PASS_THROUGH' && n.opacity === 1 && !paints(n).length && !effects(n) &&
+          !hasMask(n) && !n.clipsContent && !_rasterWhole(n) && !(_webTarget && _webMaskedBlendHasBacking(n))) n.children.forEach(flatten);
       else atoms.push({ node: n, paint: false, blend: outsideBlend(n), bounds: box(n) });
     }
     ctx.children.forEach(flatten);
@@ -2142,7 +2181,8 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
     var texts = collectTexts(node, { x: 0, y: 0 }, node.id, !!organize, !!useNodes);
     if ((_webTarget || options.target === 'psd') && texts.length) await _resolveWebTextAutoLineHeight(texts, workspace);
     var effects = collectEffects(node, { x: 0, y: 0 });
-    var matchImageSampling = matchSourceRendering && _rasterOptions.imageCrops && !_bicubicExport;
+    var matchImageSampling = (matchSourceRendering || (_webTarget && _rasterScale === 1)) &&
+      _rasterOptions.imageCrops && !_bicubicExport;
     var images = await collectImages(node, node.id, !!organize, rasterFillByNode, matchImageSampling);
     images = images.concat(blendBake.images, shadowImages, maskImages);
     for (var rci = 0; rci < rasterCandidates.length; rci++) {
@@ -3082,6 +3122,7 @@ async function collectImages(root, rootId, organize, rasterFillByNode, matchImag
           if (matchImageSampling && !im.preserveSource && (im.scaleMode === 'FILL' || im.scaleMode === 'FIT') &&
               (!f.blendMode || f.blendMode === 'NORMAL') && await _imageNeedsSourceSampling(im, imageSizes)) {
             im = _rasterFillMeta(n, root, organize);
+            im._node = n; // Keep the image placeholder in legacy SVG exports.
             im.paints = [f];
             im.name = n.name;
           }

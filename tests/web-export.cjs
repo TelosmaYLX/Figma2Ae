@@ -313,7 +313,7 @@ function collectShipImages(messages) {
   return [...chunks.entries()].sort((a, b) => a[0] - b[0]).map(([, v]) => ({...v.meta, data: v.parts.join('')}));
 }
 
-async function testBrowserRendering(entryHtml, screenshotPath) {
+async function withEdgePage(entryHtml, width, height, checkPage) {
   if (!fs.existsSync(EDGE_EXE)) {
     console.log('SKIP browser check: msedge.exe not found');
     return;
@@ -360,8 +360,7 @@ async function testBrowserRendering(entryHtml, screenshotPath) {
     await cmd('Page.enable');
     await cmd('Runtime.enable');
     await cmd('Log.enable');
-    // Render at exact 1:1 stage dimensions (640x420) so screen coordinates === canvas coordinates
-    await cmd('Emulation.setDeviceMetricsOverride', {width: 640, height: 420, deviceScaleFactor: 1, mobile: false});
+    await cmd('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: false});
     const loaded = new Promise(r => events.set('Page.loadEventFired', r));
     await cmd('Page.navigate', {url: pathToFileURL(entryHtml).href});
     await loaded;
@@ -372,6 +371,20 @@ async function testBrowserRendering(entryHtml, screenshotPath) {
       return r.result.value;
     };
 
+    await checkPage(cmd, evalJs, pageErrors);
+    assert.equal(pageErrors.length, 0, 'No page errors after interactions: ' + pageErrors.join('; '));
+  } finally {
+    socket?.close();
+    child.kill();
+    for (let i = 0; i < 20; i++) {
+      try { await fsp.rm(profile, {recursive: true, force: true}); break; }
+      catch { await new Promise(r => setTimeout(r, 150)); }
+    }
+  }
+}
+
+async function testBrowserRendering(entryHtml, screenshotPath) {
+  await withEdgePage(entryHtml, 640, 420, async (cmd, evalJs, pageErrors) => {
     const inspection = await evalJs(`(async function(){
       await document.fonts.ready;
       await window.F2A.ready;
@@ -488,15 +501,100 @@ async function testBrowserRendering(entryHtml, screenshotPath) {
       const hudShot = await cmd('Page.captureScreenshot', {format: 'png'});
       await fsp.writeFile(screenshotPath.replace(/\.png$/, '-inspector.png'), Buffer.from(hudShot.data, 'base64'));
     }
+  });
+}
 
-    assert.equal(pageErrors.length, 0, 'No page errors after interactions: ' + pageErrors.join('; '));
-  } finally {
-    socket?.close();
-    child.kill();
-    for (let i = 0; i < 20; i++) {
-      try { await fsp.rm(profile, {recursive: true, force: true}); break; }
-      catch { await new Promise(r => setTimeout(r, 150)); }
+async function testLinearBurn() {
+  const variants = ['image', 'singleLayer', 'masked image', 'nested masks', 'precomp', 'isolated', 'merged', 'matrix'];
+  const width = 40 * variants.length, height = 40;
+  const packet = {svg: `<svg width="${width}" height="${height}"></svg>`, organize: true, containers: [], images: []};
+  const src = [42, 182, 239], dst = [191, 101, 33], page = [17, 18, 21];
+  const tile = (color, coverage) => makePng(32, 32, (x, y) => [...color, coverage(x, y)]).toString('base64');
+  const alphas = [0, 64, 128, 255];
+  const fg = tile(src, x => alphas[x >> 3]), bg = tile(dst, (_, y) => alphas[y >> 3]);
+  const matte = tile([255, 255, 255], x => x < 16 ? 0 : 128);
+  const innerMatte = tile([128, 128, 128], (_, y) => y < 8 ? 0 : 255);
+  const mergedColor = [71, 93, 157];
+  for (const [i, name] of variants.entries()) {
+    const box = {x: 4 + i * 40, y: 4, w: 32, h: 32};
+    const add = (data, extra) => packet.images.push({...box, name, data, ...extra});
+    const group = (id, parent, extra) => {
+      packet.containers.push({...box, name: id, id, path: parent, z: 3, ...extra});
+      return [...parent, id];
+    };
+    let path = [];
+    if (name === 'isolated') {
+      add(tile([239, 59, 89], () => 255), {z: 0});
+      path = group('isolated group', [], {blend: 'NORMAL'});
     }
+    add(bg, {name: name + ' backdrop', path, z: 1});
+    if (name === 'merged') {
+      add(tile(mergedColor, () => 255), {path, z: 2, mergedBlend: true});
+      continue;
+    }
+    const burn = {blend: 'LINEAR_BURN'};
+    if (name === 'masked image' || name === 'nested masks') {
+      add(matte, {maskSource: name, maskType: 'ALPHA'});
+      burn.maskId = name;
+    }
+    if (['singleLayer', 'nested masks', 'precomp'].includes(name)) {
+      path = group(name, path, {...burn, singleLayer: name === 'singleLayer', opacity: 0.5});
+      if (name === 'nested masks') {
+        add(innerMatte, {maskSource: 'inner', maskType: 'LUMINANCE'});
+        path = group('inner mask', path, {maskId: 'inner', blend: 'NORMAL', x: box.x - 8, w: 40});
+      }
+      if (name === 'precomp') add(tile([79, 131, 187], () => 255), {path, z: 0});
+      add(fg, {path, z: 2});
+    } else {
+      const transform = name === 'matrix' ? {x: box.x + 9, imageMatrix: [32, 0, 0, 32, box.x, box.y]} : {};
+      add(fg, {path, z: 2, ...burn, ...transform});
+    }
+  }
+  const directory = await fsp.mkdtemp(path.join(os.tmpdir(), 'f2a-web-burn-'));
+  try {
+    const {entry} = await exportWeb(packet, directory);
+    const html = await fsp.readFile(entry, 'utf8');
+    assert.equal((html.match(/<filter id="f2a-burn-/g) || []).length, variants.length - 1);
+    const css = await fsp.readFile(path.join(directory, 'style.css'), 'utf8');
+    assert.doesNotMatch(css, /mix-blend-mode:\s*(?:plus-darker|color-burn)/);
+    await withEdgePage(entry, width, height, async (cmd, evalJs) => {
+      await evalJs('window.F2A.ready.then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))');
+      const screenshot = async () => decodePng(Buffer.from((await cmd('Page.captureScreenshot', {format: 'png'})).data, 'base64'));
+      for (const [fit, dpr] of [[1, 1], [0.5, 1], [1, 1.5], [0.75, 1.25]]) {
+        await cmd('Emulation.setDeviceMetricsOverride', {width: width * fit, height: height * fit, deviceScaleFactor: dpr, mobile: false});
+        await evalJs('window.F2A.updateScale(); new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
+        const image = await screenshot();
+        for (const [i, name] of variants.entries()) {
+          for (const [row, da] of alphas.entries()) for (const [col, sa] of alphas.entries()) {
+            const d = da / 255, s = sa / 255;
+            let coverage = s, color = src;
+            if (name === 'precomp') {
+              color = src.map((c, k) => c * s + [79, 131, 187][k] * (1 - s));
+              coverage = 0.5;
+            }
+            if (name === 'singleLayer' || name === 'nested masks') coverage *= 0.5;
+            if (name === 'masked image' || name === 'nested masks') coverage *= col < 2 ? 0 : 128 / 255;
+            if (name === 'nested masks') coverage *= row === 0 ? 0 : 128 / 255;
+            const under = name === 'isolated' ? [239, 59, 89] : page;
+            const expected = name === 'merged' ? mergedColor : color.map((c, k) => Math.round(
+              coverage * (d * Math.max(0, c + dst[k] - 255) + (1 - d) * c) +
+              (1 - coverage) * (d * dst[k] + (1 - d) * under[k])));
+            const actual = image.at((i * 40 + col * 8 + 8) * fit * dpr, (row * 8 + 8) * fit * dpr);
+            assert.ok(expected.every((v, k) => Math.abs(actual[k] - v) <= 2),
+              `${name}, fit=${fit}, DPR=${dpr}, As=${sa}, Ab=${da}: expected ${expected}, got ${actual}`);
+          }
+        }
+      }
+      await cmd('Emulation.setDeviceMetricsOverride', {width, height, deviceScaleFactor: 1, mobile: false});
+      await evalJs("window.F2A.updateScale(); window.F2A.layer('image backdrop').style.display = 'none'");
+      assert.deepEqual((await screenshot()).at(32, 32).slice(0, 3), src, 'Hiding a normal backdrop updates the burn');
+      await evalJs("const backdrop = window.F2A.layer('image backdrop'); backdrop.style.display = ''; backdrop.style.transform = 'translateX(-16px)'");
+      assert.deepEqual((await screenshot()).at(32, 32).slice(0, 3), src, 'Moving a normal backdrop updates the burn');
+      await evalJs("window.F2A.layer('singleLayer/singleLayer').style.display = 'none'; new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))");
+      assert.deepEqual((await screenshot()).at(72, 32).slice(0, 3), dst, 'Normal children remain editable inside a burn precomp');
+    });
+  } finally {
+    await fsp.rm(directory, {recursive: true, force: true});
   }
 }
 
@@ -1191,6 +1289,7 @@ async function check() {
   // mixed 4-corner radii, mixed evenodd/nonzero vector paths, and offset reference bounds) in real Edge!
   await testFidelitySuite();
   await testFractionalDpiAlignment();
+  await testLinearBurn();
 
   // Long-lived background service must pick up an updated writer without being restarted
   {

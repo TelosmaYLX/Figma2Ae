@@ -89,6 +89,27 @@ async function check() {
   assert.deepEqual(psdShadow.images.map(im => im.sourceId), [shadowGroup.id]);
   assert.deepEqual(psdShadow.ship.nodes.map(n => n.name), ['Label']);
   assert.ok(!psdShadow.ship.containers.some(c => c.name === 'Title shadow'));
+  const webShadow = await setup(group('Banner', [shadowGroup, solid('Label')])).run(true,true,true,false,{target:'web'});
+  assert.deepEqual(webShadow.images.map(im => im.sourceId), [shadowGroup.id]);
+  assert.deepEqual(webShadow.ship.nodes.map(n => n.name), ['Label']);
+
+  const makeGlyph = (name, options) => solid(name, {type:'VECTOR', ...options});
+  const lettering = makeGlyph('Lettering');
+  const glyphMask = makeGlyph('Alpha', {isMask:true, maskType:'ALPHA'});
+  const grain = image('Grain');
+  grain.blendMode = 'LINEAR_BURN';
+  const finish = group('Finish', [group('Masked texture', [glyphMask, grain])]);
+  const titleStack = group('Heading', [lettering, finish]);
+  const page = group('Banner', [solid('Background'), group('Artwork', [titleStack]), solid('Label')]);
+  const webBlends = {target:'web', mergeBlends:true, nativeImageMasks:true, precompLayers:true};
+  const closed = await setup(page).run(true,true,true,false,webBlends);
+  assert.deepEqual(closed.images.map(im => im.sourceId), [titleStack.id]);
+  assert.deepEqual(closed.ship.nodes.map(n => n.name), ['Background', 'Label']);
+  // A shifted matte reveals the backdrop through different pixels and cannot be closed over the base.
+  glyphMask.absoluteTransform = [[1,0,21],[0,1,30]];
+  const open = await setup(page).run(true,true,true,false,webBlends);
+  assert.ok(!open.images.some(im => im.sourceId === titleStack.id));
+  assert.ok(open.ship.containers.some(c => c.blend === 'LINEAR_BURN') || open.images.some(im => im.blend === 'LINEAR_BURN'));
 
   for (const blend of ['LINEAR_BURN', 'OVERLAY']) {
     const mask = solid('Title alpha', {isMask:true});

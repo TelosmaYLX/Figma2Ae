@@ -8,7 +8,6 @@ const {controls: gradeControls} = require('../../client/figmaImageGrade.js');
 const BLEND_CSS = {
   DARKEN: 'darken',
   MULTIPLY: 'multiply',
-  LINEAR_BURN: 'color-burn',
   COLOR_BURN: 'color-burn',
   LIGHTEN: 'lighten',
   SCREEN: 'screen',
@@ -26,6 +25,19 @@ const BLEND_CSS = {
 };
 
 const VALID_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp']);
+
+function linearBurnFilter(id, imageHref) {
+  // feComposite arithmetic operates on premultiplied channels. Force straight RGB
+  // for the subtraction, then restore coverage before Chromium paints source-over.
+  const opaque = '1 0 0 0 0  0 1 0 0 0  0 0 1 0 0  0 0 0 0 1';
+  return `<filter id="${id}" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">` +
+    `<feImage${imageHref ? ` href="${imageHref}"` : ''} preserveAspectRatio="none" result="src"/>` +
+    `<feColorMatrix in="src" values="${opaque}" result="srcRGB"/>` +
+    `<feColorMatrix in="SourceGraphic" values="${opaque}" result="dstRGB"/>` +
+    '<feComposite in="srcRGB" in2="dstRGB" operator="arithmetic" k2="1" k3="1" k4="-1"/>' +
+    '<feComposite in2="SourceGraphic" operator="in"/><feComposite in2="srcRGB" operator="over"/>' +
+    '<feComposite in2="src" operator="in"/></filter>';
+}
 
 // Align SVG outer CSS boxes to 4-CSS-px multiples so every standard DPI scale (100%, 125%,
 // 150%, 175%, 200%, 225%, 250%, 300%) maps them to exact integer physical pixels. Otherwise
@@ -620,6 +632,62 @@ function isSimpleCssPrim(item) {
   return true;
 }
 
+const LAYER_CSS = `.f2a-group,
+.f2a-layer,
+.f2a-shape,
+.f2a-svg,
+.f2a-text,
+.f2a-image,
+.f2a-image-matte {
+  position: absolute;
+  transform-origin: 50% 50%;
+}
+
+.f2a-mask-host {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.f2a-mask-host > * {
+  pointer-events: auto;
+}
+
+.f2a-svg {
+  display: block;
+  pointer-events: none;
+}
+
+.f2a-svg path,
+.f2a-svg rect,
+.f2a-svg ellipse,
+.f2a-svg image {
+  pointer-events: auto;
+}
+
+.f2a-image,
+.f2a-image-media {
+  display: block;
+  max-width: none;
+  user-select: none;
+}
+
+.f2a-text {
+  margin: 0;
+  padding: 0;
+}
+
+.f2a-p {
+  margin: 0;
+}
+
+[data-hidden="true"] {
+  display: none !important;
+}`;
+
 function buildWebModel(packet) {
   const data = normalize(packet);
   const warnings = [];
@@ -629,6 +697,8 @@ function buildWebModel(packet) {
   const fontFaceRules = [];
   const seenFontFaces = new Map();
   const rootDefs = [];
+  const burnSources = [];
+  const burnRoots = new Set();
   let seq = 0;
   let defSeq = 0;
 
@@ -744,6 +814,7 @@ function buildWebModel(packet) {
       name: container.name || 'Group',
       pathNames,
       container,
+      inBurn: parent.inBurn || container.blend === 'LINEAR_BURN',
       x: bounds.x,
       y: bounds.y,
       w: bounds.w,
@@ -881,7 +952,8 @@ function buildWebModel(packet) {
     return {decls, boxShadows: fx.boxShadows, textShadows: fx.textShadows};
   }
 
-  function dataAttrs(domId, item, pathNames, kind, extra = '') {
+  function dataAttrs(domId, item, pathNames, kind, extra = '', burnHost = false) {
+    if (item.blend === 'LINEAR_BURN' && !burnHost) return `id="${domId}" ${extra}`;
     const attrs = [
       `id="${domId}"`,
       `data-layer-name="${escapeHtml(item.name || 'Layer')}"`,
@@ -1251,6 +1323,9 @@ function buildWebModel(packet) {
     const pathNames = parentCtx.pathNames.concat([item.name || 'Image']);
     const asset = decodedImages.get(index);
     counts.images++;
+    const embedded = parentCtx.inBurn || item.blend === 'LINEAR_BURN';
+    const href = embedded
+      ? `data:image/${asset.ext === 'jpg' ? 'jpeg' : asset.ext};base64,${asset.base64}` : asset.file;
 
     const nw = asset.natW, nh = asset.natH;
     const width = item.cw ?? item.w;
@@ -1271,8 +1346,11 @@ function buildWebModel(packet) {
       [imgLeft, imgTop, imgLeft + dw, imgTop + dh].every(isGridAligned);
 
     let html;
+    let paintBounds = {x: imgLeft, y: imgTop, w: dw, h: dh};
+    let burnBitmap;
     if (plainGridImg) {
       const {decls} = commonDecls(item, {isCssBox: false});
+      if (item.blend === 'LINEAR_BURN' && !item.maskId && !item.imageFilters && !decls.length) burnBitmap = href;
       decls.unshift(
         `left: ${px(imgLeft - parentCtx.x)};`,
         `top: ${px(imgTop - parentCtx.y)};`,
@@ -1280,7 +1358,7 @@ function buildWebModel(packet) {
         `height: ${px(dh)};`
       );
       cssRules.push(`/* ${escapeCssComment(pathNames.join(' / '))} */\n#${domId} { ${decls.join(' ')} }`);
-      html = `${indent}<img ${dataAttrs(domId, item, pathNames, 'image', 'class="f2a-image"')} src="${escapeHtml(asset.file)}" alt="${escapeHtml(item.name || '')}" draggable="false"${gradeAttrs}>`;
+      html = `${indent}<img ${dataAttrs(domId, item, pathNames, 'image', 'class="f2a-image"')} src="${escapeHtml(href)}" alt="${escapeHtml(item.name || '')}" draggable="false"${gradeAttrs}>`;
     } else {
       // Render through a 4px-grid-aligned inline SVG so Blink never pixel-snaps odd/fractional
       // image positions or dimensions on 125%/150%/175% displays.
@@ -1299,6 +1377,7 @@ function buildWebModel(packet) {
       const vy = floorGrid(b.minY);
       const vw = Math.max(PIXEL_GRID, ceilGrid(b.maxX) - vx);
       const vh = Math.max(PIXEL_GRID, ceilGrid(b.maxY) - vy);
+      paintBounds = {x: vx, y: vy, w: vw, h: vh};
       const viewBox = {x: vx, y: vy, w: vw, h: vh};
 
       const localDefs = [];
@@ -1306,10 +1385,10 @@ function buildWebModel(packet) {
       if (item.imageMatrix) {
         const m = item.imageMatrix;
         const a = m[0] / nw, b1 = m[1] / nw, c = m[2] / nh, d = m[3] / nh;
-        imgTag = `<image href="${escapeHtml(asset.file)}" width="${num(nw)}" height="${num(nh)}" preserveAspectRatio="none" transform="matrix(${num(a)} ${num(b1)} ${num(c)} ${num(d)} ${num(m[4])} ${num(m[5])})"${gradeAttrs}/>`;
+        imgTag = `<image href="${escapeHtml(href)}" width="${num(nw)}" height="${num(nh)}" preserveAspectRatio="none" transform="matrix(${num(a)} ${num(b1)} ${num(c)} ${num(d)} ${num(m[4])} ${num(m[5])})"${gradeAttrs}/>`;
       } else {
         const tf = orientation ? ` transform="${orientation}"` : '';
-        imgTag = `<image href="${escapeHtml(asset.file)}" x="${num(imgLeft)}" y="${num(imgTop)}" width="${num(dw)}" height="${num(dh)}" preserveAspectRatio="none"${tf}${gradeAttrs}/>`;
+        imgTag = `<image href="${escapeHtml(href)}" x="${num(imgLeft)}" y="${num(imgTop)}" width="${num(dw)}" height="${num(dh)}" preserveAspectRatio="none"${tf}${gradeAttrs}/>`;
       }
 
       let body = imgTag;
@@ -1348,6 +1427,8 @@ function buildWebModel(packet) {
 
     return {
       html: wrapMaskIfNeeded(html, item, parentCtx, indent),
+      paintBounds,
+      burnBitmap,
       meta: {
         id: domId, sourceId: item.sourceId || null, name: item.name || 'Image', path: pathNames.join('/'),
         kind: 'image', singleLayer: false, hidden: !!item.hidden, hasMask: !!item.maskId,
@@ -1357,11 +1438,40 @@ function buildWebModel(packet) {
     };
   }
 
+  function renderLinearBurn(item, ctx, {html, meta, paintBounds, burnBitmap}, cssStart, defsStart, indent) {
+    const {x, y, w, h} = paintBounds || meta.bounds;
+    const left = x - ctx.x, top = y - ctx.y;
+    const hostId = nextId();
+    const filterId = nextDef('f2a-burn-');
+    if (!burnBitmap) {
+      const defs = rootDefs.slice(defsStart).map(def => def.match(/ id="([^"]+)"/)[1]);
+      burnSources.push({hostId, filterId, w, h, defs, css: cssRules.slice(cssStart).join('\n')});
+    }
+    rootDefs.push(linearBurnFilter(filterId, burnBitmap));
+    // isolation:isolate bounds CSS blending, but Chromium's backdrop-filter reads
+    // through it. Establish a Backdrop Root at the nearest isolated group or stage.
+    let boundary = ctx;
+    while (boundary.container && (boundary.container.singleLayer ||
+      boundary.container.collapseForBlends || boundary.container.blend === 'PASS_THROUGH')) {
+      boundary = parentOf(boundary.container);
+    }
+    burnRoots.add(boundary.domId);
+    cssRules.push(`#${hostId} { position: absolute; left: ${px(left)}; top: ${px(top)}; width: ${px(w)}; height: ${px(h)}; backdrop-filter: url(#${filterId}); }`);
+    const attrs = dataAttrs(hostId, item, ctx.pathNames.concat(meta.name), meta.kind,
+      `class="f2a-${item.singleLayer ? 'layer' : meta.kind}"`, true);
+    meta.id = hostId;
+    if (burnBitmap) return `${indent}<div ${attrs}></div>`;
+    const coordinates = `position:absolute;left:${px(-left)};top:${px(-top)};width:${px(ctx.w)};height:${px(ctx.h)}`;
+    return `${indent}<div ${attrs}><div class="f2a-burn-source" style="${coordinates}">\n${html}\n${indent}</div></div>`;
+  }
+
   function renderEntries(ctx, indent) {
     const sorted = [...ctx.entries].sort((a, b) => (a.z - b.z) || ((a.tie || 0) - (b.tie || 0)));
     const htmlParts = [];
     const childMetas = [];
     for (const entry of sorted) {
+      const cssStart = cssRules.length, defsStart = rootDefs.length;
+      let result;
       if (entry.kind === 'container') {
         const c = entry.item;
         const childCtx = entry.ctx;
@@ -1429,8 +1539,7 @@ function buildWebModel(packet) {
         const kind = c.singleLayer ? 'minimal' : 'group';
         const innerBlock = innerHtml ? `\n${innerHtml}\n${indent}` : '';
         const boxHtml = `${indent}<div ${dataAttrs(childCtx.domId, c, childCtx.pathNames, kind, `class="${cls}"`)}>${innerBlock}</div>`;
-        htmlParts.push(wrapMaskIfNeeded(boxHtml, c, ctx, indent));
-        childMetas.push({
+        const meta = {
           id: childCtx.domId,
           sourceId: c.sourceId || null,
           name: c.name || 'Group',
@@ -1441,25 +1550,27 @@ function buildWebModel(packet) {
           hasMask: !!c.maskId,
           bounds: {x: childCtx.x, y: childCtx.y, w: childCtx.w, h: childCtx.h},
           children: innerMetas,
-        });
+        };
+        result = {html: wrapMaskIfNeeded(boxHtml, c, ctx, indent), meta};
       } else if (entry.kind === 'shape') {
-        const res = renderShape(entry.item, ctx, indent);
-        htmlParts.push(res.html);
-        childMetas.push(res.meta);
+        result = renderShape(entry.item, ctx, indent);
       } else if (entry.kind === 'text') {
-        const res = renderText(entry.item, ctx, indent);
-        htmlParts.push(res.html);
-        childMetas.push(res.meta);
+        result = renderText(entry.item, ctx, indent);
       } else {
-        const res = renderImage(entry.item, entry.index, ctx, indent);
-        htmlParts.push(res.html);
-        childMetas.push(res.meta);
+        result = renderImage(entry.item, entry.index, ctx, indent);
       }
+      htmlParts.push(entry.item.blend === 'LINEAR_BURN'
+        ? renderLinearBurn(entry.item, ctx, result, cssStart, defsStart, indent) : result.html);
+      childMetas.push(result.meta);
     }
     return {html: htmlParts.join('\n'), metas: childMetas};
   }
 
   const rendered = renderEntries(rootContext, '      ');
+  if (burnRoots.size) {
+    cssRules.push(`${[...burnRoots].map(id => '#' + id).join(', ')} { will-change: opacity; }`,
+      '.f2a-burn-source { opacity: 0; pointer-events: none; }');
+  }
   const layerTree = {
     name: data.name,
     width: data.width,
@@ -1482,7 +1593,7 @@ function buildWebModel(packet) {
     referenceRect = {left: rCx - rW / 2, top: rCy - rH / 2, width: rW, height: rH};
   }
 
-  return {data, layerTree, renderedHtml: rendered.html, rootDefs, cssRules, fontFaceRules, assets, referenceAsset, referenceRect, counts, warnings};
+  return {data, layerTree, renderedHtml: rendered.html, rootDefs, cssRules, fontFaceRules, burnSources, assets, referenceAsset, referenceRect, counts, warnings};
 }
 
 function buildStyleCss(model, options = {}) {
@@ -1555,61 +1666,7 @@ html[data-fit="actual"] .f2a-viewport {
   pointer-events: none;
 }
 
-.f2a-group,
-.f2a-layer,
-.f2a-shape,
-.f2a-svg,
-.f2a-text,
-.f2a-image,
-.f2a-image-matte {
-  position: absolute;
-  transform-origin: 50% 50%;
-}
-
-.f2a-mask-host {
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-}
-
-.f2a-mask-host > * {
-  pointer-events: auto;
-}
-
-.f2a-svg {
-  display: block;
-  pointer-events: none;
-}
-
-.f2a-svg path,
-.f2a-svg rect,
-.f2a-svg ellipse,
-.f2a-svg image {
-  pointer-events: auto;
-}
-
-.f2a-image,
-.f2a-image-media {
-  display: block;
-  max-width: none;
-  user-select: none;
-}
-
-.f2a-text {
-  margin: 0;
-  padding: 0;
-}
-
-.f2a-p {
-  margin: 0;
-}
-
-[data-hidden="true"] {
-  display: none !important;
-}
+${LAYER_CSS}
 .f2a-reference {
   position: absolute;
   left: 0;
@@ -1713,6 +1770,36 @@ html[data-outlines="true"] .f2a-layer[data-minimal="true"] {
 /* Layer rules */
 ${cssRules.join('\n')}
 `;
+}
+
+// Chromium can sample a self-contained SVG over file://. Keep the live layer
+// tree available to F2A.layer(), refreshing only when this foreground changes.
+async function prepareBurnSources(sources, sharedCss) {
+  const xml = new XMLSerializer();
+  const loaded = [];
+  for (const {hostId, filterId, w, h, defs, css} of sources) {
+    const host = document.getElementById(hostId);
+    const original = host.firstElementChild;
+    const input = document.getElementById(filterId).querySelector('feImage');
+    const style = document.createElementNS('http://www.w3.org/2000/svg', 'style');
+    style.textContent = sharedCss + '\n' + css;
+    function refresh() {
+      const source = original.cloneNode(true);
+      source.removeAttribute('class');
+      const definitions = defs.map(id => xml.serializeToString(document.getElementById(id))).join('');
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">` +
+        xml.serializeToString(style) + '<defs>' + definitions + '</defs>' +
+        `<foreignObject width="100%" height="100%">${xml.serializeToString(source)}</foreignObject></svg>`;
+      const uri = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+      input.setAttribute('href', uri);
+      return uri;
+    }
+    const image = new Image();
+    image.src = refresh();
+    loaded.push(image.decode());
+    new MutationObserver(refresh).observe(original, {subtree: true, childList: true, attributes: true, characterData: true});
+  }
+  await Promise.all(loaded);
 }
 
 function buildMainJs(model, options = {}) {
@@ -1986,7 +2073,10 @@ ${gradingBlock}
     });
   }
 
-  var ready = applyAllImageGrades();
+  var ready = applyAllImageGrades()${model.burnSources.length ? `.then(function () {
+    return (${prepareBurnSources.toString()})(${JSON.stringify(model.burnSources)}, ${JSON.stringify(
+      '* {box-sizing:border-box} .f2a-burn-source {opacity:0} ' + LAYER_CSS + model.fontFaceRules.join('\n'))});
+  })` : ''};
   updateScale();
   window.addEventListener('resize', updateScale);
   if (typeof ResizeObserver === 'function' && viewport) {
