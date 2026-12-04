@@ -113,7 +113,9 @@ async function checkLayerLayout() {
     const base = group('同名', [pixel('混合', {blendMode: 'screen'})], {
       mask: {...mask, userMaskDensity: 0.6}, realMask: {...mask, defaultColor: 255},
     });
-    const normal = group('同名', [pixel('a'), pixel('b')], {mask});
+    const normal = group('同名', [pixel('a'), pixel('b', {effects: {innerShadow: [
+      {enabled: true, blendMode: 'multiply', color: {r: 0, g: 0, b: 0}},
+    ]}})], {mask});
     const original = Buffer.from(writePsd({width: 8, height: 7, children: [
       normal, pixel('pixel-base'), pixel('ordinary clip', {clipping: true}),
       base, pixel('复用', {clipping: true}), pixel('复用', {clipping: true}),
@@ -126,6 +128,7 @@ async function checkLayerLayout() {
     assert.deepEqual(plan.stacks[0].top, [[[2, '复用']], [[3, '复用']]]);
     assert.deepEqual(plan.masks.map(m => [m.original, m.independent]),
       [[[[2, '同名']], false], [[[4, '同名']], true]]);
+    assert.ok(plan.masks[1].node.children.find(node => node.name === 'b').styles);
     const donor = await psdLayout.writeDonor(file, folder, plan.offsets);
     const changed = await fs.readFile(donor);
     assert.deepEqual([...changed.keys()].filter(i => changed[i] !== original[i]), [...plan.offsets].sort((a, b) => a - b));
@@ -333,7 +336,8 @@ async function checkDistributedMasks() {
       this.id = next++;
       this.stack = [];
       this.layers = {add: (source) => {
-        const layer = {id: next++, source, containingComp: this, enabled: true,
+        const layer = {id: next++, source, containingComp: this, enabled: true, property: () => null,
+          get index() { return this.containingComp.stack.indexOf(this) + 1; },
           collapseTransformation: source instanceof CompItem, blendingMode: 'normal',
           setTrackMatte(matte, mode) { this.matte = matte; this.mode = mode; },
           moveToEnd: () => { this.stack.splice(this.stack.indexOf(layer), 1); this.stack.push(layer); }};
@@ -344,7 +348,7 @@ async function checkDistributedMasks() {
     get numLayers() { return this.stack.length; }
     layer(i) { return this.stack[i - 1]; }
   }
-  const ctx = vm.createContext({CompItem, TrackMatteType: {ALPHA: 'alpha'}, BlendingMode: {STENCIL_ALPHA: 'stencil'}});
+  const ctx = vm.createContext({CompItem, TrackMatteType: {ALPHA: 'alpha'}, BlendingMode: {NORMAL: 'normal', STENCIL_ALPHA: 'stencil'}});
   vm.runInContext(await fs.readFile(path.resolve(__dirname, '../host/photoshop/layerLayout.jsx'), 'utf8'), ctx);
   const root = new CompItem(), mix = new CompItem(), plain = new CompItem();
   const background = root.layers.add({id: next++});
@@ -353,7 +357,18 @@ async function checkDistributedMasks() {
   screen.blendingMode = 'screen';
   const lower = plain.layers.add({id: next++}), upper = plain.layers.add({id: next++});
   const mask = {id: next++, name: '蒙版'};
-  const state = {groups: {[mix.id]: mask, [plain.id]: mask}, independent: {[plain.id]: true}, passStacks: {}, ranges: {}};
+  function shadow(color) {
+    const effect = key => ({value: key === 'innerShadow/mode2' ? 5 : color});
+    Object.assign(effect, {matchName: 'innerShadow/enabled', enabled: true});
+    return Object.assign(() => effect, {enabled: true, numProperties: 1});
+  }
+  upper.property = () => shadow([0, 0, 0, 1]);
+  shape.property = () => shadow([0.5, 0.2, 0, 1]);
+  pass.name = '彩色阴影'; isolated.name = '黑色阴影';
+  const spec = {stacks: [], masks: [isolated, pass].map((layer, i) =>
+    ({path: [[i + 1, layer.name]], independent: true}))};
+  const state = ctx.F2APhotoshopLayout.prepare(root, spec);
+  state.groups = {[mix.id]: mask, [plain.id]: mask};
   ctx.F2APhotoshopLayout.capture(root, state);
   assert.equal(ctx.F2APhotoshopLayout.apply(root, state), 3);
   assert.equal(pass.collapseTransformation, true);
@@ -369,6 +384,21 @@ async function checkDistributedMasks() {
   assert.equal(plain.layer(1).source, mask);
   assert.equal(upper.matte, undefined);
   assert.equal(lower.matte, undefined);
+
+  const solo = new CompItem(), extracted = solo.layers.add(upper.source);
+  solo.layers.precompose = ([index]) => {
+    assert.equal(solo.layer(index), extracted);
+    solo.stack.splice(index - 1, 1);
+    const inner = new CompItem();
+    inner.stack.push(extracted);
+    extracted.containingComp = inner;
+    solo.layers.add(inner).collapseTransformation = false;
+    return inner;
+  };
+  assert.equal(ctx.F2APhotoshopLayout.apply(solo, state), 1);
+  assert.equal(solo.layer(1).source.layer(1), extracted);
+  assert.equal(solo.layer(1).matte.source, mask);
+  assert.equal(extracted.matte, undefined);
 }
 
 async function checkPanelSend() {
@@ -936,7 +966,7 @@ async function checkNativeImport() {
   const modes = Object.fromEntries(importModes.map(name => [name, Symbol(name)]));
   const calls = [];
   const CompItem = class CompItem {};
-  const leaf = {copyToComp(comp) { comp.numLayers++; calls.push('copy'); }};
+  const leaf = {property: () => null, copyToComp(comp) { comp.numLayers++; calls.push('copy'); }};
   const existing = Object.assign(new CompItem(), {id: 12, name: 'Current comp', numLayers: 3,
     duration: 15, selectedLayers: [], layer: () => leaf});
   const imported = {name: 'Group 170', numLayers: 1, layer: () => leaf,
@@ -980,6 +1010,17 @@ async function checkNativeImport() {
   assert.match(host.receive({...job, groupMaskTag, compId: 12}), /^ok\t/);
   assert.deepEqual(calls.splice(0), [modes.COMP_CROPPED_LAYERS, job.file, 'read masks', 'copy', 'remove']);
   assert.equal(project.activeItem, existing);
+
+  const shadow = {matchName: 'innerShadow/enabled', enabled: true};
+  const fill = {value: 0};
+  const options = Object.assign(() => () => fill, {enabled: true, matchName: 'ADBE Blend Options Group'});
+  const styles = Object.assign(i => [options, shadow][i - 1], {enabled: false, numProperties: 2, property: () => options});
+  leaf.property = () => styles;
+  leaf.locked = true;
+  assert.match(host.receive(job), /^ok\t/);
+  assert.ok(leaf.locked && styles.enabled && options.enabled);
+  assert.equal(shadow.enabled, false);
+  assert.equal(fill.value, 0);
 }
 
 async function checkGroupMattes() {

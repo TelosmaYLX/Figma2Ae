@@ -131,13 +131,34 @@ var F2APhotoshop = (function () {
         return minX <= 0 && minY <= 0 && maxX >= source.width && maxY >= source.height;
     }
 
-    function removeFullCompMasks(comp, seen) {
+    function preserveFillOpacity(layer) {
+        var styles = layer.property('ADBE Layer Styles');
+        if (!styles || styles.enabled) return;
+        var options = styles.property('ADBE Blend Options Group');
+        if (!options || !options.enabled ||
+            options('ADBE Adv Blend Group')('ADBE Layer Fill Opacity2').value === 100) return;
+        // PS keeps Fill active when the master FX switch is off. AE puts Fill
+        // under that switch, so leave blending options on and disable the styles individually.
+        var locked = layer.locked;
+        if (locked) layer.locked = false;
+        try {
+            styles.enabled = true;
+            for (var i = 1; i <= styles.numProperties; i++) {
+                var effect = styles(i);
+                if (effect.matchName !== 'ADBE Blend Options Group' && effect.enabled) effect.enabled = false;
+            }
+        } finally { if (locked) layer.locked = true; }
+    }
+
+    function prepareNativeLayers(comp, seen, removeCoveringMasks) {
         if (seen[comp.id]) return;
         seen[comp.id] = true;
         for (var i = 1; i <= comp.numLayers; i++) {
             var layer = comp.layer(i), source = layer.source;
+            preserveFillOpacity(layer);
             if (!(source instanceof CompItem)) continue;
-            removeFullCompMasks(source, seen);
+            prepareNativeLayers(source, seen, removeCoveringMasks);
+            if (!removeCoveringMasks) continue;
             var masks = layer.property('ADBE Mask Parade');
             if (layer.collapseTransformation || masks.numProperties !== 1 || !coversPrecomp(masks(1), source)) continue;
             var locked = layer.locked;
@@ -152,8 +173,9 @@ var F2APhotoshop = (function () {
         if (job.selection) {
             if (state) F2APhotoshopLayout.capture(source, state);
             if (!job.subsetRetained) F2APhotoshopSourceLinks.retain(source, job.selection);
-        } else {
-            removeFullCompMasks(source, {});
+        }
+        prepareNativeLayers(source, {}, !job.selection);
+        if (!job.selection) {
             shapes = convertShapes(source, job.shapeFile, cropped);
             if (state) {
                 if (job.groupMaskTag) F2APhotoshopGroupMasks.collect(source, job.groupMaskTag, state.groups);

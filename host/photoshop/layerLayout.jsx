@@ -119,6 +119,32 @@ var F2APhotoshopLayout = (function () {
         if (task.gray) ranges[stack.id] = task.gray;
     }
 
+    function styleCompositing(layer) {
+        var styles = layer.property('ADBE Layer Styles'), active = false;
+        for (var i = 1; styles && styles.enabled && i <= styles.numProperties; i++) {
+            var effect = styles(i), name = effect.matchName;
+            if (!effect.enabled || name === 'ADBE Blend Options Group') continue;
+            active = true;
+            if (name !== 'innerShadow/enabled' && name !== 'dropShadow/enabled') return 'backdrop';
+            var prefix = name.split('/')[0] + '/', mode = effect(prefix + 'mode2').value;
+            if (mode === 1) continue; // Normal
+            var color = effect(prefix + 'color').value;
+            // Multiplying by black is equivalent to compositing black at the shadow's alpha.
+            if (mode !== 5 || color[0] || color[1] || color[2]) return 'backdrop';
+        }
+        return active ? 'isolated' : 'none';
+    }
+
+    function stylesCompositeNormally(comp) {
+        for (var i = 1; i <= comp.numLayers; i++) {
+            var layer = comp.layer(i);
+            if (styleCompositing(layer) === 'backdrop') return false;
+            if (layer.source instanceof CompItem && layer.collapseTransformation &&
+                !stylesCompositeNormally(layer.source)) return false;
+        }
+        return true;
+    }
+
     function prepare(comp, spec, mode, previous) {
         var groups = {}, independent = {}, passStacks = {}, tasks = [], originals, donor;
         if (spec.donor) {
@@ -149,7 +175,7 @@ var F2APhotoshopLayout = (function () {
         }
         for (var n = 0; n < spec.masks.length; n++) {
             var entry = spec.masks[n], group = at(comp, entry.path);
-            if (entry.independent) independent[group.source.id] = true;
+            if (entry.independent && stylesCompositeNormally(group.source)) independent[group.source.id] = true;
             if (spec.maskFile) {
                 var asset = maskItems[entry.key];
                 if (!asset) throw Error('无法读取 Photoshop 组蒙版。');
@@ -171,18 +197,22 @@ var F2APhotoshopLayout = (function () {
     }
 
     function capture(comp, state) {
-        var masks = {};
-        function walk(c, inherited) {
+        var masks = {}, styled = {};
+        function walk(c, inherited, isolated) {
             for (var i = 1; i <= c.numLayers; i++) {
                 var layer = c.layer(i), s = layer.source;
                 var own = s && state.groups[s.id];
                 var list = own ? inherited.concat([own]) : inherited;
                 if (list.length) masks[maskKey(layer)] = list;
-                if (s instanceof CompItem) walk(s, list);
+                if (s instanceof CompItem) walk(s, list, isolated || state.independent[s.id]);
+                else if (isolated && layer.blendingMode === BlendingMode.NORMAL && styleCompositing(layer) === 'isolated') {
+                    styled[maskKey(layer)] = true;
+                }
             }
         }
-        walk(comp, []);
+        walk(comp, [], false);
         state.masks = masks;
+        state.styled = styled;
     }
 
     function apply(comp, state) {
@@ -270,6 +300,13 @@ var F2APhotoshopLayout = (function () {
                     continue;
                 }
                 if (!list.length || layer.hasTrackMatte) continue;
+                // A selected child can leave its masked folder. AE evaluates a track matte
+                // before its layer styles, which would cast a shadow from the matte edge.
+                if (state.styled[maskKey(layer)] && !layer.preserveTransparency) {
+                    var index = layer.index;
+                    c.layers.precompose([index], layer.name, true);
+                    layer = c.layer(index);
+                }
                 var source = maskSource(list, c), plate = modern && plates[source.id];
                 if (!plate) {
                     plate = c.layers.add(source); plate.name = source.name;

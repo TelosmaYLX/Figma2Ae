@@ -122,8 +122,10 @@ async function readLayout(file, inspectSubset = false) {
           if (nbytes >= 12) layer.blend = (await bytes(at + 8, 4)).toString('ascii');
         } else if ((key === 'vmsk' || key === 'vsms') && nbytes >= 8) {
           layer.vectorMask = !(await u32(at + 4) & 4);
-        } else if (adjustmentTags.has(key) || key === 'hue ' || key === 'lrFX' || key === 'lfx2' ||
-            key === 'lmfx' || key === 'brst' || (key === 'knko' && nbytes && (await bytes(at, 1))[0])) {
+        } else if (key === 'lrFX' || key === 'lfx2' || key === 'lmfx') {
+          layer.styles = true;
+        } else if (adjustmentTags.has(key) || key === 'hue ' || key === 'brst' ||
+            (key === 'knko' && nbytes && (await bytes(at, 1))[0])) {
           layer.backdrop = true;
         }
         at += nbytes + nbytes % 2;
@@ -152,9 +154,10 @@ async function readLayout(file, inspectSubset = false) {
 // group from its timeline, but creates their source footage in the project.
 function planLayout(layout, selection) {
   const stacks = [], masks = [], offsets = [], ranges = [];
-  function independent(node) {
-    return !node.backdrop && (node.blend === 'norm' || node.blend === 'pass') &&
-      (!node.children || node.children.every(independent));
+  function independent(node, inspectStyles = false) {
+    return !node.backdrop && (!node.styles || (inspectStyles && !node.children)) &&
+      (node.blend === 'norm' || node.blend === 'pass') &&
+      (!node.children || node.children.every(child => independent(child, inspectStyles)));
   }
   function selected(entry) {
     return entry && (entry.selected || entry.children || (entry.clipping && entry.clipping.some(selected)));
@@ -175,7 +178,8 @@ function planLayout(layout, selection) {
       if (!node.children) return;
       if (node.mask && !(node.mask[17] & 2) && !(node.vectorMask && (node.mask[17] & 8)) &&
           node.channels.some(c => c.id === -2)) {
-        masks.push({node, original: a, independent: independent(node)});
+        // AE can inspect the actual enabled styles before isolating a masked group.
+        masks.push({node, original: a, independent: independent(node, true)});
       }
       return visit(node.children, a, b, scope);
     }
@@ -242,7 +246,7 @@ function planLayout(layout, selection) {
       finalIndex++;
       if (retained) retained.push({...entry, index: finalIndex, clipping: keepMembers});
       stacks.push({base: a, donorBase: b, top, present, unwrap: clips.length - bottom,
-        independent: independent(base) && clips.every(independent), gray: base.sourceGray});
+        independent: independent(base) && clips.every(clip => independent(clip)), gray: base.sourceGray});
     }
     if (scope && selectionIndex !== scope.length) {
       throw Error('PSD 图层结构与选区不一致。请取消链接原 PSD 后重试。');
