@@ -13,12 +13,12 @@ function outputName(name) {
   return aeFilename(name, 'Figma', 100);
 }
 
-async function createOutputDirectory(parent, name) {
-  const base = outputName(name);
-  for (let index = 1; ; index++) {
-    const directory = path.join(parent, base + (index === 1 ? '' : ' (' + index + ')'));
-    try { await fs.mkdir(directory); return directory; }
-    catch (error) { if (error.code !== 'EEXIST') throw error; }
+async function outputDirectory(parent, name) {
+  const directory = path.join(parent, outputName(name));
+  try { await fs.mkdir(directory); return {directory, created: true}; }
+  catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    return {directory, created: false};
   }
 }
 
@@ -66,13 +66,14 @@ async function publishWeb(packet, destinationFor, options = {}) {
     const target = path.resolve(destination);
     const parent = path.dirname(target);
     await fs.mkdir(parent, {recursive: true});
-    const directory = await createOutputDirectory(parent, path.basename(target).replace(/\.html?$/i, ''));
+    const {directory, created} = await outputDirectory(parent, path.basename(target).replace(/\.html?$/i, ''));
     try {
+      await fs.rm(path.join(directory, 'assets'), {recursive: true, force: true});
       await fs.cp(temporary, directory, {recursive: true});
       options.signal?.throwIfAborted();
       return {...prepared, directory, entry: path.join(directory, 'index.html')};
     } catch (error) {
-      await fs.rm(directory, {recursive: true, force: true});
+      if (created) await fs.rm(directory, {recursive: true, force: true});
       throw error;
     }
   } finally {

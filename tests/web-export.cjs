@@ -504,7 +504,7 @@ async function testServerAndUi(packet) {
   const tempRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'f2a-web-srv-'));
   const openedDirs = [];
   const openedPreviews = [];
-  const choices = [path.join(tempRoot, '导出网页'), null];
+  const choices = [path.join(tempRoot, '导出网页'), path.join(tempRoot, '导出网页'), null];
   const server = startServer({
     port: 0,
     quiet: true,
@@ -542,6 +542,20 @@ async function testServerAndUi(packet) {
     });
     assert.equal(openPreviewRes.status, 200);
     assert.deepEqual(openedPreviews, [exported.entry]);
+
+    await fsp.appendFile(exported.entry, '<!-- stale -->');
+    await fsp.mkdir(path.join(exported.directory, 'assets'), {recursive: true});
+    await fsp.writeFile(path.join(exported.directory, 'assets', '9999.png'), 'stale');
+    await fsp.writeFile(path.join(exported.directory, 'notes.txt'), 'keep');
+    const again = await (await fetch(base + '/export-web', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({packet}),
+    })).json();
+    assert.equal(again.directory, exported.directory);
+    assert.equal(again.entry, exported.entry);
+    assert.equal(fs.readFileSync(again.entry, 'utf8').includes('stale'), false, 'the entry file is overwritten');
+    assert.equal(fs.existsSync(path.join(exported.directory, 'assets', '9999.png')), false, 'stale assets are replaced');
+    assert.equal(fs.readFileSync(path.join(exported.directory, 'notes.txt'), 'utf8'), 'keep');
+    assert.equal(fs.existsSync(path.join(tempRoot, '导出网页 (2)')), false, 'the named folder is overwritten instead of numbered');
 
     const cancelled = await (await fetch(base + '/export-web', {
       method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({packet}),
