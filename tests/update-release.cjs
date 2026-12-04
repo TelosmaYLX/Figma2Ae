@@ -2,11 +2,34 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
+const os = require('node:os');
 const path = require('node:path');
 const vm = require('node:vm');
 const {createHash} = require('node:crypto');
 const {EventEmitter} = require('node:events');
-const {check, install} = require('../client/updateRelease.js');
+const {check, install, runInstaller} = require('../client/updateRelease.js');
+
+async function verifyDetachedInstaller() {
+  const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'f2a-installer-'));
+  const log = path.join(temporary, 'update.log');
+  const shell = body => ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', body];
+  let service = 0;
+  try {
+    // The update restarts the export service, which outlives the installer and keeps its handles open.
+    const restart = "Start-Process -FilePath node -ArgumentList '-e','setTimeout(()=>{},20000)' -WindowStyle Hidden -PassThru | ForEach-Object { [Console]::Error.WriteLine('pid=' + $_.Id) }";
+    const started = Date.now();
+    await runInstaller('powershell.exe', shell(restart), log);
+    assert.ok(Date.now() - started < 10000, 'The update settles when the installer exits, not when the restarted service exits');
+    service = Number(/pid=(\d+)/.exec(await fs.readFile(log, 'utf8'))[1]);
+    await assert.rejects(runInstaller('powershell.exe', shell("throw 'Finish the AEP export and retry the update.'"), log), error => {
+      assert.match(String(error.stderr), /Finish the AEP export/);
+      return true;
+    });
+  } finally {
+    if (service) { try { process.kill(service); } catch (error) {} }
+    await fs.rm(temporary, {recursive: true, force: true});
+  }
+}
 
 async function verifyPanel() {
   const source = await fs.readFile(path.join(__dirname, '../client/updatePanel.js'), 'utf8');
@@ -188,7 +211,8 @@ async function verify() {
   await assert.rejects(fs.stat(path.dirname(archive)), {code: 'ENOENT'});
   await verifyPanel();
   await verifyCepTransport();
-  console.log('PASS: anonymous GitHub manifest and download, notes through API limits, version checks, archive validation and cleanup');
+  await verifyDetachedInstaller();
+  console.log('PASS: anonymous GitHub manifest and download, notes through API limits, version checks, archive validation, detached installer exit and cleanup');
 }
 
 verify().catch(error => {console.error(error); process.exitCode = 1;});

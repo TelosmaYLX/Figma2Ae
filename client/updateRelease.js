@@ -1,14 +1,13 @@
 'use strict';
 
 const https = require('https');
+const fs = require('fs');
 const files = require('./cepFiles.js');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const {URL} = require('url');
-const {execFile} = require('child_process');
-const {promisify} = require('util');
-const run = promisify(execFile);
+const {spawn} = require('child_process');
 const repository = 'TelosmaYLX/Figma2Ae';
 const releasePath = '/' + repository + '/releases/';
 const downloads = 'https://github.com' + releasePath;
@@ -16,6 +15,7 @@ const api = 'https://api.github.com/repos' + releasePath;
 const archiveBase = 'F2A-Windows-x64';
 const archiveName = archiveBase + '.zip';
 const manifestName = 'latest.json';
+const logName = 'update.log';
 
 function updateError(message) {
   return Object.assign(new Error(message), {userMessage: message});
@@ -99,7 +99,7 @@ async function check(installed, {get = request} = {}) {
   return {version, notes, sha256: manifest.sha256, url: downloads + 'download/v' + version + '/' + manifest.file};
 }
 
-async function install(extension, update, {get = request, execute = run} = {}) {
+async function install(extension, update, {get = request, execute} = {}) {
   const buffer = await get(update.url, 'application/octet-stream', 128 * 1024 * 1024);
   if (crypto.createHash('sha256').update(buffer).digest('hex') !== update.sha256) throw updateError('安装包校验失败。');
   const temporary = await files.mkdtemp(path.join(os.tmpdir(), 'f2a-update-'));
@@ -107,10 +107,11 @@ async function install(extension, update, {get = request, execute = run} = {}) {
     const archive = path.join(temporary, archiveName);
     await files.writeFile(archive, buffer);
     const powershell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+    const run = execute || ((program, args) => runInstaller(program, args, path.join(temporary, logName)));
     try {
-      await execute(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+      await run(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
         '-File', path.join(extension, 'scripts/update-f2a.ps1'), '-Archive', archive,
-        '-Sha256', update.sha256, '-Version', update.version, '-InstallDirectory', extension], {windowsHide: true});
+        '-Sha256', update.sha256, '-Version', update.version, '-InstallDirectory', extension]);
     } catch (error) {
       const detail = String(error.stderr || '');
       if (detail.includes('Finish the AEP export')) throw updateError('请完成当前 AEP 导出后再更新。');
@@ -118,11 +119,28 @@ async function install(extension, update, {get = request, execute = run} = {}) {
       throw updateError('安装失败，请重试。');
     }
   } finally {
-    await files.unlink(path.join(temporary, archiveName)).catch(error => {
-      if (error.code !== 'ENOENT') throw error;
-    });
+    for (const name of [archiveName, logName]) {
+      await files.unlink(path.join(temporary, name)).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+      });
+    }
     await files.rmdir(temporary);
   }
 }
 
-module.exports = {check, install};
+// The installer restarts the detached export service, which keeps every inherited handle open.
+// Settle on the installer's own exit and read its errors from a file instead of a pipe.
+function runInstaller(program, args, log) {
+  return new Promise((resolve, reject) => {
+    const descriptor = fs.openSync(log, 'w');
+    const child = spawn(program, args, {windowsHide: true, stdio: ['ignore', 'ignore', descriptor]});
+    fs.closeSync(descriptor);
+    child.once('error', reject);
+    child.once('exit', code => {
+      if (code === 0) { resolve(); return; }
+      reject(Object.assign(new Error('F2A update failed'), {stderr: fs.readFileSync(log, 'utf8')}));
+    });
+  });
+}
+
+module.exports = {check, install, runInstaller};
