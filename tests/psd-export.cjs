@@ -382,18 +382,15 @@ async function checkMaskedBlendsAndMinification() {
   let pickIndex = 0;
   const pickPlan = [
     name => path.join(tmpRoot, name + '.psd'),
-    name => path.join(tmpRoot, name), // implicit .psd, decline replacement
     name => path.join(tmpRoot, name + '.psd'), // tests overwrite
     name => path.join(tmpRoot, 'raster-' + name + '.psd'),
     () => null, // tests cancel
   ];
-  const confirmations = [];
 
   const server = startAepServer({
     port: 0,
     quiet: true,
     choosePsdDestination: async ({ name }) => pickPlan[pickIndex++](name),
-    confirmOverwrite: async file => { confirmations.push(file); return confirmations.length === 2; },
     insertPsdInPhotoshop: async file => {
       photoshopTransfers.push(file);
       if (!activePhotoshopDocument) throw new Error('请先在 Photoshop 中打开目标文档。');
@@ -627,15 +624,8 @@ async function checkMaskedBlendsAndMinification() {
     h.elements['text-mode'].value = 'editable';
     h.elements['organize'].checked = false;
     h.elements['ignorehidden'].checked = false;
-    const originalPsd = await fsp.readFile(file1);
-    assert.deepEqual(confirmations, []);
     h.elements['export-psd'].onclick();
-    const declined = await waitForDone(h.elements, msg1, true);
-    assert.equal(declined, '已取消导出。');
-    assert.deepEqual(await fsp.readFile(file1), originalPsd);
-    h.elements['export-psd'].onclick();
-    const msg2 = await waitForDone(h.elements, declined);
-    assert.deepEqual(confirmations, [file1, file1]);
+    const msg2 = await waitForDone(h.elements, msg1, true);
     assert.equal(h.elements.msg.className.trim(), 'msg ok', msg2);
     const file2 = path.join(tmpRoot, 'Hero_Banner_01.psd');
     assert.ok(msg2.endsWith(file2), 'the overwritten file keeps the chosen name');

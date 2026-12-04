@@ -25,9 +25,7 @@ async function check() {
   const root = path.resolve(__dirname, '..');
   const artifacts = path.join(root, 'artifacts');
   await fs.mkdir(artifacts, {recursive: true});
-  const temporary = await fs.mkdtemp(path.join(artifacts, 'mcp-aep-'));
-  const output = path.join(temporary, 'exports');
-  await fs.mkdir(output);
+  const output = await fs.mkdtemp(path.join(artifacts, 'mcp-aep-'));
   const relay = start({port: 0});
   let receivedParts = 0;
   relay.sockets.on('connection', socket => socket.on('message', data => {
@@ -35,9 +33,7 @@ async function check() {
   }));
   await once(relay.server, 'listening');
   const port = relay.server.address().port;
-  const entry = path.join(temporary, 'mcp-test.cjs');
-  await fs.writeFile(entry, 'require(' + JSON.stringify(require.resolve('../mcp/server.cjs')) + ')');
-  const client = mcpClient(entry, port, ['--require', require.resolve('./mcp-export-dialog.cjs')]);
+  const client = mcpClient(path.join(root, 'mcp/server.cjs'), port);
   let plugin;
   try {
     const fixture = await connectFixture(port);
@@ -73,36 +69,24 @@ async function check() {
     const original = await fs.readFile(project.project);
     assert.equal(original.subarray(0, 4).toString(), 'RIFX');
 
-    const next = {...args, duration: 5, frameRate: 60, preserveImageFilters: true};
-    if (process.platform === 'win32') {
-      assert.deepEqual(JSON.parse(result(await client.tool('export_aep', next))), {cancelled:true});
-      assert.deepEqual(await fs.readFile(project.project), original);
-      await fs.writeFile(entry + '.approve', '');
-    } else {
-      next.destination = path.join(output, '60fps.aep');
-    }
-    const second = JSON.parse(result(await client.tool('export_aep', next)));
+    const second = JSON.parse(result(await client.tool('export_aep', {...args, duration: 5, frameRate: 60, preserveImageFilters: true})));
     assert.equal(second.duration, 5);
     assert.equal(second.frameRate, 60);
+    assert.equal(second.project, path.join(output, projectName, projectName + '.aep'));
     assert.notDeepEqual(await fs.readFile(second.project), original);
-    if (process.platform === 'win32') {
-      assert.equal(second.project, project.project);
-      const prompts = (await fs.readFile(entry + '.prompts', 'utf8')).trim().split('\n');
-      assert.deepEqual(prompts.map(line => JSON.parse(line).split('\n').pop()), [project.directory, project.directory]);
-    }
+    assert.deepEqual(await fs.readdir(output), [projectName], 'The named folder is overwritten instead of numbered');
     const reserved = JSON.parse(result(await client.tool('export_aep', {...args, destination: path.join(output, 'COM¹.aep')})));
     assert.equal(reserved.project, path.join(output, '_COM¹', '_COM¹.aep'));
     assert.equal(page.selection.length, 1);
     assert.equal(page.selection[0], fixture.scene);
     assert.equal(page.children.length, 1);
     assert.ok(receivedParts >= 2);
-    console.log('PASS: Figma selection to editable AEP through MCP, including raster assets, version selection and overwrite handling');
+    console.log('PASS: Figma selection to editable AEP through MCP, including raster assets and version selection, no picker and overwrite');
   } finally {
     if (plugin) await plugin.close();
     await client.close();
     relay.server.closeAllConnections();
     await new Promise(resolve => relay.server.close(resolve));
-    await fs.rm(temporary, {recursive:true, force:true});
   }
 }
 

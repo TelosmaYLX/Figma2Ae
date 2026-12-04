@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const {execFile} = require('node:child_process');
 const {promisify} = require('node:util');
-const {chooseBundleEntry, saveBundle} = require('./export-bundle.cjs');
+const aeFilename = require('../host/figma/aeFilename.js');
 const {normalize, AE_VERSIONS} = require('./aep/packet.cjs');
 const imageGradeEffect = require('../client/figmaImageGradeEffect.js');
 const root = path.resolve(__dirname, '..');
@@ -19,15 +19,18 @@ function pythonPath(options = {}) {
 }
 
 async function chooseDestination(options = {}) {
-  const initialName = (options.name || 'Figma').replace(/\.aep$/i, '') + '.aep';
-  const {stdout} = await run(pythonPath(options), [path.join(__dirname, 'aep/choose-destination.py'), initialName],
+  const {stdout} = await run(pythonPath(options), [path.join(__dirname, 'aep/choose-destination.py'), options.name],
     {windowsHide: true, env: {...process.env, PYTHONUTF8: '1'}});
   return JSON.parse(stdout).directory;
 }
 
-async function writeAep(packet, directory, options) {
+async function exportAep(packet, directory, options = {}) {
   const started = performance.now();
   const model = normalize(packet);
+  try {
+    await fs.access(path.join(directory, 'project.aep'));
+    throw new Error('输出文件夹已有 project.aep，请选择新的文件夹');
+  } catch (error) { if (error.code !== 'ENOENT') throw error; }
   await fs.mkdir(directory, {recursive: true});
   const input = path.join(directory, 'packet.json');
   let gradeTables, gradeMode = null;
@@ -69,14 +72,52 @@ async function writeAep(packet, directory, options) {
   return {...result, directory, project: path.join(directory, 'project.aep')};
 }
 
-function exportAep(packet, directory, options = {}) {
-  return saveBundle(temp => writeAep(packet, temp, options), () => path.resolve(directory, 'project.aep'),
-    'project.aep', 'Assets', options, false);
+function outputName(name) {
+  return aeFilename(name, 'Figma', 100);
 }
 
-function publishAep(packet, destinationFor, options = {}) {
-  return saveBundle(temp => writeAep(packet, temp, options), () => chooseBundleEntry(destinationFor, packet.name, 'aep'),
-    'project.aep', 'Assets', options, true);
+async function outputDirectory(parent, name) {
+  const directory = path.join(parent, outputName(name));
+  try { await fs.mkdir(directory); return {directory, created: true}; }
+  catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    return {directory, created: false};
+  }
+}
+
+async function publishAep(packet, destinationFor, options = {}) {
+  const temporary = await fs.mkdtemp(path.join(path.resolve(options.tempRoot || os.tmpdir()), 'f2a-aep-'));
+  try {
+    const prepared = await exportAep(packet, temporary, options);
+    if (prepared.warnings.length) {
+      const issue = prepared.warnings[0];
+      throw new Error('图层「' + (issue.layer || '未知') + '」：' + (issue.detail || issue.code || '存在未导出的属性'));
+    }
+    const destination = await destinationFor(outputName(packet.name));
+    if (!destination) return {cancelled:true};
+    options.signal?.throwIfAborted();
+    const target = path.resolve(destination);
+    const parent = path.dirname(target);
+    await fs.mkdir(parent, {recursive:true});
+    const {directory, created} = await outputDirectory(parent, path.basename(target).replace(/\.aep$/i, ''));
+    const project = path.join(directory, path.basename(directory) + '.aep');
+    try {
+      await fs.rm(path.join(directory, 'Assets'), {recursive:true, force:true});
+      await fs.cp(temporary, directory, {recursive:true});
+      options.signal?.throwIfAborted();
+      try { await fs.rename(path.join(directory, 'project.aep'), project); }
+      catch (error) {
+        throw new Error('无法覆盖已有的 ' + path.basename(project) + '，请先在 After Effects 中关闭该工程。', {cause: error});
+      }
+      return {...prepared, directory, project};
+    } catch (error) {
+      await fs.rm(path.join(directory, 'project.aep'), {force:true});
+      if (created) await fs.rm(directory, {recursive:true, force:true});
+      throw error;
+    }
+  } finally {
+    await fs.rm(temporary, {recursive:true, force:true});
+  }
 }
 
 if (require.main === module) {

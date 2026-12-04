@@ -14,7 +14,7 @@ const run = promisify(execFile);
 // The service is started once in the background and reused by every panel / plugin window, so a
 // restart of AE or Figma does not restart it. Reload the web exporter whenever its sources change
 // on disk, otherwise exports keep running whatever writer was loaded when the service started.
-const WEB_MODULES = ['./export-web.cjs', './export-bundle.cjs', './confirm-export.cjs', './web/writer.cjs', './aep/packet.cjs', '../client/figmaImageGrade.js', '../host/figma/aeFilename.js']
+const WEB_MODULES = ['./export-web.cjs', './web/writer.cjs', './aep/packet.cjs', '../client/figmaImageGrade.js', '../host/figma/aeFilename.js']
   .map(file => require.resolve(file));
 let webStamp = null;
 let webApi = null;
@@ -29,7 +29,7 @@ function loadWeb() {
 }
 loadWeb();
 
-const PSD_MODULES = ['./export-psd.cjs', './confirm-export.cjs', './psd/writer.cjs', './psd/ag-psd.cjs', '../openpencil/png.cjs', '../host/figma/aeFilename.js']
+const PSD_MODULES = ['./export-psd.cjs', './psd/writer.cjs', './psd/ag-psd.cjs', '../openpencil/png.cjs', '../host/figma/aeFilename.js']
   .map(file => require.resolve(file));
 let psdStamp = null;
 let psdApi = null;

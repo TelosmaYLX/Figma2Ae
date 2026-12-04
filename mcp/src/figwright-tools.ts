@@ -8,7 +8,6 @@ import {handleExportVideo} from '../vendor/figwright/packages/mcp/src/tools/expo
 import {resolveImagePath} from '../vendor/figwright/packages/mcp/src/tools/import-image.js';
 import {screenshotContent} from '../vendor/figwright/packages/mcp/src/tools/get-screenshot.js';
 import {TOOL_RESULT_LIMIT_BYTES} from './figwright-shared.js';
-import {exportFiles} from './figwright-export-files.js';
 
 type Send = (name: string, args?: Record<string, unknown>) => Promise<any>;
 type Dispatch = (name: string, args: unknown) => Promise<any>;
@@ -55,13 +54,10 @@ export function registerFigwrightTools(server: any, send: Send) {
       description,
       inputSchema: spec.inputSchema.strict(),
       annotations: {readOnlyHint: spec.kind === 'read', destructiveHint: spec.destructive === true},
-    }, async (raw: Record<string, unknown>, {signal}: {signal: AbortSignal}) => {
+    }, async (raw: Record<string, unknown>) => {
       try {
         const args = normalizeIdArgs(raw);
-        if (files[name]) {
-          const target = (args.outDir ?? args.outPath) as string;
-          return json(await exportFiles(target, () => files[name](dispatch, args), signal));
-        }
+        if (files[name]) return json(await files[name](dispatch, args));
         if (name === 'get_screenshot') {
           return {content: screenshotContent(await dispatch(name, {...args, forVision: true}))};
         }

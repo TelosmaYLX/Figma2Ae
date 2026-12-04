@@ -64,52 +64,6 @@ function makeZip(entries) {
   return Buffer.concat([...locals, cdBuf, eocd]);
 }
 
-function checkExportDialog(tmp, saved, userLib) {
-  const stem = path.join(tmp, '片头.v2');
-  const target = stem + '.json';
-  let picked = stem;
-  let replace = false;
-  const prompts = [];
-  const window = {
-    cep: { fs: { showSaveDialogEx: () => ({ err: 0, data: picked }) } },
-    confirm(message) { prompts.push(message); return replace; },
-    MKReport(message) { assert.fail(message); },
-  };
-  const panel = fs.readFileSync(path.join(root, 'client/motionPanel.js'), 'utf8');
-  vm.runInNewContext(panel.replace('window.F2AMotionPanel = {', 'window.F2AMotionPanel = { exportUserClipDialog,'), {
-    window, document: { readyState: 'loading', addEventListener() {} },
-    require(name) {
-      if (name === './templateScanner.js') return { exportUserClip: (id, file) => scanner.exportUserClip(id, file, userLib) };
-      return require(name);
-    },
-  });
-  const save = () => window.F2AMotionPanel.exportUserClipDialog(saved);
-  save();
-  assert.equal(JSON.parse(fs.readFileSync(target)).id, saved.id);
-  fs.writeFileSync(target, 'keep');
-  picked = '';
-  save();
-  assert.equal(fs.readFileSync(target, 'utf8'), 'keep');
-  assert.deepEqual(prompts, []);
-
-  picked = stem;
-  save();
-  assert.equal(fs.readFileSync(target, 'utf8'), 'keep');
-  replace = true;
-  save();
-  assert.equal(JSON.parse(fs.readFileSync(target)).id, saved.id);
-  assert.equal(fs.existsSync(stem), false);
-  assert.equal(prompts.length, 2);
-  assert.ok(prompts.every(message => message.includes(target)));
-
-  picked = path.join(tmp, '直接选择.JSON');
-  fs.writeFileSync(picked, 'keep');
-  replace = false;
-  save();
-  assert.equal(JSON.parse(fs.readFileSync(picked)).id, saved.id);
-  assert.equal(prompts.length, 2, 'the OS save dialog already checked the exact filename');
-}
-
 async function check() {
   const identifiers = [path.basename(os.homedir()), os.hostname()];
 
@@ -726,7 +680,6 @@ async function check() {
 
     // Export writes the same schema the importer accepts, so it round-trips across machines.
     const exportFile = path.join(tmp, 'exported-clip.json');
-    checkExportDialog(tmp, saved, userLib);
     assert.equal(scanner.exportUserClip(saved.id, exportFile, userLib), exportFile);
     const exported = JSON.parse(fs.readFileSync(exportFile, 'utf8'));
     assert.equal(exported.schemaVersion, 1);

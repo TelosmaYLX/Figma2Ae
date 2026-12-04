@@ -659,7 +659,6 @@
     if (!pick || pick.err || !pick.data) return;
     var target = /\.json$/i.test(pick.data) ? pick.data : pick.data + ".json";
     try {
-      if (target !== pick.data && fs.existsSync(target) && !window.confirm("覆盖已有文件？\n" + target)) return;
       scanner.exportUserClip(item.id, target);
       log("已导出动效「" + item.name + "」→ " + target, "ok");
     } catch (e) {

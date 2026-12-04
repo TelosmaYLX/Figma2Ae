@@ -9,7 +9,7 @@ export function registerAepTools(server: McpServer,
     description: 'Export the current Figma selection to an editable AEP with its Assets and report. Open the returned project path with ae_open_project, then use compositionId to inspect the main comp. Use textMode "editable" for native AE text.',
     inputSchema: {
       destination: z.string().refine(p => path.isAbsolute(p) && /\.aep$/i.test(p), 'Supply an absolute .aep path.')
-        .describe('Absolute .aep destination. F2A creates a same-named folder and asks before replacing an existing project, Assets or report.'),
+        .describe('Absolute .aep destination. F2A makes a same-named folder and overwrites the same-named project, Assets and report in it.'),
       textMode: z.enum(['editable', 'vector', 'png']).optional().describe('Override the Figma panel text mode.'),
       aeVersion: z.enum(['24.0', '25.0', '26.0']).optional().describe('Override the Figma panel AE version.'),
       duration: z.number().positive().max(10800).optional().describe('Override the Figma panel composition duration in seconds.'),

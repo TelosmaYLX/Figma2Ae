@@ -31,8 +31,7 @@ async function check() {
     // Relocation exercises the actual distribution boundary, including third-party notices.
     await require('../scripts/package-aep-service.cjs').copyMcp(temp);
     assert.match(await fs.readFile(path.join(temp,'mcp/THIRD_PARTY_LICENSES.txt'),'utf8'), /Figwright 0.7.0/);
-    const entry = path.join(temp,'mcp/server.cjs');
-    client = mcpClient(entry, port, ['--require', require.resolve('./mcp-export-dialog.cjs')]);
+    client = mcpClient(path.join(temp,'mcp/server.cjs'), port);
     await client.init();
     plugin = await connectPlugin(port, 'Figwright test', ({figma, nodes, page}) => {
       let id = 100;
@@ -184,34 +183,6 @@ async function check() {
     assert.match(await fs.readFile(pdf.path,'utf8'),/^%PDF/);
     const video=await call('export_video',{nodeId:frame.id,format:'GIF',outPath:path.join(temp,'motion.gif')});
     assert.deepEqual(await fs.readFile(video.path),png,'video bytes survive JSON transport');
-    const shots = path.dirname(saved.saved[0].path);
-    const extraShot = path.join(shots, image.nodeId.replace(/:/g,'-') + '.png');
-    const collisions = [
-      ['save_screenshots', {nodeIds:[image.nodeId,frame.id], outDir:shots}, saved.saved[0].path, shots],
-      ['save_image_fills', {nodeIds:[image.nodeId,frame.id], outDir:path.join(temp,'originals')}, originals.nodes[0].images[0].path, path.join(temp,'originals')],
-      ['export_pdf', {nodeId:frame.id, outPath:pdf.path}, pdf.path, pdf.path],
-      ['export_video', {nodeId:frame.id, format:'GIF', outPath:video.path}, video.path, video.path],
-    ];
-    for (const [name, args, file] of collisions) {
-      await fs.writeFile(file, 'existing data');
-      const declined = await client.tool(name, args);
-      assert.equal(declined.isError, true, name);
-      assert.match(declined.content[0].text, /已取消|新的输出路径/);
-      assert.equal(await fs.readFile(file, 'utf8'), 'existing data');
-    }
-    await assert.rejects(fs.access(extraShot), {code:'ENOENT'}, 'cancel leaves the whole batch untouched');
-    const missingPdf = await call('export_pdf', {nodeId:'missing', outPath:pdf.path});
-    assert.equal(missingPdf.path, null);
-    if (process.platform === 'win32') {
-      const prompts = (await fs.readFile(entry + '.prompts', 'utf8')).trim().split('\n').map(line => JSON.parse(line).split('\n').pop());
-      assert.deepEqual(prompts, collisions.map(([, , , target]) => target), 'one absolute target per colliding export');
-      await fs.writeFile(entry + '.approve', '');
-      for (const [name, args, file] of collisions) {
-        await call(name, args);
-        assert.notEqual(await fs.readFile(file, 'utf8'), 'existing data');
-      }
-      assert.deepEqual(await fs.readFile(extraShot), png);
-    }
     const rejected=await client.tool('set_opacity',{nodeId:frame.id,opacity:0.5,typo:1});
     assert.equal(rejected.isError,true);assert.equal(f.opacity,1,'unknown arguments never silently disappear');
     const failed=await call('batch',{ops:[{tool:'set_opacity',params:{nodeId:frame.id,opacity:0.4}},{tool:'set_opacity',params:{nodeId:'missing',opacity:0.1}}]});
