@@ -1,6 +1,6 @@
 'use strict';
 
-const zlib = require('node:zlib');
+const zlib = require('zlib');
 const { extractShadow } = require('../client/figmaRasterEffects.js');
 
 const PNG_SIG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -156,12 +156,16 @@ function decodePngRgba(buffer) {
   if (colorType === 6) {
     rgba.set(recon);
   } else if (colorType === 2) {
+    const key = trns && trns.length === 6 ? [trns.readUInt16BE(0), trns.readUInt16BE(2), trns.readUInt16BE(4)] : null;
     for (let i = 0, j = 0; i < recon.length; i += 3, j += 4) {
-      rgba[j] = recon[i]; rgba[j + 1] = recon[i + 1]; rgba[j + 2] = recon[i + 2]; rgba[j + 3] = 255;
+      rgba[j] = recon[i]; rgba[j + 1] = recon[i + 1]; rgba[j + 2] = recon[i + 2];
+      rgba[j + 3] = key && recon[i] === key[0] && recon[i + 1] === key[1] && recon[i + 2] === key[2] ? 0 : 255;
     }
   } else if (colorType === 0) {
+    const key = trns && trns.length === 2 ? trns.readUInt16BE(0) : -1;
     for (let i = 0, j = 0; i < recon.length; i++, j += 4) {
-      rgba[j] = rgba[j + 1] = rgba[j + 2] = recon[i]; rgba[j + 3] = 255;
+      rgba[j] = rgba[j + 1] = rgba[j + 2] = recon[i];
+      rgba[j + 3] = recon[i] === key ? 0 : 255;
     }
   } else if (colorType === 4) {
     for (let i = 0, j = 0; i < recon.length; i += 2, j += 4) {

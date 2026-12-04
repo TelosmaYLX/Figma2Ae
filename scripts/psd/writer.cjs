@@ -1,15 +1,12 @@
 'use strict';
 
 const fs = require('node:fs/promises');
-const os = require('node:os');
 const path = require('node:path');
-const { execFile } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
-const { promisify } = require('node:util');
 const { writePsd } = require('./ag-psd.cjs');
-const { decodePngRgba, detectImageExt } = require('../../openpencil/png.cjs');
+const { detectImageExt } = require('../../openpencil/png.cjs');
+const { decodeImageRgba } = require('../../openpencil/decode-image.cjs');
 const safeFilename = require('../../host/figma/aeFilename.js');
-const run = promisify(execFile);
 
 const PSD_BLEND_MAP = {
   PASS_THROUGH: 'pass through',
@@ -66,52 +63,6 @@ function sampleRgba(src, cx, cy, spanX, spanY, out, offset) {
     out[offset + 2] = Math.round(b / alpha);
     out[offset + 3] = Math.round(alpha / (spanX * spanY));
   }
-}
-
-async function convertNonPngToPngWindows(rawBytes, ext) {
-  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'f2a-psd-img-'));
-  try {
-    const inFile = path.join(dir, 'in.' + (ext || 'bin'));
-    const outFile = path.join(dir, 'out.png');
-    await fs.writeFile(inFile, rawBytes);
-    const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe');
-    const cmd = [
-      'Add-Type -AssemblyName System.Drawing;',
-      '$src = [System.Drawing.Image]::FromFile($env:F2A_IMG_IN);',
-      'try {',
-      '  $bmp = New-Object System.Drawing.Bitmap($src.Width, $src.Height, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb);',
-      '  try {',
-      '    $g = [System.Drawing.Graphics]::FromImage($bmp);',
-      '    try { $g.DrawImage($src, 0, 0, $src.Width, $src.Height); } finally { $g.Dispose(); }',
-      '    $bmp.Save($env:F2A_IMG_OUT, [System.Drawing.Imaging.ImageFormat]::Png);',
-      '  } finally { $bmp.Dispose(); }',
-      '} finally { $src.Dispose(); }',
-    ].join(' ');
-    await run(powershell, ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', cmd], {
-      windowsHide: true,
-      timeout: 30000,
-      env: { ...process.env, F2A_IMG_IN: inFile, F2A_IMG_OUT: outFile },
-    });
-    return await fs.readFile(outFile);
-  } finally {
-    await fs.rm(dir, { recursive: true, force: true });
-  }
-}
-
-async function decodeImageRgba(raw, ext) {
-  const actualExt = detectImageExt(raw);
-  if (actualExt === 'png') {
-    try {
-      return decodePngRgba(raw);
-    } catch {
-      // Fall through to System.Drawing for interlaced / 16-bit PNGs
-    }
-  }
-  if (process.platform === 'win32') {
-    const pngBytes = await convertNonPngToPngWindows(raw, ext || actualExt);
-    return decodePngRgba(pngBytes);
-  }
-  throw new Error('暂不支持无头解码该图片格式：' + (ext || actualExt));
 }
 
 function resizeRgba(src, targetW, targetH) {

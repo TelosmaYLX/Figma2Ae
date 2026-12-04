@@ -6,8 +6,8 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const {once} = require('node:events');
-const {writePsd} = require('../scripts/psd/ag-psd.cjs');
-const {encodePngRgba} = require('../openpencil/png.cjs');
+const {readPsd, writePsd} = require('../scripts/psd/ag-psd.cjs');
+const {decodePngRgba, encodePngRgba} = require('../openpencil/png.cjs');
 const {create} = require('../client/photoshopBridge.js');
 const {readLayout, planLayout} = require('../client/photoshopLayout.js');
 const {extract, linkedSources, stamp} = require('../client/photoshopSmartObjects.js');
@@ -117,6 +117,124 @@ async function checkWindowsLayerFilenames(root) {
     assert.equal(bindings[i].name, filename);
     assert.deepEqual(await fs.readFile(resource.file), bytes);
   }
+}
+
+function checkSourcePixels() {
+  // Raw RGB composites, with the same two samples in all three big-endian channels.
+  for (const depth of [16, 32]) {
+    const samples = depth === 16 ? [0x1234, 0x9abc] : [0.125, 0.75];
+    const bytes = Buffer.alloc(40 + 6 * depth / 8);
+    bytes.write('8BPS'); bytes.writeUInt16BE(1, 4); bytes.writeUInt16BE(3, 12);
+    bytes.writeUInt32BE(1, 14); bytes.writeUInt32BE(2, 18);
+    bytes.writeUInt16BE(depth, 22); bytes.writeUInt16BE(3, 24);
+    for (let i = 0; i < 6; i++) {
+      if (depth === 16) bytes.writeUInt16BE(samples[i % 2], 40 + i * 2);
+      else bytes.writeFloatBE(samples[i % 2], 40 + i * 4);
+    }
+    const original = Buffer.from(bytes);
+    const doc = readPsd(bytes, {skipLayerImageData: true, skipCompositeImageData: true, deferSmartObjectPixels: true});
+    const a = doc.readPixels().data, b = doc.readPixels().data;
+    assert.deepEqual([a[0], a[4]], samples);
+    assert.deepEqual(a, b);
+    assert.deepEqual(bytes, original);
+  }
+  // RGB and grayscale PNGs can store their transparent color in a tRNS chunk.
+  const keyed = [
+    'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAABnRSTlMAHgAoADJP/2iqAAAAD0lEQVR4nGOU0zBiYGAEAAJTAHur3JXtAAAAAElFTkSuQmCC',
+    'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAAAAADRSSBWAAAAAnRSTlMAHoyc8FsAAAALSURBVHicY5RjBAAAQwAhIgHVUAAAAABJRU5ErkJggg==',
+  ];
+  for (const png of keyed) {
+    const rgba = decodePngRgba(Buffer.from(png, 'base64')).data;
+    assert.deepEqual([rgba[3], rgba[7]], [0, 255]);
+  }
+}
+
+async function checkRegistration(root) {
+  const width = 144, height = 112, scale = 0.75;
+  function texture(x, y) {
+    return 128 + 35 * Math.sin(x * 0.27 + y * 0.13) + 29 * Math.cos(y * 0.31 - x * 0.08) +
+      23 * Math.sin(y * 0.19 + x * 0.36);
+  }
+  function raster(w, h, sample, alphaOnly = false) {
+    const data = new Uint8ClampedArray(w * h * 4);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const i = (y * w + x) * 4, value = sample(x + 0.5, y + 0.5);
+        if (alphaOnly) data[i + 3] = value;
+        else {
+          data[i] = data[i + 1] = data[i + 2] = value;
+          data[i + 3] = 255;
+        }
+      }
+    }
+    return {width: w, height: h, data};
+  }
+
+  const art = raster(width, height, texture);
+  const file = {id: bitmap, name: 'texture.png', data: encodePngRgba(width, height, art.data)};
+  // Only the stored render contains the displacements. Two instances share an AE source.
+  function instance(name, id, left, top, shift, flipped = false) {
+    const w = (flipped ? height : width) * scale, h = (flipped ? width : height) * scale;
+    const transform = flipped
+      ? [left, top, left, top + h, left + w, top + h, left + w, top]
+      : [left, top, left + w, top, left + w, top + h, left, top + h];
+    const imageData = raster(w, h, (x, y) => {
+      const u = (flipped ? y - shift[1] : x - shift[0]) / scale;
+      const v = (flipped ? x - shift[0] : y - shift[1]) / scale;
+      return texture(u, v);
+    });
+    return {name, id, left, top, imageData, placedLayer: {id: bitmap, type: 'raster', width, height, transform}};
+  }
+  const first = instance('Repeat', 1, 8, 12, [0.47, -0.28]);
+  const second = instance('Repeat', 2, 132, 19, [-0.39, 0.51], true);
+  const aligned = instance('Aligned', 3, 16, 129, [0, 0]);
+  const flat = instance('Blank', 4, 150, 140, [0, 0]);
+  flat.imageData = raster(108, 84, () => 120);
+  const unrelated = instance('Stale source', 5, 16, 230, [0, 0]);
+  unrelated.imageData = raster(108, 84, (x, y) => 128 + 60 * Math.sin(x * 0.8 - y * 0.7));
+  const corners = [[146, 46], [194, 46], [194, 96], [146, 96]];
+  second.vectorMask = {paths: [{operation: 'combine', knots: corners.map(([x, y]) => ({points: [x, y, x, y, x, y]}))}]};
+  const inside = instance('Inside', 20, 8, 12, [-0.27, 0.36]);
+  const innerBytes = Buffer.from(writePsd({width, height, imageData: art, children: [inside], linkedFiles: [file]}, {psb: true}));
+  const outer = instance('Layered', 6, 130, 230, [0.35, 0.23]);
+  outer.placedLayer.id = documentId;
+  const split = instance('Conflicting patches', 7, 8, 330, [0, 0]);
+  split.imageData = raster(108, 84, (x, y) => texture((x + (x < 54 ? 0.43 : -0.43)) / scale, y / scale));
+  const alpha = instance('Alpha only', 8, -18, 430, [0, 0]);
+  alpha.placedLayer.id = '3ce50f42-f35c-4327-889b-7722c0fd840d';
+  alpha.imageData = raster(108, 84, (x, y) => texture((x + 0.34) / scale, (y - 0.29) / scale), true);
+  const alphaArt = raster(width, height, texture, true);
+  const original = path.join(root, 'registration.psd'), out = path.join(root, 'registered');
+  await fs.mkdir(out);
+  await fs.writeFile(original, Buffer.from(writePsd({width: 300, height: 530,
+    children: [first, second, aligned, flat, unrelated, outer, split, alpha], linkedFiles: [
+      file, {id: documentId, name: 'layered.psb', data: innerBytes},
+      {id: alpha.placedLayer.id, name: 'transparent.png', data: encodePngRgba(width, height, alphaArt.data)},
+    ]})));
+
+  const plan = planLayout(await readLayout(original), null, true);
+  const {job} = await extract(original, plan.smartObjects, () => out, {files: []});
+  const [transparent, conflicting, layered, stale, blank, correct, mirrored, repeated] = job.instances;
+  assert.equal(job.skipped, 0);
+  assert.equal(repeated.resource, mirrored.resource);
+  function checkPosition(spec, expected) {
+    expected.forEach((value, i) => assert.ok(Math.abs(spec.position[i] - value) < 0.04,
+      spec.position + ' vs ' + expected));
+  }
+  checkPosition(repeated, [62.47, 53.72]);
+  checkPosition(mirrored, [173.61, 73.51]);
+  assert.deepEqual(correct.position, [70, 171]);
+  assert.deepEqual(blank.position, [204, 182]);
+  assert.deepEqual(stale.position, [70, 272]);
+  assert.deepEqual(conflicting.position, [62, 372]);
+  checkPosition(transparent, [35.66, 472.29]);
+  checkPosition(layered, [184.35, 272.23]);
+  checkPosition(job.resources[layered.resource].children.instances[0], [61.73, 54.36]);
+  mirrored.mask.vertices.forEach(([u, v], i) => {
+    const x = mirrored.position[0] + (v - height / 2) * scale;
+    const y = mirrored.position[1] + (u - width / 2) * scale;
+    assert.ok(Math.abs(x - corners[i][0]) < 0.001 && Math.abs(y - corners[i][1]) < 0.001);
+  });
 }
 
 async function run(root) {
@@ -283,6 +401,8 @@ async function run(root) {
     await run(root);
     await checkLayerNames(root);
     await checkWindowsLayerFilenames(root);
+    checkSourcePixels();
+    await checkRegistration(root);
   } finally { await fs.rm(root, {recursive: true, force: true}); }
-  console.log('PASS: PS layer names, aliases, duplicate names, nested PSB, flat storage, legacy links and cleanup');
+  console.log('PASS: PS layer names, aliases, duplicate names, nested PSB, subpixel registration, flat storage, legacy links and cleanup');
 })().catch(error => { console.error(error); process.exitCode = 1; });

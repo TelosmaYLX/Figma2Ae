@@ -989,6 +989,8 @@
             } else { return buffers[0] }
           }
           exports.writeDataZipWithoutPrediction = writeDataZipWithoutPrediction; var createCanvas = function () { throw new Error("Canvas not initialized, use initializeCanvas method to set up createCanvas method") }; exports.createCanvas = createCanvas; var createCanvasFromData = function () { throw new Error("Canvas not initialized, use initializeCanvas method to set up createCanvasFromData method") }; exports.createCanvasFromData = createCanvasFromData; var tempCanvas = void 0; var createImageData = function (width, height) {
+            if (typeof document === "undefined" && exports.createCanvas === createCanvas)
+              return { width: width, height: height, data: new Uint8ClampedArray(width * height * 4) };
             if (!tempCanvas)
               tempCanvas = (0, exports.createCanvas)(1, 1); return tempCanvas.getContext("2d").createImageData(width, height)
           }; exports.createImageData = createImageData; if (typeof document !== "undefined") { exports.createCanvas = function (width, height) { var canvas = document.createElement("canvas"); canvas.width = width; canvas.height = height; return canvas }; exports.createCanvasFromData = function (data) { var image = new Image(); image.src = "data:image/jpeg;base64," + (0, base64_js_1.fromByteArray)(data); var canvas = document.createElement("canvas"); canvas.width = image.width; canvas.height = image.height; canvas.getContext("2d").drawImage(image, 0, 0); return canvas } }
@@ -1589,7 +1591,22 @@
                 if (left() >= 12) { readAdditionalLayerInfo(reader, psd, psd, imageResources) } else { skipBytes(reader, left()) }
               }
             }, void 0, reader.large); var hasChildren = psd.children && psd.children.length; var skipComposite = reader.skipCompositeImageData && (reader.skipLayerImageData || hasChildren); if (!skipComposite) { readImageData(reader, psd) }
+            else if (reader.deferSmartObjectPixels) psd.readPixels = deferredPixels(reader, reader.offset, psd);
             return psd
+          }
+          // F2A needs only the placed layers being expanded and their source composites.
+          // A private cursor lets each caller release the decoded pixels after registration.
+          function deferredPixels(reader, offset, psd, layer, channels) {
+            return function () {
+              var cursor = Object.assign({}, reader, { offset: offset, useImageData: true });
+              var result = Object.assign({}, layer || psd);
+              if (layer) {
+                if (result.mask) result.mask = Object.assign({}, result.mask);
+                if (result.realMask) result.realMask = Object.assign({}, result.realMask);
+                readLayerChannelImageData(cursor, psd, result, channels);
+              } else readImageData(cursor, result);
+              return result.imageData;
+            };
           }
           exports.readPsd = readPsd; function readLayerInfo(reader, psd, imageResources) {
             var _a, _b; var _c = imageResources.layersGroup, layersGroup = _c === void 0 ? [] : _c, _d = imageResources.layerGroupsEnabledId, layerGroupsEnabledId = _d === void 0 ? [] : _d; var layerCount = readInt16(reader); if (layerCount < 0) { reader.globalAlpha = !0; layerCount = -layerCount }
@@ -1599,6 +1616,13 @@
                 layer.linkGroupEnabled = !!layerGroupsEnabledId[i]; layers.push(layer); layerChannels.push(channels)
             }
             if (!reader.skipLayerImageData) { for (var i = 0; i < layerCount; i++) { readLayerChannelImageData(reader, psd, layers[i], layerChannels[i]) } }
+            else if (reader.deferSmartObjectPixels) {
+              var pixelOffset = reader.offset;
+              for (var i = 0; i < layerCount; i++) {
+                if (layers[i].placedLayer) layers[i].readPixels = deferredPixels(reader, pixelOffset, psd, layers[i], layerChannels[i]);
+                for (var j = 0; j < layerChannels[i].length; j++) pixelOffset += layerChannels[i][j].length;
+              }
+            }
             if (!psd.children)
               psd.children = []; var stack = [psd]; for (var i = layers.length - 1; i >= 0; i--) {
                 var l = layers[i]; var type = l.sectionDivider ? l.sectionDivider.type : 0; if (type === 1 || type === 2) {
@@ -1749,8 +1773,14 @@
           function bytesToArray(bytes, bitDepth) { if (bitDepth === 8) { return bytes } else if (bitDepth === 16) { if (bytes.byteOffset % 2) { var result = new Uint16Array(bytes.byteLength / 2); new Uint8Array(result.buffer, result.byteOffset, result.byteLength).set(bytes); return result } else { return new Uint16Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 2) } } else if (bitDepth === 32) { if (bytes.byteOffset % 4) { var result = new Float32Array(bytes.byteLength / 4); new Uint8Array(result.buffer, result.byteOffset, result.byteLength).set(bytes); return result } else { return new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4) } } else { throw new Error("Invalid bitDepth (".concat(bitDepth, ")")) } }
           function copyChannelToPixelData(pixelData, channel, offset, step) { verifyCompatible(pixelData.data, channel); var size = pixelData.width * pixelData.height; var data = pixelData.data; for (var i = 0, p = offset | 0; i < size; i++, p = p + step | 0) { data[p] = channel[i] } }
           function readDataRaw(reader, pixelData, width, height, bitDepth, step, offset) {
-            var buffer = readBytes(reader, width * height * Math.floor(bitDepth / 8)); if (bitDepth == 32) { for (var i = 0; i < buffer.byteLength; i += 4) { var a = buffer[i + 0]; var b = buffer[i + 1]; var c = buffer[i + 2]; var d = buffer[i + 3]; buffer[i + 0] = d; buffer[i + 1] = c; buffer[i + 2] = b; buffer[i + 3] = a } }
-            var array = bytesToArray(buffer, bitDepth); if (pixelData && offset < step) { copyChannelToPixelData(pixelData, array, offset, step) }
+            var buffer = readBytes(reader, width * height * Math.floor(bitDepth / 8));
+            if (!pixelData || offset >= step) return;
+            if (bitDepth === 16 || bitDepth === 32) {
+              // PSD channels are big-endian. The same source bytes may be read or extracted again.
+              var view = new DataView(buffer.buffer, buffer.byteOffset, buffer.byteLength);
+              for (var i = 0, p = offset; i < width * height; i++, p += step)
+                pixelData.data[p] = bitDepth === 16 ? view.getUint16(i * 2) : view.getFloat32(i * 4);
+            } else copyChannelToPixelData(pixelData, bytesToArray(buffer, bitDepth), offset, step);
           }
           function decodePredicted(data, width, height, mod) { for (var y = 0; y < height; y++) { var offset = y * width; for (var x = 1, o = offset + 1; x < width; x++, o++) { data[o] = (data[o - 1] + data[o]) % mod } } }
           function readDataZip(reader, length, pixelData, width, height, bitDepth, step, offset, prediction) {

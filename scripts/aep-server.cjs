@@ -29,7 +29,7 @@ function loadWeb() {
 }
 loadWeb();
 
-const PSD_MODULES = ['./export-psd.cjs', './psd/writer.cjs', './psd/ag-psd.cjs', '../openpencil/png.cjs', '../host/figma/aeFilename.js']
+const PSD_MODULES = ['./export-psd.cjs', './psd/writer.cjs', './psd/ag-psd.cjs', '../openpencil/decode-image.cjs', '../openpencil/png.cjs', '../host/figma/aeFilename.js']
   .map(file => require.resolve(file));
 let psdStamp = null;
 let psdApi = null;

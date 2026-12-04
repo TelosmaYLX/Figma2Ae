@@ -4,10 +4,12 @@ const fs = require('./cepFiles.js');
 const path = require('path');
 const crypto = require('crypto');
 const {fromPhotoshopLayer} = require('../host/figma/aeFilename.js');
+const {decodeImageRgba} = require('../openpencil/decode-image.cjs');
+const {samplingArea, calibrate} = require('./photoshopRegistration.js');
 
-function documentData(bytes) {
+function documentData(bytes, deferSmartObjectPixels = false) {
   const psd = require('../scripts/psd/ag-psd.cjs').readPsd(bytes, {
-    skipLayerImageData: true, skipCompositeImageData: true, skipThumbnail: true,
+    skipLayerImageData: true, skipCompositeImageData: true, skipThumbnail: true, deferSmartObjectPixels,
   });
   const records = [];
   function add(layers) {
@@ -164,8 +166,8 @@ async function extract(psdFile, candidates, smartDirectory, transfer, documentPa
       if (!file) { skipped++; continue; }
       const title = layer.name || path.parse(file.name || '').name || '智能对象';
       const key = file.id + '/' + title;
-      let resource = shared.get(key);
-      if (resource === undefined) {
+      let asset = shared.get(key);
+      if (!asset) {
         const content = await payload(file, source);
         const ext = content && format(content.bytes);
         if (!ext || (content.external && ancestry.indexOf(content.external) !== -1)) { skipped++; continue; }
@@ -173,28 +175,43 @@ async function extract(psdFile, candidates, smartDirectory, transfer, documentPa
         const next = chain.concat([{id: file.id, layer: layer.id}]);
         if (!transfer.directory) transfer.directory = await smartDirectory();
         const item = await writeArtwork(transfer.directory, title, ext, content.bytes, transfer, usedNames);
-        resource = resources.length;
-        shared.set(key, resource);
+        asset = {resource: resources.length, placements: []};
+        shared.set(key, asset);
         resources.push(item);
         bindings.push({name: path.basename(item.file), chain: next, hash: digest(content.bytes)});
         if (item.layered) {
           let inner;
-          try { inner = documentData(content.bytes); } catch (e) { /* AE can still import the document natively. */ }
+          try { inner = documentData(content.bytes, true); } catch (e) { /* AE can still import the document natively. */ }
           if (inner) {
+            asset.readPixels = inner.psd.readPixels;
             const paths = nestedPaths(inner);
             item.children = await inspect(inner, paths, next, content.external || source,
               content.external ? ancestry.concat(content.external) : ancestry);
             item.children.skipped += inner.records.filter(l => l && l.placedLayer).length - paths.length;
           }
-        }
+        } else asset.readPixels = () => decodeImageRgba(content.bytes, ext);
       }
-      instances.push(Object.assign({path: candidate.path, resource}, spec));
+      const instance = Object.assign({path: candidate.path, resource: asset.resource}, spec);
+      instances.push(instance);
+      const area = samplingArea(layer, data.psd);
+      if (area && layer.readPixels) asset.placements.push({layer, instance, area});
+    }
+    // Decode a shared source once and measure each placement against its own PSD pixels.
+    for (const asset of shared.values()) {
+      if (!asset.placements.length || !asset.readPixels) continue;
+      let sourcePixels;
+      try { sourcePixels = await asset.readPixels(); } catch (error) { continue; }
+      for (const {layer, instance, area} of asset.placements) {
+        let cached;
+        try { cached = layer.readPixels(); } catch (error) { continue; }
+        calibrate(layer, instance, area, cached, sourcePixels);
+      }
     }
     return {instances, skipped};
   }
   const bytes = await fs.readFile(psdFile);
   let data;
-  try { data = documentData(bytes); } catch (e) { /* Keep the native layer when its source cannot be decoded. */ }
+  try { data = documentData(bytes, true); } catch (e) { /* Keep the native layer when its source cannot be decoded. */ }
   // Read the current selection from the PSD copy, but resolve relative image links beside the user's document.
   const tree = data ? await inspect(data, candidates, [], documentPath, [documentPath]) : {instances: [], skipped: candidates.length};
   return {job: Object.assign({resources}, tree), bindings, dependencies};

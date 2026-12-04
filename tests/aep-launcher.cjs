@@ -57,6 +57,7 @@ async function check(){
   const bundle=fs.mkdtempSync(path.join(__dirname,'../artifacts/aep-panel-package-'));
   try {
     await require('../scripts/package-aep-service.cjs').copyCepExtension(bundle);
+    assert.equal(typeof require(path.join(bundle, 'cep-extension/client/photoshopBridge.js')).create, 'function');
     assert.equal(fs.readFileSync(path.join(bundle,'cep-extension/client/aepLauncher.js'),'utf8'),source);
     for(const file of ['client/index.html','client/mkBridgeServer.js','host/figma/figmaRunner.jsx','CSXS/manifest.xml','.debug'])assert.ok(fs.existsSync(path.join(bundle,'cep-extension',file)),file+' must be distributed with the launcher');
   } finally { fs.rmSync(bundle,{recursive:true,force:true}); }   // the package copy is 100+ MB; never leave it in artifacts
