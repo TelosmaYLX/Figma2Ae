@@ -99,7 +99,10 @@ async function checkSmartObject(scratch) {
   const data = await smart.extract(file, plan.smartObjects, () => scratch, transfer);
   assert.deepStrictEqual(data.job.instances[0].scale, [25, 25]);
   assert.deepStrictEqual(fs.readFileSync(transfer.files[0]), png);
-  await smart.linkedSources().register(transfer.directory, {source: file, stamp: smart.stamp(fs.statSync(file)), assets: data.bindings});
+  const support = path.join(transfer.directory, '.f2a');
+  fs.mkdirSync(support);
+  await smart.linkedSources().register(support, {source: file, stamp: smart.stamp(fs.statSync(file)), assets: data.bindings});
+  await smart.linkedSources().refresh('AE', () => [transfer.directory], () => { throw Error('unchanged source'); });
 }
 
 async function run() {
@@ -160,7 +163,7 @@ async function run() {
       JSON.stringify({file: temporary.nativePath}), 'application/json');
     assert.strictEqual(staged.shapes, 1);
     assert.ok(jobs[1].shapeFile);
-    assert.strictEqual(path.dirname(path.dirname(jobs[1].file)), path.join(scratch, '原稿_F2A'));
+    assert.strictEqual(path.dirname(path.dirname(jobs[1].file)), path.join(scratch, '原稿_智能对象组', '.f2a'));
     assert.strictEqual(path.dirname(jobs[1].layout.maskFile), path.dirname(jobs[1].file));
     assert.ok(!fs.existsSync(jobs[1].shapeFile));
     const raw = await request('/import' + query + '&importAs=FOOTAGE', await temporary.read(), 'application/octet-stream');

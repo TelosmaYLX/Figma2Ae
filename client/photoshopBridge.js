@@ -154,7 +154,8 @@ function create(options) {
     var assetName = filename(name, 'Photoshop', 100);
     busy = true;
     var scratch, shapeFile, assetDir, asset, donor, subsetFile, maskFile, keepMasks, retained = false;
-    var transfer = {files: []}, keptFiles = [], extracted, linkManifest, createdSidecar;
+    var transfer = {files: []}, keptFiles = [], extracted, sourceStamp;
+    var groupDir, createdDirectories = [];
     try {
       if (syncing) await syncing;
       var destination = await target();
@@ -167,21 +168,33 @@ function create(options) {
       var documentPath = expandSmart && (linked ? source.file : url.searchParams.get('sourceDocument'));
       if (documentPath && !linked && (!localPath(documentPath) || !/\.ps[db]$/i.test(documentPath) ||
           !(await fsp.stat(documentPath)).isFile())) throw new Error('源 Photoshop 文档路径无效。');
+      async function ensureDirectory(folder) {
+        try { await mkdir(folder); createdDirectories.push(folder); }
+        catch (error) { if (error.code !== 'EEXIST') throw error; }
+        return folder;
+      }
+      async function sourceGroup() {
+        if (!groupDir) {
+          var suffix = smartObjects.groupSuffix;
+          var base = filename(path.parse(documentPath).name, 'Photoshop', 255 - suffix.length);
+          groupDir = await ensureDirectory(path.join(path.dirname(documentPath), base + suffix));
+        }
+        return groupDir;
+      }
+      async function supportDirectory() {
+        return ensureDirectory(path.join(await sourceGroup(), smartObjects.supportName));
+      }
       async function assetDirectory() {
         if (!assetDir) {
-          var folder;
-          if (documentPath) {
-            var documentName = filename(path.parse(documentPath).name, 'Photoshop', 251);
-            folder = path.join(path.dirname(documentPath), documentName + '_F2A');
-            try { await mkdir(folder); createdSidecar = folder; }
-            catch (error) { if (error.code !== 'EEXIST') throw error; }
-          } else {
-            folder = photoshopFolder(projectFile);
-            await fsp.mkdir(folder, {recursive: true});
-          }
+          var folder = documentPath ? await supportDirectory() : photoshopFolder(projectFile);
+          if (!documentPath) await fsp.mkdir(folder, {recursive: true});
           assetDir = await fsp.mkdtemp(path.join(folder, 'PSD-'));
+          createdDirectories.push(assetDir);
         }
         return assetDir;
+      }
+      async function smartDirectory() {
+        return documentPath ? sourceGroup() : ensureDirectory(path.join(await assetDirectory(), 'Smart Objects'));
       }
       async function scratchDirectory() {
         if (!scratch) scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'f2a-ps-ae-'));
@@ -212,12 +225,9 @@ function create(options) {
         var layout = await photoshopLayout.readLayout(job.file, linked && destination.canRelinkLayers);
         var plan = layout && photoshopLayout.planLayout(layout, job.selection, expandSmart);
         if (plan && plan.smartObjects.length) {
-          var sourceStamp = linked && smartObjects.stamp(await fsp.stat(job.file));
-          extracted = await smartObjects.extract(job.file, plan.smartObjects, assetDirectory, transfer, documentPath || job.file);
+          sourceStamp = linked && smartObjects.stamp(await fsp.stat(job.file));
+          extracted = await smartObjects.extract(job.file, plan.smartObjects, smartDirectory, transfer, documentPath || job.file);
           job.smartObjects = extracted.job;
-          if (linked && extracted.bindings.length) linkManifest = await links.register(transfer.directory, {
-            source: job.file, stamp: sourceStamp, dependencies: extracted.dependencies, assets: extracted.bindings,
-          });
         }
         if (plan && plan.selection) job.selection = plan.selection;
         if (plan && (plan.stacks.length || plan.masks.length || plan.ranges.length)) {
@@ -268,19 +278,20 @@ function create(options) {
         reply.expanded = Number(result[6]) || 0;
         reply.preserved = Number(result[7]) || 0;
         keptFiles = result[8] ? result[8].split(',').map(Number) : [];
+        if (linked && keptFiles.length) await links.register(await supportDirectory(), {
+          source: job.file, stamp: sourceStamp, dependencies: extracted.dependencies,
+          assets: keptFiles.map(index => extracted.bindings[index]),
+        });
       }
       return reply;
     } finally {
-      if (linkManifest && !keptFiles.length) await fsp.unlink(linkManifest).catch(logCleanupError);
       for (var i = 0; i < transfer.files.length; i++) {
         if (keptFiles.indexOf(i) === -1) await fsp.unlink(transfer.files[i]).catch(logCleanupError);
       }
-      if (transfer.directory && !keptFiles.length) await fsp.rmdir(transfer.directory).catch(logCleanupError);
       if (asset && !retained) await fsp.unlink(asset).catch(logCleanupError);
       if (maskFile && !keepMasks) await fsp.unlink(maskFile).catch(logCleanupError);
-      if (!(asset && retained) && !keepMasks && !keptFiles.length) {
-        if (assetDir) await fsp.rmdir(assetDir).catch(logCleanupError);
-        if (createdSidecar) await fsp.rmdir(createdSidecar).catch(error => {
+      for (var d = createdDirectories.length - 1; d >= 0; d--) {
+        await fsp.rmdir(createdDirectories[d]).catch(error => {
           if (error.code !== 'ENOTEMPTY' && error.code !== 'EEXIST') logCleanupError(error);
         });
       }

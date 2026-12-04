@@ -128,12 +128,31 @@ function nestedPaths(doc) {
 
 function digest(bytes) { return crypto.createHash('sha256').update(bytes).digest('hex'); }
 const manifest = 'f2a-smart-links.json';
-const directoryName = 'Smart Objects';
+const groupSuffix = '_智能对象组';
+const supportName = '.f2a';
 
-// Keep source documents and artwork out of the JSX argument. Instances in the
-// same document share an AE source but retain independent placement records.
-async function extract(psdFile, candidates, assetDirectory, transfer, documentPath = psdFile) {
-  const resources = [], bindings = [], dependencies = {};
+async function writeArtwork(directory, title, ext, bytes, transfer, usedNames) {
+  const stem = title.replace(/\.(?:ps[db]|png|jpe?g|tiff?)$/i, '') || title;
+  const base = safeName(stem, '智能对象', 220);
+  for (let number = 1; ; number++) {
+    const suffix = number === 1 ? '' : ' (' + number + ')';
+    const name = stem + suffix + title.slice(stem.length);
+    if (usedNames.has(name.toLowerCase())) continue;
+    const file = path.join(directory, base + suffix + '.' + ext);
+    let handle;
+    try { handle = await fs.open(file, 'wx'); }
+    catch (error) { if (error.code === 'EEXIST') continue; throw error; }
+    transfer.files.push(file);
+    try { await handle.writeFile(bytes); } finally { await handle.close(); }
+    usedNames.add(name.toLowerCase());
+    return {file, name, layered: ext === 'psd' || ext === 'psb'};
+  }
+}
+
+// Identically named placements of one object can share an AE source.
+// Renamed placements get their own file and project item.
+async function extract(psdFile, candidates, smartDirectory, transfer, documentPath = psdFile) {
+  const resources = [], bindings = [], dependencies = {}, usedNames = new Set();
   async function inspect(data, paths, chain, source, ancestry) {
     const instances = [], shared = new Map();
     let skipped = 0;
@@ -142,26 +161,21 @@ async function extract(psdFile, candidates, assetDirectory, transfer, documentPa
       if (!spec || layer.name !== candidate.path[candidate.path.length - 1][1]) { skipped++; continue; }
       const file = data.files.get(layer.placedLayer.id);
       if (!file) { skipped++; continue; }
-      let resource = shared.get(file.id);
+      const title = layer.name || path.parse(file.name || '').name || '智能对象';
+      const key = file.id + '/' + title;
+      let resource = shared.get(key);
       if (resource === undefined) {
         const content = await payload(file, source);
         const ext = content && format(content.bytes);
         if (!ext || (content.external && ancestry.indexOf(content.external) !== -1)) { skipped++; continue; }
         if (content.external) dependencies[content.external] = stamp(await fs.stat(content.external));
         const next = chain.concat([{id: file.id, layer: layer.id}]);
-        const filename = 'SO-' + (resources.length + 1) + '-' + safeName(path.parse(file.name || layer.name).name, 'Image', 64) + '.' + ext;
-        if (!transfer.directory) {
-          transfer.directory = path.join(await assetDirectory(), directoryName);
-          await fs.mkdir(transfer.directory);
-        }
-        const item = {file: path.join(transfer.directory, filename), name: file.name || layer.name,
-          layered: ext === 'psd' || ext === 'psb'};
-        transfer.files.push(item.file);
-        await fs.writeFile(item.file, content.bytes, {flag: 'wx'});
+        if (!transfer.directory) transfer.directory = await smartDirectory();
+        const item = await writeArtwork(transfer.directory, title, ext, content.bytes, transfer, usedNames);
         resource = resources.length;
-        shared.set(file.id, resource);
+        shared.set(key, resource);
         resources.push(item);
-        bindings.push({name: filename, chain: next, hash: digest(content.bytes)});
+        bindings.push({name: path.basename(item.file), chain: next, hash: digest(content.bytes)});
         if (item.layered) {
           let inner;
           try { inner = documentData(content.bytes); } catch (e) { /* AE can still import the document natively. */ }
@@ -211,8 +225,8 @@ async function refreshSource(source, items, reload) {
   if (!changed.length) return;
   const root = documentData(await fs.readFile(source)), cache = new Map(), updates = [];
   async function resolve(doc, chain, parent) {
-    const step = chain[0], fallback = step.layer && doc.records.find(l => l && l.id === step.layer && l.placedLayer);
-    const file = doc.files.get(step.id) || (fallback && doc.files.get(fallback.placedLayer.id));
+    const step = chain[0], current = step.layer && doc.records.find(l => l && l.id === step.layer && l.placedLayer);
+    const file = (current && doc.files.get(current.placedLayer.id)) || doc.files.get(step.id);
     if (!file) return null;
     let data = cache.get(file);
     if (!data) { data = await payload(file, parent); if (!data) return null; cache.set(file, data); }
@@ -230,7 +244,7 @@ async function refreshSource(source, items, reload) {
       if (!data || path.extname(asset.name) !== '.' + format(data.bytes)) continue;
       if (!data.hash) data.hash = digest(data.bytes);
       if (data.hash === asset.hash) continue;
-      const file = path.join(path.dirname(item.file), path.basename(asset.name));
+      const file = path.join(item.directory, path.basename(asset.name));
       // AE may have kept the native rendering and discarded this extraction.
       try { await fs.stat(file); } catch (e) { if (e.code === 'ENOENT') continue; throw e; }
       await atomicWrite(file, data.bytes);
@@ -246,12 +260,10 @@ async function refreshSource(source, items, reload) {
   }
 }
 
-// The project keeps a small index alongside each linked transfer. Reopening
-// the panels can therefore refresh an existing AEP, including after a restart.
 function linkedSources() {
   let lastProject, entries = [];
-  async function register(directory, data) {
-    const file = path.join(directory, manifest);
+  async function register(supportDirectory, data) {
+    const file = path.join(supportDirectory, 'links-' + crypto.randomBytes(12).toString('hex') + '.json');
     await atomicWrite(file, JSON.stringify(data));
     lastProject = null;
     return file;
@@ -259,10 +271,22 @@ function linkedSources() {
   async function refresh(project, getDirectories, reload) {
     if (lastProject !== project) {
       const found = [];
-      for (const dir of await getDirectories()) {
-        const file = path.join(dir, manifest);
-        try { found.push({file, data: JSON.parse(await fs.readFile(file, 'utf8'))}); }
+      async function readIndex(file, directory) {
+        try { found.push({file, directory, data: JSON.parse(await fs.readFile(file, 'utf8'))}); }
         catch (e) { if (e.code !== 'ENOENT') throw e; }
+      }
+      for (const dir of await getDirectories()) {
+        if (path.basename(dir) === 'Smart Objects') {
+          await readIndex(path.join(dir, manifest), dir); // Projects sent before the named group folder.
+          continue;
+        }
+        const support = path.join(dir, supportName);
+        let names;
+        try { names = await fs.readdir(support); }
+        catch (error) { if (error.code === 'ENOENT') continue; throw error; }
+        for (const name of names) {
+          if (/^links-[a-f0-9]+\.json$/.test(name)) await readIndex(path.join(support, name), dir);
+        }
       }
       entries = found;
       lastProject = project;
@@ -281,4 +305,4 @@ function linkedSources() {
   return {register, refresh};
 }
 
-module.exports = {extract, linkedSources, stamp};
+module.exports = {extract, linkedSources, stamp, groupSuffix, supportName};

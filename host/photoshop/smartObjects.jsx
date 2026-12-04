@@ -47,11 +47,11 @@ var F2APhotoshopSmartObjects = (function () {
             var source = getSource(spec.resource, layer.source.parentFolder);
             if (!source || Math.abs(source.width - spec.width) > 0.01 ||
                 Math.abs(source.height - spec.height) > 0.01 || source.pixelAspect !== 1) return false;
-            var locked = layer.locked, name = layer.name, end = layer.outPoint;
+            var locked = layer.locked, end = layer.outPoint;
             if (locked) layer.locked = false;
             try {
                 layer.replaceSource(source, false);
-                layer.name = name;
+                layer.name = resources[spec.resource].name;
                 layer.outPoint = end;
                 var offset = layer.containingComp.id === root.id ? [0, 0] : record.offset;
                 layer.anchorPoint.setValue([source.width / 2, source.height / 2]);
@@ -108,7 +108,7 @@ var F2APhotoshopSmartObjects = (function () {
             var item = project.item(i);
             if (!(item instanceof FootageItem) || !item.file) continue;
             var dir = item.file.parent;
-            if (dir.displayName === 'Smart Objects' && !seen[dir.fsName]) {
+            if ((/_智能对象组$/.test(dir.displayName) || dir.displayName === 'Smart Objects') && !seen[dir.fsName]) {
                 paths.push(encodeURIComponent(dir.fsName));
                 seen[dir.fsName] = true;
             }

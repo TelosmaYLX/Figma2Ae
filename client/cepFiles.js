@@ -9,7 +9,7 @@ if (fs.promises) {
   module.exports = fs.promises;
 } else {
   const files = {};
-  for (const name of ['copyFile', 'mkdtemp', 'readFile', 'writeFile', 'stat', 'unlink', 'rmdir', 'rename']) {
+  for (const name of ['copyFile', 'mkdtemp', 'readdir', 'readFile', 'writeFile', 'stat', 'unlink', 'rmdir', 'rename']) {
     files[name] = promisify(fs[name]);
   }
   const mkdir = promisify(fs.mkdir);
