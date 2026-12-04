@@ -203,11 +203,11 @@ function createFullHarness(serverPort) {
   return { elements, page, figmaMock, uiPosts, windowObj };
 }
 
-async function waitForDone(elements, prevMsg) {
+async function waitForDone(elements, prevMsg, sameMessage) {
   for (let i = 0; i < 120; i++) {
     await new Promise(r => setTimeout(r, 20));
     const cls = (elements.msg.className || '').trim();
-    if (!elements['export-psd'].disabled && (cls === 'msg ok' || cls === 'msg err' || elements.msg.textContent === '已取消导出。') && elements.msg.textContent !== prevMsg) {
+    if (!elements['export-psd'].disabled && (cls === 'msg ok' || cls === 'msg err' || elements.msg.textContent === '已取消导出。') && (sameMessage || elements.msg.textContent !== prevMsg)) {
       return elements.msg.textContent;
     }
   }
@@ -382,7 +382,7 @@ async function checkMaskedBlendsAndMinification() {
   let pickIndex = 0;
   const pickPlan = [
     name => path.join(tmpRoot, name + '.psd'),
-    name => path.join(tmpRoot, name + '.psd'), // tests collision -> (2).psd
+    name => path.join(tmpRoot, name + '.psd'), // tests overwrite
     name => path.join(tmpRoot, 'raster-' + name + '.psd'),
     () => null, // tests cancel
   ];
@@ -620,15 +620,16 @@ async function checkMaskedBlendsAndMinification() {
     assert.ok(parsedMaskGroup.children.some(l => l.vectorMask));
     assert.equal(artFolder.children.some(l => l.name === 'Hidden'), false);
 
-    // 3b. Editable text + organize=false + ignoreHidden=false + collision -> (2).psd
+    // 3b. Editable text + organize=false + ignoreHidden=false + overwrite
     h.elements['text-mode'].value = 'editable';
     h.elements['organize'].checked = false;
     h.elements['ignorehidden'].checked = false;
     h.elements['export-psd'].onclick();
-    const msg2 = await waitForDone(h.elements, msg1);
+    const msg2 = await waitForDone(h.elements, msg1, true);
     assert.equal(h.elements.msg.className.trim(), 'msg ok', msg2);
-    const file2 = path.join(tmpRoot, 'Hero_Banner_01 (2).psd');
-    assert.equal(fs.existsSync(file2), true, 'duplicate filename must auto-increment to (2).psd');
+    const file2 = path.join(tmpRoot, 'Hero_Banner_01.psd');
+    assert.ok(msg2.endsWith(file2), 'the overwritten file keeps the chosen name');
+    assert.equal(fs.existsSync(path.join(tmpRoot, 'Hero_Banner_01 (2).psd')), false, 'a duplicate filename must overwrite, not auto-increment');
     const parsed2 = readPsd(new Uint8Array(fs.readFileSync(file2)), { skipLayerImageData: true, skipCompositeImageData: true, skipThumbnail: true });
     assert.equal(parsed2.children[parsed2.children.length - 1].name, 'Hero_Banner_01_原图对照');
     const edText = parsed2.children.find(l => l.name === 'Title');

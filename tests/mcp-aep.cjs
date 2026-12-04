@@ -72,15 +72,16 @@ async function check() {
     const second = JSON.parse(result(await client.tool('export_aep', {...args, duration: 5, frameRate: 60, preserveImageFilters: true})));
     assert.equal(second.duration, 5);
     assert.equal(second.frameRate, 60);
-    assert.equal(second.project, path.join(output, projectName + ' (2)', projectName + ' (2).aep'));
+    assert.equal(second.project, path.join(output, projectName, projectName + '.aep'));
     assert.notDeepEqual(await fs.readFile(second.project), original);
+    assert.deepEqual(await fs.readdir(output), [projectName], 'The named folder is overwritten instead of numbered');
     const reserved = JSON.parse(result(await client.tool('export_aep', {...args, destination: path.join(output, 'COM¹.aep')})));
     assert.equal(reserved.project, path.join(output, '_COM¹', '_COM¹.aep'));
     assert.equal(page.selection.length, 1);
     assert.equal(page.selection[0], fixture.scene);
     assert.equal(page.children.length, 1);
     assert.ok(receivedParts >= 2);
-    console.log('PASS: Figma selection to editable AEP through MCP, including raster assets and version selection, no picker and no overwrite');
+    console.log('PASS: Figma selection to editable AEP through MCP, including raster assets and version selection, no picker and overwrite');
   } finally {
     if (plugin) await plugin.close();
     await client.close();

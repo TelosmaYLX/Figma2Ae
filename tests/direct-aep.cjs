@@ -145,12 +145,17 @@ async function check() {
     }
     assert.equal((await open({exportId:exported.exportId})).status,200);assert.deepEqual(opened,[exported.directory]);
     failOpen=true;const explorerError=await open({exportId:exported.exportId});assert.equal(explorerError.status,400);assert.match((await explorerError.json()).error,/Explorer failure/);failOpen=false;
-    const second=await post({packet:named});
+    await fs.writeFile(path.join(exported.directory,'notes.txt'),'keep');
+    await fs.writeFile(path.join(exported.directory,'Assets','0009.png'),'stale');
+    const second=await post({packet:{...named,duration:7}});
     assert.equal(second.status,200,await second.clone().text());
     const duplicate=await second.json();
-    assert.equal(duplicate.directory,path.join(parent,'自定义 项目 (2)'));
-    assert.equal(duplicate.project,path.join(duplicate.directory,'自定义 项目 (2).aep'));
-    assert.deepEqual(await fs.readFile(exported.project),original,'An existing project is never overwritten');
+    assert.equal(duplicate.directory,exported.directory);
+    assert.equal(duplicate.project,exported.project);
+    assert.equal(JSON.parse(await fs.readFile(path.join(duplicate.directory,'report.json'),'utf8')).duration,7);
+    assert.equal((await fs.readdir(path.join(duplicate.directory,'Assets'))).length,2,'Stale assets are replaced');
+    assert.equal(await fs.readFile(path.join(duplicate.directory,'notes.txt'),'utf8'),'keep');
+    assert.deepEqual(await fs.readdir(parent),['自定义 项目'],'The named folder is overwritten instead of numbered');
     const pickerError=await post({packet});assert.equal(pickerError.status,400);assert.match((await pickerError.json()).error,/Picker failed/);
     assert.deepEqual(await fs.readdir(temporary),[]);
     const bad=await fetch(base+'/export',{method:'POST',body:'{'});
@@ -158,7 +163,7 @@ async function check() {
     assert.equal((await open({exportId:'unknown',directory:parent})).status,400);assert.equal(opened.length,1);
   } finally { server.closeAllConnections();await new Promise(resolve=>server.close(resolve)); }
   await fs.writeFile(path.join(output,'test-report.json'),JSON.stringify({passed:true,syntheticFigma:true,...result},null,2));
-  console.log('PASS: real AEP/font/image/effect checks before picker; cancel/error cleanup, relative assets after relocation, Unicode folder, unique names and open-folder IDs/errors');
+  console.log('PASS: real AEP/font/image/effect checks before picker; cancel/error cleanup, relative assets after relocation, Unicode folder, overwrite and open-folder IDs/errors');
 }
 if(require.main===module)check().catch(e=>{console.error(e);process.exitCode=1;});
 module.exports={fixture,fixtureScene,mockFixturePng,png};

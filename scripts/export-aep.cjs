@@ -76,12 +76,12 @@ function outputName(name) {
   return aeFilename(name, 'Figma', 100);
 }
 
-async function createOutputDirectory(parent, name) {
-  const base = outputName(name);
-  for (let index = 1; ; index++) {
-    const directory = path.join(parent, base + (index === 1 ? '' : ' (' + index + ')'));
-    try { await fs.mkdir(directory); return directory; }
-    catch (error) { if (error.code !== 'EEXIST') throw error; }
+async function outputDirectory(parent, name) {
+  const directory = path.join(parent, outputName(name));
+  try { await fs.mkdir(directory); return {directory, created: true}; }
+  catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    return {directory, created: false};
   }
 }
 
@@ -99,15 +99,20 @@ async function publishAep(packet, destinationFor, options = {}) {
     const target = path.resolve(destination);
     const parent = path.dirname(target);
     await fs.mkdir(parent, {recursive:true});
-    const directory = await createOutputDirectory(parent, path.basename(target).replace(/\.aep$/i, ''));
+    const {directory, created} = await outputDirectory(parent, path.basename(target).replace(/\.aep$/i, ''));
     const project = path.join(directory, path.basename(directory) + '.aep');
     try {
+      await fs.rm(path.join(directory, 'Assets'), {recursive:true, force:true});
       await fs.cp(temporary, directory, {recursive:true});
-      await fs.rename(path.join(directory, 'project.aep'), project);
       options.signal?.throwIfAborted();
+      try { await fs.rename(path.join(directory, 'project.aep'), project); }
+      catch (error) {
+        throw new Error('无法覆盖已有的 ' + path.basename(project) + '，请先在 After Effects 中关闭该工程。', {cause: error});
+      }
       return {...prepared, directory, project};
     } catch (error) {
-      await fs.rm(directory, {recursive:true, force:true});
+      await fs.rm(path.join(directory, 'project.aep'), {force:true});
+      if (created) await fs.rm(directory, {recursive:true, force:true});
       throw error;
     }
   } finally {

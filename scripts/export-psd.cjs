@@ -13,17 +13,8 @@ function outputName(name) {
   return aeFilename(name, 'Figma', 100);
 }
 
-async function createUniquePsdPath(parent, name) {
-  const base = outputName(String(name || '').replace(/\.psd$/i, ''));
-  for (let index = 1; ; index++) {
-    const candidate = path.join(parent, base + (index === 1 ? '' : ' (' + index + ')') + '.psd');
-    try {
-      await fs.access(candidate);
-    } catch (error) {
-      if (error.code === 'ENOENT') return candidate;
-      throw error;
-    }
-  }
+function psdPath(parent, name) {
+  return path.join(parent, outputName(String(name || '').replace(/\.psd$/i, '')) + '.psd');
 }
 
 async function choosePsdDestination(options = {}) {
@@ -105,10 +96,15 @@ async function publishPsd(packet, destinationFor, options = {}) {
     const target = path.resolve(destination);
     const parent = path.dirname(target);
     await fs.mkdir(parent, { recursive: true });
-    const finalFile = await createUniquePsdPath(parent, path.basename(target));
+    const finalFile = psdPath(parent, path.basename(target));
+    const pending = finalFile + '.f2a';
     try {
-      await fs.copyFile(tempFile, finalFile);
+      await fs.copyFile(tempFile, pending);
       options.signal?.throwIfAborted();
+      try { await fs.rename(pending, finalFile); }
+      catch (error) {
+        throw new Error('无法覆盖已有的 ' + path.basename(finalFile) + '，请先在 Photoshop 中关闭该文件。', {cause: error});
+      }
       return {
         ...prepared,
         directory: parent,
@@ -116,7 +112,7 @@ async function publishPsd(packet, destinationFor, options = {}) {
         entry: finalFile,
       };
     } catch (error) {
-      await fs.rm(finalFile, { force: true });
+      await fs.rm(pending, { force: true });
       throw error;
     }
   } finally {

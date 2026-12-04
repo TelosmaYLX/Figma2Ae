@@ -9,7 +9,7 @@ export function registerAepTools(server: McpServer,
     description: 'Export the current Figma selection to an editable AEP with its Assets and report. Open the returned project path with ae_open_project, then use compositionId to inspect the main comp. Use textMode "editable" for native AE text.',
     inputSchema: {
       destination: z.string().refine(p => path.isAbsolute(p) && /\.aep$/i.test(p), 'Supply an absolute .aep path.')
-        .describe('Absolute .aep destination. F2A makes a same-named folder and numbers it if it already exists.'),
+        .describe('Absolute .aep destination. F2A makes a same-named folder and overwrites the same-named project, Assets and report in it.'),
       textMode: z.enum(['editable', 'vector', 'png']).optional().describe('Override the Figma panel text mode.'),
       aeVersion: z.enum(['24.0', '25.0', '26.0']).optional().describe('Override the Figma panel AE version.'),
       duration: z.number().positive().max(10800).optional().describe('Override the Figma panel composition duration in seconds.'),
@@ -17,7 +17,7 @@ export function registerAepTools(server: McpServer,
       preserveImageFilters: z.boolean().optional().describe('Override the panel option to keep editable image-fill color adjustments.'),
       preserveBackgroundBlur: z.boolean().optional().describe('Override the panel option to keep editable background blur in AE.'),
     },
-    annotations: { destructiveHint: false, readOnlyHint: false },
+    annotations: { destructiveHint: true, readOnlyHint: false },
   }, async ({ destination, textMode, aeVersion, duration, frameRate, preserveImageFilters, preserveBackgroundBlur }, { signal }) => {
     try {
       const entry = path.join(__dirname, '..', 'scripts', 'export-aep.cjs');
