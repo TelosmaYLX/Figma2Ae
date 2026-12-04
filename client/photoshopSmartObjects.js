@@ -5,7 +5,7 @@ const path = require('path');
 const crypto = require('crypto');
 const {fromPhotoshopLayer} = require('../host/figma/aeFilename.js');
 const {decodeImageRgba} = require('../openpencil/decode-image.cjs');
-const {samplingArea, calibrate} = require('./photoshopRegistration.js');
+const {registrationPlan, calibrate} = require('./photoshopRegistration.js');
 
 function documentData(bytes, deferSmartObjectPixels = false) {
   const psd = require('../scripts/psd/ag-psd.cjs').readPsd(bytes, {
@@ -193,18 +193,18 @@ async function extract(psdFile, candidates, smartDirectory, transfer, documentPa
       }
       const instance = Object.assign({path: candidate.path, resource: asset.resource}, spec);
       instances.push(instance);
-      const area = samplingArea(layer, data.psd);
-      if (area && layer.readPixels) asset.placements.push({layer, instance, area});
+      const plan = registrationPlan(layer, data.psd);
+      if (plan && layer.readPixels) asset.placements.push({layer, instance, plan});
     }
     // Decode a shared source once and measure each placement against its own PSD pixels.
     for (const asset of shared.values()) {
       if (!asset.placements.length || !asset.readPixels) continue;
       let sourcePixels;
       try { sourcePixels = await asset.readPixels(); } catch (error) { continue; }
-      for (const {layer, instance, area} of asset.placements) {
+      for (const {layer, instance, plan} of asset.placements) {
         let cached;
         try { cached = layer.readPixels(); } catch (error) { continue; }
-        calibrate(layer, instance, area, cached, sourcePixels);
+        calibrate(layer, instance, plan, cached, sourcePixels);
       }
     }
     return {instances, skipped};

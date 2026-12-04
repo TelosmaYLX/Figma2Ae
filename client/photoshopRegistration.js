@@ -1,5 +1,7 @@
 'use strict';
 
+const positionTolerance = 0.03; // Parent-document pixels.
+
 // Align the source texture to the rendered pixels stored on this placement.
 // Work in parent-document pixels so the same measurement handles flips and rotation.
 function intensity(image) {
@@ -56,7 +58,7 @@ function blur(pixels, width, height) {
   }
 }
 
-function patchShift(ref, src, w, h) {
+function patchShift(ref, src, w, h, limits) {
   blur(ref, w, h);
   blur(src, w, h);
   const n = (w - 8) * (h - 8);
@@ -107,6 +109,10 @@ function patchShift(ref, src, w, h) {
   xx -= sumX * sumX / n + xContrast * xContrast / contrastEnergy;
   xy -= sumX * sumY / n + xContrast * yContrast / contrastEnergy;
   yy -= sumY * sumY / n + yContrast * yContrast / contrastEnergy;
+  // An upright Photoshop placement can have a sampling offset on just one
+  // axis. A vertical edge is enough to locate X even if it tells us nothing about Y.
+  if (!limits[1]) return xx > 0.01 * (xx + yy) ? [xe / xx, 0] : null;
+  if (!limits[0]) return yy > 0.01 * (xx + yy) ? [0, ye / yy] : null;
   const det = xx * yy - xy * xy;
   if (!(det > 0.01 * (xx + yy) * (xx + yy))) return null;
   return [(yy * xe - xy * ye) / det, (xx * ye - xy * xe) / det];
@@ -118,18 +124,58 @@ function median(values) {
   return values.length % 2 ? values[middle] : (values[middle - 1] + values[middle]) / 2;
 }
 
-function samplingArea(layer, canvas) {
+function axisNeedsReference(origin, scale, first, length) {
+  // Strong minification can introduce an offset even on an exact rectangle.
+  if (scale < 0.5) return true;
+  if (scale === 1) return Math.abs(origin - Math.round(origin)) >= positionTolerance;
+  // Filtered sampling uses pixel centers. Nearest-neighbor sampling can have
+  // a systematic offset when those centers repeatedly land on source pixel
+  // boundaries (e.g. 50% at an integer origin). The PSD quad omits the sampler.
+  let sum = 0;
+  for (let i = 0; i < length; i++) {
+    let edge = (first + i + 0.5 - origin) / scale;
+    const integer = Math.round(edge);
+    if (Math.abs(edge - integer) <= 8 * Number.EPSILON * Math.max(1, Math.abs(edge))) edge = integer;
+    sum += edge - Math.floor(edge) - 0.5;
+  }
+  return Math.abs(scale * sum / length) >= positionTolerance;
+}
+
+function registrationPlan(layer, canvas) {
   const left = Math.max(0, layer.left), top = Math.max(0, layer.top);
   const width = Math.min(canvas.width, layer.right) - left;
   const height = Math.min(canvas.height, layer.bottom) - top;
   // Smoothing and differentiation need four pixels on each side of the samples.
-  return width >= 13 && height >= 13 ? {left, top, width, height} : null;
+  if (width < 13 || height < 13) return null;
+  const plan = {left, top, width, height, limits: [1, 1]};
+  const info = canvas.imageResources && canvas.imageResources.versionInfo;
+  if (!info || info.writerName !== 'Adobe Photoshop') return plan;
+
+  const placed = layer.placedLayer, t = placed.nonAffineTransform || placed.transform;
+  const sx = (t[2] - t[0]) / placed.width, sy = (t[7] - t[1]) / placed.height;
+  const offAxis = Math.max(Math.abs(t[0] - t[6]), Math.abs(t[2] - t[4]),
+    Math.abs(t[1] - t[3]), Math.abs(t[5] - t[7]));
+  const roundoff = 8 * Number.EPSILON * Math.max(1, ...t.map(Math.abs));
+  if (sx <= 0 || sy <= 0 || offAxis > roundoff) return plan;
+
+  // Photoshop changes its horizontal raster sampling even for a one-ULP
+  // deviation on a single corner. Test the saved doubles before AE reduces
+  // them to a position, scale and rotation. Preserve fractional translations.
+  const checkX = offAxis !== 0 || axisNeedsReference(t[0], sx, left, width);
+  const checkY = axisNeedsReference(t[1], sy, top, height);
+  if (!checkX && !checkY) return null;
+  // Keep the original search range under minification. At higher zoom a
+  // half-pixel change in both sampling grids can exceed one document pixel.
+  plan.limits = [checkX ? Math.max(1, (1 + sx) / 2) : 0, checkY ? Math.max(1, (1 + sy) / 2) : 0];
+  return plan;
 }
 
-function calibrate(layer, spec, area, cached, source) {
+function calibrate(layer, spec, plan, cached, source) {
   if (!cached || !source || source.width !== spec.width || source.height !== spec.height) return;
-  const {left, top, width, height} = area;
-  const w = Math.min(27, width), h = Math.min(27, height);
+  const {left, top, width, height, limits} = plan;
+  // A magnified edge needs a wider patch to span enough source texels.
+  const w = Math.min(width, limits[0] > 1 ? 81 : 27);
+  const h = Math.min(height, limits[1] > 1 ? 81 : 27);
   const angle = spec.rotation * Math.PI / 180, c = Math.cos(angle), s = Math.sin(angle);
   const axes = {ux: 100 * c / spec.scale[0], uy: 100 * s / spec.scale[0],
     vx: -100 * s / spec.scale[1], vy: 100 * c / spec.scale[1]};
@@ -147,14 +193,15 @@ function calibrate(layer, spec, area, cached, source) {
           src[i] = original(x0 + x + 0.5, y0 + y + 0.5);
         }
       }
-      const shift = patchShift(ref, src, w, h);
+      const shift = patchShift(ref, src, w, h, limits);
       if (shift) measurements.push(shift);
     }
   }
   if (measurements.length < Math.min(3, rows * cols)) return;
   function correction(axis) {
+    if (!limits[axis]) return 0;
     const values = measurements.map(p => p[axis]), shift = median(values);
-    if (Math.abs(shift) < 0.03 || Math.abs(shift) >= 1) return 0;
+    if (Math.abs(shift) < positionTolerance || Math.abs(shift) >= limits[axis]) return 0;
     const agreed = values.filter(value => Math.abs(value - shift) < 0.18);
     return agreed.length >= values.length * 2 / 3 ? Math.round(shift * 100) / 100 : 0;
   }
@@ -170,4 +217,4 @@ function calibrate(layer, spec, area, cached, source) {
   }
 }
 
-module.exports = {samplingArea, calibrate};
+module.exports = {registrationPlan, calibrate};

@@ -11,6 +11,7 @@ const {decodePngRgba, encodePngRgba} = require('../openpencil/png.cjs');
 const {create} = require('../client/photoshopBridge.js');
 const {readLayout, planLayout} = require('../client/photoshopLayout.js');
 const {extract, linkedSources, stamp} = require('../client/photoshopSmartObjects.js');
+const {registrationPlan} = require('../client/photoshopRegistration.js');
 
 const bitmap = 'e411c13a-6687-4f97-874b-17ede610d851';
 const documentId = 'a41d914e-b44d-431a-aaf9-8341cde5554f';
@@ -149,25 +150,26 @@ function checkSourcePixels() {
   }
 }
 
+function raster(w, h, sample, alphaOnly = false) {
+  const data = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4, value = sample(x + 0.5, y + 0.5);
+      if (alphaOnly) data[i + 3] = value;
+      else {
+        data[i] = data[i + 1] = data[i + 2] = value;
+        data[i + 3] = 255;
+      }
+    }
+  }
+  return {width: w, height: h, data};
+}
+
 async function checkRegistration(root) {
   const width = 144, height = 112, scale = 0.75;
   function texture(x, y) {
     return 128 + 35 * Math.sin(x * 0.27 + y * 0.13) + 29 * Math.cos(y * 0.31 - x * 0.08) +
       23 * Math.sin(y * 0.19 + x * 0.36);
-  }
-  function raster(w, h, sample, alphaOnly = false) {
-    const data = new Uint8ClampedArray(w * h * 4);
-    for (let y = 0; y < h; y++) {
-      for (let x = 0; x < w; x++) {
-        const i = (y * w + x) * 4, value = sample(x + 0.5, y + 0.5);
-        if (alphaOnly) data[i + 3] = value;
-        else {
-          data[i] = data[i + 1] = data[i + 2] = value;
-          data[i + 3] = 255;
-        }
-      }
-    }
-    return {width: w, height: h, data};
   }
 
   const art = raster(width, height, texture);
@@ -235,6 +237,53 @@ async function checkRegistration(root) {
     const y = mirrored.position[1] + (u - width / 2) * scale;
     assert.ok(Math.abs(x - corners[i][0]) < 0.001 && Math.abs(y - corners[i][1]) < 0.001);
   });
+}
+
+async function checkPhotoshopSampling(root) {
+  const width = 144, height = 112, left = 32, top = 16;
+  const stripes = x => 128 + 43 * Math.sin(x * 0.26) + 29 * Math.cos(x * 0.39);
+  const source = raster(width, height, stripes);
+  // Model the opposite shifts seen with bicubic and nearest in native PS at the same zoom.
+  const cases = [['Clean', 91, 0], ['Corner tail', 91, 0.47], ['Bicubic', 245, -0.35],
+    ['Nearest', 245, 0.55], ['Four times', 576, -1.5]];
+  const children = cases.map(([name, w, dx], i) => {
+    const right = left + w, bottom = top + height;
+    const transform = [left, top, right, top, right, bottom, left, bottom];
+    const nonAffineTransform = transform.slice();
+    if (i) nonAffineTransform[6] += Number.EPSILON * left;
+    return {name, id: i + 1, left, top, imageData: raster(w, height, x => stripes((x - dx) * width / w)),
+      placedLayer: {id: bitmap, type: 'raster', width, height, transform, nonAffineTransform}};
+  });
+  const bytes = Buffer.from(writePsd({width: 640, height: 160, children,
+    imageResources: {versionInfo: {writerName: 'Adobe Photoshop', readerName: 'Adobe Photoshop', hasRealMergedData: true, fileVersion: 1}},
+    linkedFiles: [{id: bitmap, name: 'Stripes.png', data: encodePngRgba(width, height, source.data)}]}));
+  const doc = readPsd(bytes, {skipLayerImageData: true, skipCompositeImageData: true});
+  const clean = doc.children[0], tail = doc.children[1];
+  assert.equal(registrationPlan(clean, doc), null);
+  assert.deepEqual(registrationPlan(tail, doc).limits, [1, 0]);
+  function planFor(corners) {
+    return registrationPlan({...clean, placedLayer: {...clean.placedLayer, nonAffineTransform: corners}}, doc);
+  }
+  const translated = tail.placedLayer.nonAffineTransform.slice();
+  translated[0] = translated[6];
+  assert.equal(planFor(translated), null, 'both left corners moving together preserves an upright edge');
+  const yTail = clean.placedLayer.transform.slice();
+  yTail[3] += Number.EPSILON * top;
+  assert.deepEqual(planFor(yTail).limits, [1, 0], 'a Y-coordinate tail can also switch horizontal sampling');
+  assert.deepEqual(planFor([32, 16, 176, 16, 176, 72, 32, 72]).limits, [0, 1], '50% can land on nearest-neighbor ties');
+  assert.deepEqual(planFor([176, 16, 32, 16, 32, 128, 176, 128]).limits, [1, 1], 'preserve mirrored placement matching');
+
+  const original = path.join(root, 'Photoshop sampling.psd'), out = path.join(root, 'stripes');
+  await fs.mkdir(out);
+  await fs.writeFile(original, bytes);
+  const plan = planLayout(await readLayout(original), null, true);
+  const {job} = await extract(original, plan.smartObjects, () => out, {files: []});
+  assert.equal(job.instances.length, cases.length);
+  for (const [name, w, dx] of cases) {
+    const spec = job.instances.find(i => job.resources[i.resource].name === name);
+    assert.ok(Math.abs(spec.position[0] - (left + w / 2 + dx)) < 0.04, name + ' X = ' + spec.position[0]);
+    assert.equal(spec.position[1], top + height / 2);
+  }
 }
 
 async function run(root) {
@@ -403,6 +452,7 @@ async function run(root) {
     await checkWindowsLayerFilenames(root);
     checkSourcePixels();
     await checkRegistration(root);
+    await checkPhotoshopSampling(root);
   } finally { await fs.rm(root, {recursive: true, force: true}); }
   console.log('PASS: PS layer names, aliases, duplicate names, nested PSB, subpixel registration, flat storage, legacy links and cleanup');
 })().catch(error => { console.error(error); process.exitCode = 1; });
