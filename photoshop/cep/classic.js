@@ -74,7 +74,7 @@
       current = await host('selection', []);
       return current;
     },
-    originalPsd: state => state && state.file,
+    localDocumentPath: state => state && state.file,
     async link(state, file) {
       const tree = await host('tree', [state.documentId, file]);
       return {file, selection: linkedSelection(tree, state.ids)};

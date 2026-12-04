@@ -101,27 +101,95 @@ async function run(root) {
   await refresh();
   assert.equal(reloaded.length, 3, 'unchanged content is not reloaded');
 
-  const server = http.createServer(create({extension: path.join(__dirname, '..'), imageFolder: () => root,
+  const sidecar = path.join(root, 'Source _20_F2A'), configured = path.join(root, 'Configured');
+  let projectFile = '', rejectImport = true, jobSent;
+  const server = http.createServer(create({extension: path.join(__dirname, '..'), imageFolder: () => configured,
     literal: JSON.stringify, evaluate(script, done) {
-      if (script.endsWith('F2APhotoshop.target()')) return done('target\t17\tMain\t');
+      if (script.endsWith('F2APhotoshop.target()')) return done('target\t17\tMain\t' + encodeURIComponent(projectFile));
       assert.ok(script.includes('host/photoshop/smartObjects.jsx'));
-      done('error\t' + encodeURIComponent('Test rejection'));
+      jobSent = JSON.parse(script.split('F2APhotoshop.receive(').pop().slice(0, -1));
+      const ids = jobSent.smartObjects.resources.map((_, i) => i);
+      done(rejectImport ? 'error\tTest%20rejection' : ['ok', 'Art', 'layers', 1, 0, 0, ids.length, 0, ids.join(',')].join('\t'));
     }}));
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   try {
     const url = 'http://127.0.0.1:' + server.address().port + '/photoshop', headers = {'X-F2A-Photoshop': '1'};
-    const target = await (await fetch(url + '/target', {headers})).json();
-    const response = await fetch(url + '/import-source?expandSmartObjects=1&target=' + target.token,
-      {method: 'POST', headers: {...headers, 'Content-Type': 'application/json'}, body: JSON.stringify({file: original, selection})});
-    assert.equal((await response.json()).error, 'Test rejection');
-    assert.deepEqual(await fs.readdir(path.join(root, 'Photoshop')), [], 'failed imports clean only their own resources');
-    assert.deepEqual(await fs.readFile(nested), after);
+    async function send(endpoint, body, documentPath) {
+      const target = await (await fetch(url + '/target', {headers})).json();
+      const query = new URLSearchParams({target: target.token, expandSmartObjects: '1'});
+      if (documentPath) query.set('sourceDocument', documentPath);
+      const raw = Buffer.isBuffer(body);
+      const response = await fetch(url + endpoint + '?' + query, {method: 'POST',
+        headers: {...headers, 'Content-Type': raw ? 'application/octet-stream' : 'application/json'},
+        body: raw ? body : JSON.stringify(body)});
+      return response.json();
+    }
+    function checkFolder(expected) {
+      assert.ok(jobSent.smartObjects.resources.length, 'the receiver extracted smart object files');
+      for (const item of jobSent.smartObjects.resources) {
+        const [batch, smart, file] = path.relative(expected, item.file).split(path.sep);
+        assert.match(batch, /^PSD-/);
+        assert.equal(smart, 'Smart Objects');
+        assert.equal(file, path.basename(item.file));
+      }
+    }
+    const linked = {file: original, selection};
+    assert.equal((await send('/import-source', linked)).error, 'Test rejection');
+    await assert.rejects(fs.stat(sidecar), {code: 'ENOENT'});
+
+    rejectImport = false;
+    assert.ok((await send('/import-source', linked)).ok);
+    checkFolder(sidecar); // New AE project, no AEP on disk.
+    const firstBatch = await fs.readdir(sidecar);
+    const firstFile = jobSent.smartObjects.resources[0].file;
+    const savedProjectDir = path.join(root, 'AE');
+    await fs.mkdir(savedProjectDir);
+    projectFile = path.join(savedProjectDir, 'Scene.aep');
+    assert.ok((await send('/import-source', linked)).ok);
+    checkFolder(sidecar);
+    assert.equal((await fs.readdir(sidecar)).length, firstBatch.length + 1);
+    assert.deepEqual(await fs.readFile(firstFile), updated.inner);
+
+    const staged = path.join(root, 'spool', 'selection.psd');
+    await fs.mkdir(path.dirname(staged));
+    await fs.writeFile(staged, source.doc); // Unsaved edits differ from the saved document.
+    assert.ok((await send('/import-staged', {file: staged}, original)).ok);
+    checkFolder(sidecar);
+    assert.deepEqual(await fs.readFile(jobSent.file), source.doc);
+    assert.equal(path.dirname(path.dirname(jobSent.file)), sidecar);
+    await assert.rejects(fs.stat(path.join(savedProjectDir, 'Assets')), {code: 'ENOENT'});
+    await assert.rejects(fs.stat(configured), {code: 'ENOENT'});
+
+    // A snapshot's relative image link still starts at the design file's directory.
+    const relative = 'Relative.png';
+    await fs.writeFile(path.join(root, relative), before);
+    const external = Buffer.from(writePsd({width: 40, height: 40, children: [placed('Linked', 5)], linkedFiles: [
+      {id: bitmap, name: relative, childDocumentID: documentId,
+        linkedFile: {name: relative, relativePath: relative, fileSize: before.length}},
+    ]}));
+    assert.ok((await send('/import', external, original)).ok);
+    checkFolder(sidecar);
+    assert.deepEqual(await fs.readFile(jobSent.smartObjects.resources[0].file), before);
+    const largeDoc = path.join(root, 'Large.psb');
+    await fs.writeFile(largeDoc, source.inner);
+    assert.ok((await send('/import-staged', {file: staged}, largeDoc)).ok);
+    checkFolder(path.join(root, 'Large_F2A'));
+    assert.ok((await send('/import-staged', {file: staged})).ok);
+    checkFolder(path.join(savedProjectDir, 'Assets', 'Photoshop'));
+    projectFile = '';
+    assert.ok((await send('/import-staged', {file: staged})).ok);
+    checkFolder(path.join(configured, 'Photoshop'));
+
+    const completed = await fs.readdir(sidecar);
+    rejectImport = true;
+    assert.equal((await send('/import-source', linked)).error, 'Test rejection');
+    assert.deepEqual(await fs.readdir(sidecar), completed, 'failed retry preserves previous exports');
   } finally { server.close(); }
 }
 
 (async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'f2a-smart-objects-'));
   try { await run(root); } finally { await fs.rm(root, {recursive: true, force: true}); }
-  console.log('PASS: original pixels, placement, nested PSB, linked refresh and failed transfer cleanup');
+  console.log('PASS: original pixels, nested PSB, linked refresh, source-relative storage and transfer cleanup');
 })().catch(error => { console.error(error); process.exitCode = 1; });

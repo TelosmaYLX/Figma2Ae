@@ -148,18 +148,20 @@ async function run() {
     const target = await request('/target');
     assert.ok(target.canReadGroupMasks);
     const query = '?target=' + target.token;
-    const linked = await panel.link(state, panel.originalPsd(state));
+    const linked = await panel.link(state, panel.localDocumentPath(state));
     await request('/import-source' + query + '&compId=7', JSON.stringify(linked), 'application/json');
     assert.strictEqual(jobs[0].file, source);
     assert.strictEqual(jobs[0].selection[0].selected, true);
     assert.strictEqual(jobs[0].compId, 7);
     temporary = await (await panel.storage.localFileSystem.getTemporaryFolder()).createFile('selection.psd');
     await panel.stage(state, temporary, true, target.canReadGroupMasks);
-    const staged = await request('/import-staged' + query + '&convertShapes=1',
+    const stagedQuery = query + '&convertShapes=1&expandSmartObjects=1&sourceDocument=' + encodeURIComponent(panel.localDocumentPath(state));
+    const staged = await request('/import-staged' + stagedQuery,
       JSON.stringify({file: temporary.nativePath}), 'application/json');
     assert.strictEqual(staged.shapes, 1);
     assert.ok(jobs[1].shapeFile);
-    assert.notStrictEqual(jobs[1].file, source);
+    assert.strictEqual(path.dirname(path.dirname(jobs[1].file)), path.join(scratch, '原稿_F2A'));
+    assert.strictEqual(path.dirname(jobs[1].layout.maskFile), path.dirname(jobs[1].file));
     assert.ok(!fs.existsSync(jobs[1].shapeFile));
     const raw = await request('/import' + query + '&importAs=FOOTAGE', await temporary.read(), 'application/octet-stream');
     assert.strictEqual(raw.footage, 'Artwork');

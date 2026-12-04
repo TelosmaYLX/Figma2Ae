@@ -132,7 +132,7 @@ const directoryName = 'Smart Objects';
 
 // Keep source documents and artwork out of the JSX argument. Instances in the
 // same document share an AE source but retain independent placement records.
-async function extract(original, candidates, assetDirectory, transfer) {
+async function extract(psdFile, candidates, assetDirectory, transfer, documentPath = psdFile) {
   const resources = [], bindings = [], dependencies = {};
   async function inspect(data, paths, chain, source, ancestry) {
     const instances = [], shared = new Map();
@@ -177,10 +177,11 @@ async function extract(original, candidates, assetDirectory, transfer) {
     }
     return {instances, skipped};
   }
-  const bytes = await fs.readFile(original);
+  const bytes = await fs.readFile(psdFile);
   let data;
   try { data = documentData(bytes); } catch (e) { /* Keep the native layer when its source cannot be decoded. */ }
-  const tree = data ? await inspect(data, candidates, [], original, [original]) : {instances: [], skipped: candidates.length};
+  // Read the current selection from the PSD copy, but resolve relative image links beside the user's document.
+  const tree = data ? await inspect(data, candidates, [], documentPath, [documentPath]) : {instances: [], skipped: candidates.length};
   return {job: Object.assign({resources}, tree), bindings, dependencies};
 }
 

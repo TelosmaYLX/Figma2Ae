@@ -18,11 +18,11 @@ function selection() {
   };
 }
 
-function originalPsd(current) {
+function localDocumentPath(current) {
   const document = current?.document;
   if (!document || document.cloudDocument) return '';
   const file = document.path;
-  return typeof file === 'string' && /^(?:[a-z]:[\\/]|\/(?!\/)).*\.psd$/i.test(file) ? file : '';
+  return typeof file === 'string' && /^(?:[a-z]:[\\/]|\/(?!\/)).*\.ps[db]$/i.test(file) ? file : '';
 }
 
 async function link(current, file) {
@@ -69,4 +69,4 @@ async function stage(current, file, layered, readGroupMasks) {
   return groupMaskTag;
 }
 
-module.exports = {selection, originalPsd, link, stage};
+module.exports = {selection, localDocumentPath, link, stage};

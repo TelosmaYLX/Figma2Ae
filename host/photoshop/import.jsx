@@ -248,8 +248,7 @@ var F2APhotoshop = (function () {
             if (!destination || destination.id !== job.compId) return reply('error', 'AE 当前合成已切换，请重新发送。');
         }
         try {
-            var file = job.selection || job.layout || job.smartObjects ? File.encode(job.file.replace(/\\/g, '/')) : job.file;
-            var originalFile = new File(file);
+            var originalFile = new File(File.encode(job.file.replace(/\\/g, '/')));
             var options = new ImportOptions(originalFile);
             var mode = ImportAsType[legacyActiveComp ? 'COMP_CROPPED_LAYERS' : (job.importAs || 'COMP_CROPPED_LAYERS')];
             if (mode !== ImportAsType.FOOTAGE) previousIds = projectItemIds(project);

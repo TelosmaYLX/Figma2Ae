@@ -42,10 +42,10 @@ var F2AClassicPS = (function () {
         if (!app.documents.length || activeId() !== id) throw Error('Photoshop 文档已切换，请重新发送。');
         return app.activeDocument;
     }
-    function localPsd(doc) {
+    function localDocumentPath(doc) {
         try {
             var file = doc.fullName;
-            if (file.exists && /^[a-z]:\\.*\.psd$/i.test(file.fsName)) return file.fsName;
+            if (file.exists && /^[a-z]:\\.*\.ps[db]$/i.test(file.fsName)) return file.fsName;
         } catch (e) {} // An unsaved document has no fullName.
         return '';
     }
@@ -59,12 +59,12 @@ var F2AClassicPS = (function () {
             if (list.count > 1 && layerProperty(id, 'layerSection').getEnumerationValue(type('layerSection')) === type('layerSectionStart')) groups++;
         }
         if (ids.length === 1 && doc.activeLayer.typename === 'LayerSet') groups++;
-        return {documentId: activeId(), ids: ids, groupCount: groups, file: localPsd(doc),
+        return {documentId: activeId(), ids: ids, groupCount: groups, file: localDocumentPath(doc),
             name: ids.length === 1 ? doc.activeLayer.name : doc.name.replace(/\.(psd|psb)$/i, '')};
     }
     function tree(documentId, linkedFile) {
         var doc = active(documentId);
-        if (linkedFile && (!doc.saved || localPsd(doc) !== linkedFile)) throw Error('请先保存 PSD。');
+        if (linkedFile && (!doc.saved || localDocumentPath(doc) !== linkedFile)) throw Error('请先保存 PSD。');
         function layersOf(parent) {
             var layers = [], list = parent.layers;
             for (var i = 0; i < list.length; i++) {

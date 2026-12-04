@@ -6,6 +6,7 @@ var os = require('os');
 var path = require('path');
 var crypto = require('crypto');
 var URL = require('url').URL;
+var mkdir = require('util').promisify(fs.mkdir);
 var filename = require('../host/figma/aeFilename.js');
 var photoshopLayout = require('./photoshopLayout.js');
 var smartObjects = require('./photoshopSmartObjects.js');
@@ -59,14 +60,17 @@ function readRequest(req, limit, message, append) {
   });
 }
 
+function localPath(file) {
+  return typeof file === 'string' && path.isAbsolute(file) && !/^[\\/]{2}/.test(file);
+}
+
 async function readSource(req, linked) {
   var chunks = [];
   await readRequest(req, MAX_SOURCE_REQUEST, 'PSD 文件信息过大。', function (chunk) { chunks.push(chunk); });
   var source;
   try { source = JSON.parse(Buffer.concat(chunks).toString('utf8')); }
   catch (error) { throw new Error('PSD 文件信息无效。'); }
-  if (!source || typeof source.file !== 'string' || !path.isAbsolute(source.file) ||
-      /^[\\/]{2}/.test(source.file) || path.extname(source.file).toLowerCase() !== '.psd' ||
+  if (!source || !localPath(source.file) || path.extname(source.file).toLowerCase() !== '.psd' ||
       (linked && (!Array.isArray(source.selection) || !source.selection.length))) throw new Error('PSD 文件信息无效。');
   var stat = await fsp.stat(source.file).catch(function (error) {
     if (error.code === 'ENOENT') throw new Error('找不到 PSD 文件。');
@@ -150,7 +154,7 @@ function create(options) {
     var assetName = filename(name, 'Photoshop', 100);
     busy = true;
     var scratch, shapeFile, assetDir, asset, donor, subsetFile, maskFile, keepMasks, retained = false;
-    var transfer = {files: []}, keptFiles = [], extracted, linkManifest;
+    var transfer = {files: []}, keptFiles = [], extracted, linkManifest, createdSidecar;
     try {
       if (syncing) await syncing;
       var destination = await target();
@@ -159,10 +163,22 @@ function create(options) {
       if (useActiveComp && destination.id !== compId) {
         throw new Error('AE 当前合成已切换，请重新发送。');
       }
-      var folder = photoshopFolder(projectFile);
+      var source = sourceKind && await readSource(req, linked);
+      var documentPath = expandSmart && (linked ? source.file : url.searchParams.get('sourceDocument'));
+      if (documentPath && !linked && (!localPath(documentPath) || !/\.ps[db]$/i.test(documentPath) ||
+          !(await fsp.stat(documentPath)).isFile())) throw new Error('源 Photoshop 文档路径无效。');
       async function assetDirectory() {
         if (!assetDir) {
-          await fsp.mkdir(folder, {recursive: true});
+          var folder;
+          if (documentPath) {
+            var documentName = filename(path.parse(documentPath).name, 'Photoshop', 251);
+            folder = path.join(path.dirname(documentPath), documentName + '_F2A');
+            try { await mkdir(folder); createdSidecar = folder; }
+            catch (error) { if (error.code !== 'EEXIST') throw error; }
+          } else {
+            folder = photoshopFolder(projectFile);
+            await fsp.mkdir(folder, {recursive: true});
+          }
           assetDir = await fsp.mkdtemp(path.join(folder, 'PSD-'));
         }
         return assetDir;
@@ -172,7 +188,6 @@ function create(options) {
         return scratch;
       }
       var job = {projectFile: projectFile, importAs: importAs};
-      var source = sourceKind && await readSource(req, linked);
       if (linked) {
         job.file = source.file;
         job.selection = source.selection;
@@ -198,7 +213,7 @@ function create(options) {
         var plan = layout && photoshopLayout.planLayout(layout, job.selection, expandSmart);
         if (plan && plan.smartObjects.length) {
           var sourceStamp = linked && smartObjects.stamp(await fsp.stat(job.file));
-          extracted = await smartObjects.extract(job.file, plan.smartObjects, assetDirectory, transfer);
+          extracted = await smartObjects.extract(job.file, plan.smartObjects, assetDirectory, transfer, documentPath || job.file);
           job.smartObjects = extracted.job;
           if (linked && extracted.bindings.length) linkManifest = await links.register(transfer.directory, {
             source: job.file, stamp: sourceStamp, dependencies: extracted.dependencies, assets: extracted.bindings,
@@ -263,7 +278,12 @@ function create(options) {
       if (transfer.directory && !keptFiles.length) await fsp.rmdir(transfer.directory).catch(logCleanupError);
       if (asset && !retained) await fsp.unlink(asset).catch(logCleanupError);
       if (maskFile && !keepMasks) await fsp.unlink(maskFile).catch(logCleanupError);
-      if (assetDir && !(asset && retained) && !keepMasks && !keptFiles.length) await fsp.rmdir(assetDir).catch(logCleanupError);
+      if (!(asset && retained) && !keepMasks && !keptFiles.length) {
+        if (assetDir) await fsp.rmdir(assetDir).catch(logCleanupError);
+        if (createdSidecar) await fsp.rmdir(createdSidecar).catch(error => {
+          if (error.code !== 'ENOTEMPTY' && error.code !== 'EEXIST') logCleanupError(error);
+        });
+      }
       if (scratch) {
         if (subsetFile) await fsp.unlink(subsetFile).catch(logCleanupError);
         if (donor) await fsp.unlink(donor).catch(logCleanupError);

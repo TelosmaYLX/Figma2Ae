@@ -403,7 +403,7 @@ async function checkDistributedMasks() {
 
 async function checkPanelSend() {
   const source = await fs.readFile(path.resolve(__dirname, '../photoshop/uxp/main.js'), 'utf8');
-  const {originalPsd, link} = await loadUxpModule('transfer.js', {
+  const {localDocumentPath, link} = await loadUxpModule('transfer.js', {
     photoshop: {}, uxp: {}, './selection.js': {linkedSelection}, './groupMasks.js': {}, './vectorLayers.js': {},
     './layerActions.js': {readLayerTree: async doc => doc},
   });
@@ -450,7 +450,7 @@ async function checkPanelSend() {
       };
       assert.equal(id, './transfer.js');
       return {
-        originalPsd,
+        localDocumentPath,
         link,
         selection: () => current,
         async stage() {
@@ -562,6 +562,7 @@ async function checkPanelSend() {
   await controls.send.click();
   assert.equal(copies, previousCopies + 1);
   assert.equal(sourcePosts.length, 1);
+  assert.equal(posts.at(-1).get('sourceDocument'), document.path);
 
   linkOption.checked = true;
   document.cloudDocument = true;
@@ -575,7 +576,14 @@ async function checkPanelSend() {
   await vm.runInContext('refresh()', context);
   await controls.send.click();
   assert.deepEqual(stagedPosts, [{file: file.nativePath}]);
+  assert.equal(posts.at(-1).has('sourceDocument'), false);
   assert.equal(binaryReads, previousReads);
+  document.cloudDocument = false;
+  document.path = 'C:/Design/大画布 %20.psb';
+  await vm.runInContext('refresh()', context);
+  assert.ok(linkOption.hidden);
+  await controls.send.click();
+  assert.equal(posts.at(-1).get('sourceDocument'), document.path);
 }
 
 async function checkGroupMaskStaging() {
@@ -986,7 +994,7 @@ async function checkNativeImport() {
     assert.equal(comp, imported);
     calls.push('read masks');
   }},
-  File: class File { constructor(file) { this.fsName = file; } },
+  File: class File { static encode(path) { return encodeURI(path); } constructor(uri) { this.fsName = decodeURI(uri); } },
   ImportOptions: class ImportOptions {
     constructor(file) { this.file = file; }
     canImportAs(value) { return Object.values(modes).includes(value); }

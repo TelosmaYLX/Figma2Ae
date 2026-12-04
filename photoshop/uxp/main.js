@@ -2,7 +2,7 @@
 
 const classic = typeof window !== 'undefined' && window.F2AClassicPhotoshop;
 const {entrypoints, storage} = classic || require('uxp');
-const {selection, originalPsd, link, stage} = classic || require('./transfer.js');
+const {selection, localDocumentPath, link, stage} = classic || require('./transfer.js');
 const base = 'http://localhost:7365/photoshop';
 
 const sendButton = document.getElementById('send');
@@ -35,6 +35,10 @@ function choice(options) {
   return options.find(option => option.checked).value;
 }
 
+function canLinkPsd(destination, receiver, documentPath) {
+  return destination !== 'footage' && receiver && receiver.canLinkPsd && /\.psd$/i.test(documentPath);
+}
+
 function setOptionsDisabled(disabled) {
   for (const option of [...destinationOptions, ...layerSizeOptions, linkOption, shapeOption, smartOption]) option.disabled = disabled;
 }
@@ -51,7 +55,7 @@ function updateSelection() {
   const useActiveComp = destination === 'current';
   if (destination === 'footage') layerSizeField.setAttribute('hidden', '');
   else layerSizeField.removeAttribute('hidden');
-  const canLink = destination !== 'footage' && target && target.canLinkPsd && originalPsd(current);
+  const canLink = canLinkPsd(destination, target, localDocumentPath(current));
   if (canLink) linkOption.removeAttribute('hidden');
   else linkOption.setAttribute('hidden', '');
   shapeOption.disabled = busy || !!(canLink && linkOption.checked);
@@ -96,13 +100,17 @@ sendButton.addEventListener('click', async () => {
   try {
     const current = classic ? await classic.refreshSelection() : selection();
     if (!current || !current.ids.length) throw new Error('请选择图层或组。');
-    const source = destination !== 'footage' && receiver.canLinkPsd && linkOption.checked && originalPsd(current);
+    const documentPath = localDocumentPath(current);
+    const source = linkOption.checked && canLinkPsd(destination, receiver, documentPath) && documentPath;
     const convertShapes = !source && destination !== 'footage' && shapeOption.checked;
     const endpoint = source ? '/import-source' : receiver.canCopyStagedPsd ? '/import-staged' : '/import';
     let query = endpoint + '?target=' + receiver.token +
       '&name=' + encodeURIComponent(current.name) + '&importAs=' + importAs;
     if (compId) query += '&compId=' + compId;
-    if (destination !== 'footage' && receiver.canExpandSmartObjects && smartOption.checked) query += '&expandSmartObjects=1';
+    if (destination !== 'footage' && receiver.canExpandSmartObjects && smartOption.checked) {
+      query += '&expandSmartObjects=1';
+      if (!source && documentPath) query += '&sourceDocument=' + encodeURIComponent(documentPath);
+    }
     let contentType, body;
     if (source) {
       contentType = 'application/json';
