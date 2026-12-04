@@ -1,8 +1,8 @@
 {
   "manifestVersion": 5,
   "id": "com.f2a.photoshop-to-ae",
-  "name": "F2A v1.0.16",
-  "version": "1.0.16",
+  "name": "F2A v1.0.17",
+  "version": "1.0.17",
   "main": "index.html",
   "host": [{"app": "PS", "minVersion": "23.3.0", "data": {"apiVersion": 2, "addToPluginMenu": true}}],
   "requiredPermissions": {
@@ -11,7 +11,7 @@
   "entrypoints": [{
     "type": "panel",
     "id": "photoshopToAe",
-    "label": {"default": "F2A v1.0.16"},
+    "label": {"default": "F2A v1.0.17"},
     "minimumSize": {"width": 240, "height": 240},
     "maximumSize": {"width": 2000, "height": 2000},
     "preferredDockedSize": {"width": 280, "height": 360},

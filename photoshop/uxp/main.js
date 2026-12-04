@@ -136,7 +136,7 @@ sendButton.addEventListener('click', async () => {
     const imported = (compId ? '已添加到「' : '已导入「') + (data.footage || data.composition) + '」';
     let message = convertShapes ? imported + (data.shapes ? ' · ' + data.shapes + ' 个形状' : ' · 无可转换形状') : imported;
     if (data.expanded) message += ' · 已展开 ' + data.expanded + ' 个智能对象';
-    if (data.preserved) message += ' · ' + data.preserved + ' 个保留 PS 外观';
+    if (data.preserved) message += ' · 栅格化导入 ' + data.preserved + ' 个';
     result.textContent = message;
   } catch (error) { result.textContent = error && error.message || String(error); }
   finally {

@@ -466,7 +466,7 @@ async function checkPanelSend() {
       if (pathname === '/photoshop/import-source') {
         assert.equal(options.headers['Content-Type'], 'application/json');
         sourcePosts.push({query, body: JSON.parse(options.body)});
-        return {ok: true, json: async () => ({composition: receiver.name})};
+        return {ok: true, json: async () => ({composition: receiver.name, expanded: 7, preserved: 25})};
       }
       if (pathname === '/photoshop/import-staged') {
         assert.equal(options.headers['Content-Type'], 'application/json');
@@ -496,7 +496,7 @@ async function checkPanelSend() {
   assert.equal(posts.length, 1);
   assert.equal(posts[0].get('importAs'), 'COMP_CROPPED_LAYERS');
   assert.equal(posts[0].has('compId'), false);
-  assert.match(controls.result.textContent, /已导入/);
+  assert.equal(controls.result.textContent, '已导入「组」');
 
   receiver.id = 12;
   receiver.name = '当前合成';
@@ -548,6 +548,7 @@ async function checkPanelSend() {
   assert.equal(sourcePosts[0].query.get('compId'), '12');
   assert.equal(sourcePosts[0].query.get('importAs'), 'COMP');
   assert.equal(sourcePosts[0].query.get('expandSmartObjects'), '1');
+  assert.equal(controls.result.textContent, '已添加到「当前合成」 · 已展开 7 个智能对象 · 栅格化导入 25 个');
   assert.deepEqual(sourcePosts[0].body, {file: document.path,
     selection: [{name: '其他'}, {name: '组', group: true, selected: true}]});
 
