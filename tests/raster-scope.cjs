@@ -82,6 +82,28 @@ async function check() {
   const shadow=await setup(group('page',[group('card',[solid('background'),solid('shadowed',{effects:[drop]}),solid('button')])])).run();
   assert.equal(shadow.images.length,1);assert.ok(shadow.images[0].shadow);assert.equal(shadow.ship.nodes.length,3);
 
+  const shadowGroup = group('Title shadow', [solid('Silhouette', {isMask:true}), solid('Ink')], {
+    effects:[{type:'LAYER_BLUR', radius:75}]
+  });
+  const psdShadow = await setup(group('Banner', [shadowGroup, solid('Label')])).run(true,true,true,false,{target:'psd'});
+  assert.deepEqual(psdShadow.images.map(im => im.sourceId), [shadowGroup.id]);
+  assert.deepEqual(psdShadow.ship.nodes.map(n => n.name), ['Label']);
+  assert.ok(!psdShadow.ship.containers.some(c => c.name === 'Title shadow'));
+
+  for (const blend of ['LINEAR_BURN', 'OVERLAY']) {
+    const mask = solid('Title alpha', {isMask:true});
+    const texture = image('Texture'); texture.blendMode = blend;
+    const light = solid('Highlight', {blendMode:'OVERLAY'});
+    const marked = group('*Finish', [group('Mask group', [mask, texture, light])]);
+    const title = group('Title', [solid('Base'), marked]);
+    const result = await setup(title).run(true,true,true,false,{target:'aep',precompLayers:true});
+    const wrapper = result.ship.containers.find(c => c.sourceId === marked.id);
+    assert.ok(wrapper && wrapper.collapseForBlends, 'The marked layer must blend with its backing outside the precomp');
+    assert.deepEqual(result.images.map(im => im.blend), [blend, 'OVERLAY']);
+    assert.ok(result.images.every(im => im.path.at(-1) === wrapper.id));
+    assert.ok(title.children.includes(marked) && mask.isMask && texture.blendMode === blend);
+  }
+
   // Background blur stays on its own PNG. Keep the copied backdrop and unrelated foreground
   // intact while Figma renders the node, without merging them into the exported image layer.
   const blurred=solid('底框',{effects:[{type:'BACKGROUND_BLUR',visible:true,radius:8},drop]});

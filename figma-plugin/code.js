@@ -703,7 +703,7 @@ function _shouldRasterVectorShape(n) {
     !paints.some(function (paint) { return paint.type === 'IMAGE'; });
 }
 
-function _collectRasterCandidates(root, organize, matchSourceRendering, mergedScopes) {
+function _collectRasterCandidates(root, organize, matchSourceRendering, mergedScopes, target) {
   var out = [];
   _rasterByNode = {};
   _independentMasks = {};
@@ -748,8 +748,9 @@ function _collectRasterCandidates(root, organize, matchSourceRendering, mergedSc
       }
       visibleEffects = visibleEffects.filter(function (e) { return e.type !== 'BACKGROUND_BLUR'; });
     }
-    if (_directAep && visibleEffects.length) {
-      _requireRasterOption(n, 'effects', '的' + visibleEffects.map(_effectName).join('、') + '暂不能原生写入 AEP');
+    // PSD folders cannot apply a blur or inner shadow to the composited children.
+    if ((_directAep || (target === 'psd' && _isContainer(n))) && visibleEffects.length) {
+      _requireRasterOption(n, 'effects', '的' + visibleEffects.map(_effectName).join('、') + '暂不能原生写入 ' + (target === 'psd' ? 'PSD' : 'AEP'));
       if (visibleEffects.some(function (e) { return e.type !== 'DROP_SHADOW'; })) { add(n); return; }
     }
     var allowedEffects = _webTarget ? ['DROP_SHADOW', 'INNER_SHADOW', 'LAYER_BLUR', 'BACKGROUND_BLUR'] : ['DROP_SHADOW', 'INNER_SHADOW', 'LAYER_BLUR'];
@@ -1838,6 +1839,7 @@ function _wrapSingleLayers(root, organize, realContainerIds, shapes, texts, imag
     for (var ii = 0; ii < g.items.length; ii++) {
       var entry = g.items[ii], row = entry.row;
       if (entry.kind === 'image') {
+        if (row.rasterPass && row.rasterNode === ownerNode) continue; // Masked passes fit their owner's render bounds.
         if (row.rasterPass && row.rasterPass.keep && row.rasterPass.keep.length) includeBox(_unionNodesBounds(row.rasterPass.keep));
         else if (row.rasterNode && !row.fillOnly) includeBox(_freshNodeBounds(row.rasterNode, true));
         else if (typeof row.x === 'number' && typeof row.y === 'number')
@@ -1878,7 +1880,8 @@ function _wrapSingleLayers(root, organize, realContainerIds, shapes, texts, imag
     var firstBlend = normBlend(realItems[0].row.blend);
     var sameBlend = realItems.every(function (entry) { return normBlend(entry.row.blend) === firstBlend; });
     var outerBlend = 'PASS_THROUGH';
-    if (sameBlend) {
+    // Several passes using the same blend each need to see the result below them.
+    if (sameBlend && !(realItems.length > 1 && firstBlend !== 'NORMAL' && primary.row.rasterPass)) {
       outerBlend = firstBlend;
       for (ii = 0; ii < g.items.length; ii++) g.items[ii].row.blend = 'NORMAL';
     }
@@ -2123,9 +2126,9 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
     _subtreeFlagsByNode = {};
     var blendBake = _mergeBlends ? await _bakeBlendStacks(node, !!organize) : { images: [], stats: null };
     var matchSourceRendering = options.matchSourceRendering === true;
-    var rasterCandidates = _collectRasterCandidates(node, !!organize, matchSourceRendering, mergedScopes);
+    var rasterCandidates = _collectRasterCandidates(node, !!organize, matchSourceRendering, mergedScopes, options.target);
     var shadowImages = _rasterOptions.effects ? await _bakeEditableShadows(node, !!organize) : [];
-    if (shadowImages.length) rasterCandidates = _collectRasterCandidates(node, !!organize, matchSourceRendering, mergedScopes);
+    if (shadowImages.length) rasterCandidates = _collectRasterCandidates(node, !!organize, matchSourceRendering, mergedScopes, options.target);
     var maskImages = await _bakeIndependentMasks(node, !!organize);
     var rasterFillByNode = {};
     rasterCandidates.forEach(function (candidate) { if (candidate.fillOnly) rasterFillByNode[candidate.node.id] = true; });
@@ -2145,12 +2148,13 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
     for (var rci = 0; rci < rasterCandidates.length; rci++) {
       var candidate = rasterCandidates[rci], rn = candidate.node;
       if (candidate.fillOnly) { images = images.concat(_collectFillImages(candidate, node, !!organize)); continue; }
-      var passes = _rasterWhole(rn) || mergedScopes[rn.id] ? [{}] : _rasterBlendPasses(rn, candidate.members);
+      // A marked pass-through group may still blend with artwork outside its PNG.
+      var passes = mergedScopes[rn.id] ? [{}] : _rasterBlendPasses(rn, candidate.members);
       for (var rpi = 0; rpi < passes.length; rpi++) {
         var rim = _rasterMeta(rn, node, !!organize), pass = passes[rpi];
         if (pass.atoms) {
           rim.rasterPass = pass;
-          rim._ownerId = null;
+          if (!_rasterWhole(rn)) rim._ownerId = null;
           rim._layerName = (rpi === 0 ? rn.name : pass.keep[0].name);
           rim.name = rim._layerName.replace(/[^A-Za-z0-9_\-\u4e00-\u9fa5]+/g, '_');
           rim.z = _zOf(pass.keep[0]);
