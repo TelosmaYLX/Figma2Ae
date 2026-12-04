@@ -26,7 +26,6 @@
     .field { display: flex; flex-direction: column; margin-bottom: 8px; }
     .field:last-child { margin-bottom: 0; }
     .field[hidden] { display: none; }
-    .field sp-checkbox[hidden] { display: none; }
     .status-text, .radio-options { font-size: var(--uxp-host-font-size, 14px); }
     .radio-options { display: flex; flex-wrap: wrap; }
     .radio-options label { display: flex; align-items: center; flex: 0 0 auto; margin: 0 8px 4px 0; }
@@ -53,18 +52,17 @@
       <div class="field">
         <sp-body id="destination-label">导入到</sp-body>
         <div id="destination" class="radio-options" role="radiogroup" aria-labelledby="destination-label">
-          <label><input type="radio" name="destination" value="current" checked>当前合成</label>
-          <label><input type="radio" name="destination" value="new">新建合成</label>
+          <label><input type="radio" name="destination" value="new" checked>新建合成</label>
+          <label><input type="radio" name="destination" value="current">当前合成</label>
           <label><input type="radio" name="destination" value="footage">项目面板</label>
         </div>
       </div>
       <div class="field" id="layer-size-field">
         <sp-body id="layer-size-label">图层尺寸</sp-body>
         <div id="layer-size" class="radio-options" role="radiogroup" aria-labelledby="layer-size-label">
-          <label><input type="radio" name="layer-size" value="COMP_CROPPED_LAYERS" checked>保留图层大小</label>
-          <label><input type="radio" name="layer-size" value="COMP">PSD 画布大小</label>
+          <label><input type="radio" name="layer-size" value="COMP" checked>画布大小</label>
+          <label><input type="radio" name="layer-size" value="COMP_CROPPED_LAYERS">保留图层大小</label>
         </div>
-        <sp-checkbox id="link-source" checked hidden>链接原 PSD</sp-checkbox>
         <sp-checkbox id="expand-smart-objects">展开智能对象</sp-checkbox>
         <sp-checkbox id="convert-shapes">矢量转为形状图层</sp-checkbox>
       </div>

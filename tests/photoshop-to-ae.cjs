@@ -413,22 +413,31 @@ async function checkPanelSend() {
   let current;
   let copies = 0;
   const controls = {};
-  for (const id of ['send', 'target', 'selection', 'result', 'layer-size-field', 'link-source', 'convert-shapes', 'expand-smart-objects']) {
+  for (const id of ['send', 'target', 'selection', 'result', 'layer-size-field', 'convert-shapes', 'expand-smart-objects']) {
     controls[id] = {
       addEventListener(event, handler) { this[event] = handler; },
       setAttribute(name) { this[name] = true; },
       removeAttribute(name) { this[name] = false; },
     };
   }
-  const linkOption = controls['link-source'];
-  linkOption.checked = true;
-  function radios(...values) {
-    return values.map((value, index) => ({value, checked: index === 0,
-      addEventListener(event, handler) { this[event] = handler; },
-    }));
+  const [uxpHtml, cepHtml] = await Promise.all(['uxp', 'cep'].map(host =>
+    fs.readFile(path.resolve(__dirname, '../photoshop', host, 'index.html'), 'utf8')));
+  function radios(html, group) {
+    const inputs = html.matchAll(/<input type="radio" name="([^"]+)" value="([^"]+)"([^>]*)>([^<]+)/g);
+    return Array.from(inputs).filter(([, name]) => name === group)
+      .map(([, , value, attributes, label]) => ({value, checked: /\bchecked\b/.test(attributes), label}));
   }
-  const destinations = radios('current', 'new', 'footage');
-  const sizes = radios('COMP_CROPPED_LAYERS', 'COMP');
+  const destinations = radios(uxpHtml, 'destination'), sizes = radios(uxpHtml, 'layer-size');
+  assert.deepEqual(destinations, radios(cepHtml, 'destination'));
+  assert.deepEqual(sizes, radios(cepHtml, 'size'));
+  assert.deepEqual(destinations.map(option => option.label), ['新建合成', '当前合成', '项目面板']);
+  assert.deepEqual(sizes.map(option => option.label), ['画布大小', '保留图层大小']);
+  const allRadios = [...destinations, ...sizes];
+  assert.deepEqual(allRadios.filter(option => option.checked).map(option => option.value), ['new', 'COMP']);
+  for (const html of [uxpHtml, cepHtml]) assert.doesNotMatch(html, /link-source|链接原\s*PSD/);
+  for (const option of allRadios) {
+    option.addEventListener = function (event, handler) { this[event] = handler; };
+  }
   function choose(options, value) {
     for (const option of options) option.checked = option.value === value;
     options.find(option => option.checked).change?.();
@@ -454,7 +463,7 @@ async function checkPanelSend() {
         link,
         selection: () => current,
         async stage() {
-          assert.ok([...destinations, ...sizes, linkOption, controls['convert-shapes']].every(option => option.disabled));
+          assert.ok([...allRadios, controls['convert-shapes'], controls['expand-smart-objects']].every(option => option.disabled));
           if (stagingError) throw stagingError;
           return '';
         },
@@ -488,26 +497,25 @@ async function checkPanelSend() {
   assert.equal(posts.length, 0);
   current = {ids: [1], groupCount: 1, name: '组'};
   await vm.runInContext('refresh()', context);
-  assert.equal(controls.send.disabled, true);
-  choose(destinations, 'new');
   assert.equal(controls.selection.textContent, '已选 1 个组');
   assert.equal(controls.send.disabled, false);
   await controls.send.click();
   assert.equal(posts.length, 1);
-  assert.equal(posts[0].get('importAs'), 'COMP_CROPPED_LAYERS');
+  assert.equal(posts[0].get('importAs'), 'COMP');
   assert.equal(posts[0].has('compId'), false);
   assert.equal(controls.result.textContent, '已导入「组」');
 
+  choose(destinations, 'current');
+  assert.equal(controls.send.disabled, true);
   receiver.id = 12;
   receiver.name = '当前合成';
   await vm.runInContext('refresh()', context);
-  choose(destinations, 'current');
-  choose(sizes, 'COMP');
+  choose(sizes, 'COMP_CROPPED_LAYERS');
   assert.match(controls.target.textContent, /目标合成/);
   await controls.send.click();
   assert.equal(posts.length, 2);
   assert.equal(posts[1].get('compId'), '12');
-  assert.equal(posts[1].get('importAs'), 'COMP');
+  assert.equal(posts[1].get('importAs'), 'COMP_CROPPED_LAYERS');
   assert.match(controls.result.textContent, /已添加到/);
 
   choose(destinations, 'footage');
@@ -518,60 +526,63 @@ async function checkPanelSend() {
   assert.equal(posts[2].has('compId'), false);
   choose(destinations, 'new');
   assert.equal(controls['layer-size-field'].hidden, false);
-  assert.equal(sizes.find(option => option.checked).value, 'COMP');
+  assert.equal(sizes.find(option => option.checked).value, 'COMP_CROPPED_LAYERS');
 
   stagingError = 'Error: Invalid target for move.';
   await controls.send.click();
   assert.equal(controls.result.textContent, stagingError);
   assert.equal(controls.send.disabled, false);
-  assert.ok([...destinations, ...sizes, linkOption, controls['convert-shapes']].every(option => !option.disabled));
+  assert.ok([...allRadios, controls['convert-shapes']].every(option => !option.disabled));
   assert.equal(posts.length, 3);
 
   const document = {name: '原稿.psd', path: 'C:/Design/原稿.psd', saved: true,
     layers: [{id: 2, kind: 'pixel', name: '其他'}, {id: 1, kind: 'group', name: '组'}]};
   current.document = document;
   await vm.runInContext('refresh()', context);
-  assert.equal(linkOption.hidden, true); // Older AE panels still accept the staged copy.
+  assert.equal(controls['convert-shapes'].disabled, false);
 
   stagingError = null;
   receiver.canLinkPsd = true;
   receiver.canExpandSmartObjects = true;
   controls['expand-smart-objects'].checked = true;
   await vm.runInContext('refresh()', context);
-  choose(destinations, 'current');
-  assert.equal(linkOption.hidden, false);
+  choose(sizes, 'COMP');
   assert.equal(controls['convert-shapes'].disabled, true);
   const previousCopies = copies;
   await controls.send.click();
   assert.equal(copies, previousCopies);
   assert.equal(sourcePosts.length, 1);
-  assert.equal(sourcePosts[0].query.get('compId'), '12');
+  assert.equal(sourcePosts[0].query.has('compId'), false);
   assert.equal(sourcePosts[0].query.get('importAs'), 'COMP');
   assert.equal(sourcePosts[0].query.get('expandSmartObjects'), '1');
-  assert.equal(controls.result.textContent, '已添加到「当前合成」 · 已展开 7 个智能对象 · 栅格化导入 25 个');
   assert.deepEqual(sourcePosts[0].body, {file: document.path,
     selection: [{name: '其他'}, {name: '组', group: true, selected: true}]});
 
+  choose(destinations, 'current');
+  await controls.send.click();
+  assert.equal(sourcePosts.length, 2);
+  assert.equal(sourcePosts[1].query.get('compId'), '12');
+  assert.equal(controls.result.textContent, '已添加到「当前合成」 · 已展开 7 个智能对象 · 栅格化导入 25 个');
   document.saved = false;
   await controls.send.click();
   assert.equal(controls.result.textContent, '请先保存 PSD。');
-  assert.equal(sourcePosts.length, 1);
+  assert.equal(sourcePosts.length, 2);
   assert.equal(copies, previousCopies);
-  linkOption.checked = false;
-  linkOption.change();
+  receiver.canLinkPsd = false; // Older AE panels still accept the staged copy.
+  await vm.runInContext('refresh()', context);
   assert.equal(controls['convert-shapes'].disabled, false);
   await controls.send.click();
   assert.equal(copies, previousCopies + 1);
-  assert.equal(sourcePosts.length, 1);
+  assert.equal(sourcePosts.length, 2);
   assert.equal(posts.at(-1).get('sourceDocument'), document.path);
 
-  linkOption.checked = true;
+  receiver.canLinkPsd = true;
   document.cloudDocument = true;
   choose(destinations, 'new');
-  assert.equal(linkOption.hidden, true);
+  assert.equal(controls['convert-shapes'].disabled, false);
   await controls.send.click();
   assert.equal(copies, previousCopies + 2);
-  assert.equal(sourcePosts.length, 1);
+  assert.equal(sourcePosts.length, 2);
   receiver.canCopyStagedPsd = true;
   const previousReads = binaryReads;
   await vm.runInContext('refresh()', context);
@@ -582,9 +593,16 @@ async function checkPanelSend() {
   document.cloudDocument = false;
   document.path = 'C:/Design/大画布 %20.psb';
   await vm.runInContext('refresh()', context);
-  assert.ok(linkOption.hidden);
+  assert.equal(controls['convert-shapes'].disabled, false);
   await controls.send.click();
   assert.equal(posts.at(-1).get('sourceDocument'), document.path);
+
+  document.path = 'C:/Design/原稿.psd';
+  document.saved = true;
+  choose(destinations, 'footage');
+  await controls.send.click();
+  assert.equal(posts.at(-1).get('importAs'), 'FOOTAGE');
+  assert.equal(sourcePosts.length, 2);
 }
 
 async function checkGroupMaskStaging() {

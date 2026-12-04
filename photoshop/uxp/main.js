@@ -12,7 +12,6 @@ const result = document.getElementById('result');
 const destinationOptions = Array.from(document.querySelectorAll('#destination input'));
 const layerSizeField = document.getElementById('layer-size-field');
 const layerSizeOptions = Array.from(document.querySelectorAll('#layer-size input'));
-const linkOption = document.getElementById('link-source');
 const shapeOption = document.getElementById('convert-shapes');
 const smartOption = document.getElementById('expand-smart-objects');
 let timer;
@@ -40,7 +39,7 @@ function canLinkPsd(destination, receiver, documentPath) {
 }
 
 function setOptionsDisabled(disabled) {
-  for (const option of [...destinationOptions, ...layerSizeOptions, linkOption, shapeOption, smartOption]) option.disabled = disabled;
+  for (const option of [...destinationOptions, ...layerSizeOptions, shapeOption, smartOption]) option.disabled = disabled;
 }
 
 function updateSelection() {
@@ -55,10 +54,7 @@ function updateSelection() {
   const useActiveComp = destination === 'current';
   if (destination === 'footage') layerSizeField.setAttribute('hidden', '');
   else layerSizeField.removeAttribute('hidden');
-  const canLink = canLinkPsd(destination, target, localDocumentPath(current));
-  if (canLink) linkOption.removeAttribute('hidden');
-  else linkOption.setAttribute('hidden', '');
-  shapeOption.disabled = busy || !!(canLink && linkOption.checked);
+  shapeOption.disabled = busy || !!canLinkPsd(destination, target, localDocumentPath(current));
   smartOption.disabled = busy || !target || !target.canExpandSmartObjects;
   if (target) {
     targetLabel.textContent = !useActiveComp ? 'AE 已连接' :
@@ -86,7 +82,6 @@ async function refresh() {
 }
 
 for (const option of destinationOptions) option.addEventListener('change', updateSelection);
-linkOption.addEventListener('change', updateSelection);
 sendButton.addEventListener('click', async () => {
   if (busy || sendButton.disabled) return;
   const receiver = target;
@@ -101,7 +96,7 @@ sendButton.addEventListener('click', async () => {
     const current = classic ? await classic.refreshSelection() : selection();
     if (!current || !current.ids.length) throw new Error('请选择图层或组。');
     const documentPath = localDocumentPath(current);
-    const source = linkOption.checked && canLinkPsd(destination, receiver, documentPath) && documentPath;
+    const source = canLinkPsd(destination, receiver, documentPath) && documentPath;
     const convertShapes = !source && destination !== 'footage' && shapeOption.checked;
     const endpoint = source ? '/import-source' : receiver.canCopyStagedPsd ? '/import-staged' : '/import';
     let query = endpoint + '?target=' + receiver.token +

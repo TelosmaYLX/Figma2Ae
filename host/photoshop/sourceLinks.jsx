@@ -72,7 +72,7 @@ var F2APhotoshopSourceLinks = (function () {
             // AE localizes the special PSD Background layer. Match it by stack position.
             if (!layer || (!entry.background && layer.name !== entry.name) ||
                 ((layer.source instanceof CompItem) !== !!(entry.group || entry.clipping))) {
-                throw Error('AE 无法匹配图层「' + entry.name + '」。请取消链接原 PSD 后重试。');
+                throw Error('AE 无法匹配图层「' + entry.name + '」。');
             }
             if (entry.clipping) collectClipping(layer, entry.clipping, comp, selected);
             else if (entry.selected) selected.push({layer: layer, comp: comp});

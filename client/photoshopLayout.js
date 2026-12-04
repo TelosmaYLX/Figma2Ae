@@ -221,7 +221,7 @@ function planLayout(layout, selection, expandSmartObjects) {
       const a = step(original, ++originalIndex, base);
       const members = entry && entry.clipping;
       if (include && entry && (!members || members.length !== clips.length + 1)) {
-        throw Error('PSD 剪贴结构与选区不一致。请取消链接原 PSD 后重试。');
+        throw Error('PSD 剪贴结构与选区不一致。');
       }
       let bottom = clips.length;
       if (!base.children) while (bottom && !clips[bottom - 1].children) bottom--;
@@ -266,7 +266,7 @@ function planLayout(layout, selection, expandSmartObjects) {
         independent: independent(base) && clips.every(clip => independent(clip)), gray: base.sourceGray});
     }
     if (scope && selectionIndex !== scope.length) {
-      throw Error('PSD 图层结构与选区不一致。请取消链接原 PSD 后重试。');
+      throw Error('PSD 图层结构与选区不一致。');
     }
     return retained;
   }

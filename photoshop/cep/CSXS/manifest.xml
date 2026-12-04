@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<ExtensionManifest Version="7.0" ExtensionBundleId="com.f2a.photoshop-classic" ExtensionBundleVersion="1.0.17" ExtensionBundleName="F2A">
-  <ExtensionList><Extension Id="com.f2a.photoshop-classic.panel" Version="1.0.17"/></ExtensionList>
+<ExtensionManifest Version="7.0" ExtensionBundleId="com.f2a.photoshop-classic" ExtensionBundleVersion="1.0.18" ExtensionBundleName="F2A">
+  <ExtensionList><Extension Id="com.f2a.photoshop-classic.panel" Version="1.0.18"/></ExtensionList>
   <ExecutionEnvironment>
     <HostList>
       <Host Name="PHXS" Version="[20.0,23.2.99]"/>
@@ -16,7 +16,7 @@
       <CEFCommandLine><Parameter>--enable-nodejs</Parameter><Parameter>--mixed-context</Parameter></CEFCommandLine>
     </Resources>
     <Lifecycle><AutoVisible>true</AutoVisible></Lifecycle>
-    <UI><Type>Panel</Type><Menu>F2A v1.0.17</Menu><Geometry>
+    <UI><Type>Panel</Type><Menu>F2A v1.0.18</Menu><Geometry>
       <Size><Width>280</Width><Height>360</Height></Size>
       <MinSize><Width>240</Width><Height>240</Height></MinSize>
     </Geometry></UI>
