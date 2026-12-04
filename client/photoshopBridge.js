@@ -8,6 +8,7 @@ var crypto = require('crypto');
 var URL = require('url').URL;
 var filename = require('../host/figma/aeFilename.js');
 var photoshopLayout = require('./photoshopLayout.js');
+var smartObjects = require('./photoshopSmartObjects.js');
 
 function send(res, status, value) {
   res.writeHead(status, {'Content-Type': 'application/json; charset=utf-8'});
@@ -76,7 +77,13 @@ async function readSource(req, linked) {
 }
 
 function create(options) {
-  var busy = false;
+  var busy = false, syncing;
+  var links = smartObjects.linkedSources();
+  function photoshopFolder(projectFile) {
+    var base = projectFile ? path.join(path.dirname(projectFile), 'Assets') :
+      (options.imageFolder() || path.join(process.env.LOCALAPPDATA || os.homedir(), 'F2A', 'Assets'));
+    return path.join(base, 'Photoshop');
+  }
   function loadScript(file) {
     return '$.evalFile(new File(' + options.literal(path.join(options.extension, file).replace(/\\/g, '/')) + ')); ';
   }
@@ -86,11 +93,13 @@ function create(options) {
   var groupMasks = loadScript('host/photoshop/groupMasks.jsx');
   var sourceLinks = loadScript('host/photoshop/sourceLinks.jsx');
   var layoutScript = loadScript('host/photoshop/layerLayout.jsx');
+  var smartScript = loadScript('host/photoshop/smartObjects.jsx');
   function evaluate(call, expected, job) {
     return new Promise(function (resolve, reject) {
       var scripts = job ? (job.shapeFile ? shapes : '') + (job.groupMaskTag ? groupMasks : '') +
-        (job.selection ? sourceLinks : '') + (job.layout || job.groupMaskTag ? layoutScript : '') : '';
-      options.evaluate(host + scripts + 'F2APhotoshop.' + call, function (output) {
+        (job.selection ? sourceLinks : '') + (job.layout || job.groupMaskTag ? layoutScript : '') +
+        (job.smartObjects ? smartScript : '') : '';
+      options.evaluate(host + scripts + call, function (output) {
         try {
           var fields = String(output || '').split('\t');
           if (fields[0] === 'error') throw new Error(decodeURIComponent(fields[1]));
@@ -102,9 +111,9 @@ function create(options) {
   }
 
   async function target() {
-    var fields = await evaluate('target()', 'target');
+    var fields = await evaluate('F2APhotoshop.target()', 'target');
     return {id: Number(fields[1]), name: decodeURIComponent(fields[2]), projectFile: decodeURIComponent(fields[3]),
-      canRelinkLayers: fields[4] === '1'};
+      canRelinkLayers: fields[4] === '1', numItems: Number(fields[5]) || 0};
   }
 
   async function receive(req, url, sourceKind) {
@@ -127,6 +136,7 @@ function create(options) {
     if (importAs === null) importAs = 'COMP_CROPPED_LAYERS';
     if (IMPORT_MODES.indexOf(importAs) === -1 || (linked && importAs === 'FOOTAGE')) throw new Error('PSD 导入方式无效。');
     var convertShapes = !linked && importAs !== 'FOOTAGE' && url.searchParams.get('convertShapes') === '1';
+    var expandSmart = importAs !== 'FOOTAGE' && url.searchParams.get('expandSmartObjects') === '1';
     var groupMaskTag = !linked && importAs !== 'FOOTAGE' && url.searchParams.get('groupMaskTag');
     if (groupMaskTag && !/^F2A_Mask_[1-9][0-9]{0,5}_[a-z0-9]{1,40}$/.test(groupMaskTag)) {
       throw new Error('Photoshop 组蒙版数据无效。');
@@ -140,16 +150,16 @@ function create(options) {
     var assetName = filename(name, 'Photoshop', 100);
     busy = true;
     var scratch, shapeFile, assetDir, asset, donor, subsetFile, maskFile, keepMasks, retained = false;
+    var transfer = {files: []}, keptFiles = [], extracted, linkManifest;
     try {
+      if (syncing) await syncing;
       var destination = await target();
       var projectFile = destination.projectFile;
       if (targetToken(projectFile) !== token) throw new Error('AE 项目已切换，请重新发送。');
       if (useActiveComp && destination.id !== compId) {
         throw new Error('AE 当前合成已切换，请重新发送。');
       }
-      var base = projectFile ? path.join(path.dirname(projectFile), 'Assets') :
-        (options.imageFolder() || path.join(process.env.LOCALAPPDATA || os.homedir(), 'F2A', 'Assets'));
-      var folder = path.join(base, 'Photoshop');
+      var folder = photoshopFolder(projectFile);
       async function assetDirectory() {
         if (!assetDir) {
           await fsp.mkdir(folder, {recursive: true});
@@ -185,7 +195,15 @@ function create(options) {
       if (groupMaskTag) job.groupMaskTag = groupMaskTag;
       if (importAs !== 'FOOTAGE') {
         var layout = await photoshopLayout.readLayout(job.file, linked && destination.canRelinkLayers);
-        var plan = layout && photoshopLayout.planLayout(layout, job.selection);
+        var plan = layout && photoshopLayout.planLayout(layout, job.selection, expandSmart);
+        if (plan && plan.smartObjects.length) {
+          var sourceStamp = linked && smartObjects.stamp(await fsp.stat(job.file));
+          extracted = await smartObjects.extract(job.file, plan.smartObjects, assetDirectory, transfer);
+          job.smartObjects = extracted.job;
+          if (linked && extracted.bindings.length) linkManifest = await links.register(transfer.directory, {
+            source: job.file, stamp: sourceStamp, dependencies: extracted.dependencies, assets: extracted.bindings,
+          });
+        }
         if (plan && plan.selection) job.selection = plan.selection;
         if (plan && (plan.stacks.length || plan.masks.length || plan.ranges.length)) {
           job.layout = {stacks: plan.stacks, ranges: plan.ranges, masks: []};
@@ -224,18 +242,28 @@ function create(options) {
           job.shapeFile = shapeFile;
         }
       }
-      var result = await evaluate('receive(' + options.literal(job) + ')', 'ok', job);
+      var result = await evaluate('F2APhotoshop.receive(' + options.literal(job) + ')', 'ok', job);
       retained = true;
       keepMasks = Number(result[5]) > 0;
       var importedName = decodeURIComponent(result[1]);
       if (result[2] === 'footage') return {ok: true, footage: importedName, mode: 'footage'};
       var reply = {ok: true, composition: importedName, mode: 'layers', layers: Number(result[3])};
       if (convertShapes) reply.shapes = Number(result[4]) || 0;
+      if (extracted) {
+        reply.expanded = Number(result[6]) || 0;
+        reply.preserved = Number(result[7]) || 0;
+        keptFiles = result[8] ? result[8].split(',').map(Number) : [];
+      }
       return reply;
     } finally {
+      if (linkManifest && !keptFiles.length) await fsp.unlink(linkManifest).catch(logCleanupError);
+      for (var i = 0; i < transfer.files.length; i++) {
+        if (keptFiles.indexOf(i) === -1) await fsp.unlink(transfer.files[i]).catch(logCleanupError);
+      }
+      if (transfer.directory && !keptFiles.length) await fsp.rmdir(transfer.directory).catch(logCleanupError);
       if (asset && !retained) await fsp.unlink(asset).catch(logCleanupError);
       if (maskFile && !keepMasks) await fsp.unlink(maskFile).catch(logCleanupError);
-      if (assetDir && !(asset && retained) && !keepMasks) await fsp.rmdir(assetDir).catch(logCleanupError);
+      if (assetDir && !(asset && retained) && !keepMasks && !keptFiles.length) await fsp.rmdir(assetDir).catch(logCleanupError);
       if (scratch) {
         if (subsetFile) await fsp.unlink(subsetFile).catch(logCleanupError);
         if (donor) await fsp.unlink(donor).catch(logCleanupError);
@@ -260,9 +288,24 @@ function create(options) {
       if (req.headers['x-f2a-photoshop'] !== '1') { send(res, 403, {error: '请从 Photoshop 的 F2A 面板发送。'}); return; }
       if (req.method === 'GET' && url.pathname === '/photoshop/target') {
         var destination = await target();
+        if (!busy && !syncing) {
+          var projectFile = destination.projectFile;
+          var key = projectFile + '\t' + destination.numItems;
+          syncing = links.refresh(key, async () => {
+            if (!destination.numItems) return [];
+            var dirs = await evaluate('F2APhotoshopSmartObjects.directories(' + options.literal(projectFile) + ')',
+              'folders', {smartObjects: true});
+            return dirs.slice(1).map(decodeURIComponent);
+          }, files => evaluate('F2APhotoshopSmartObjects.reload(' +
+            options.literal(projectFile) + ',' + options.literal(files) + ')', 'ok', {smartObjects: true}))
+            .then(() => { syncing = null; }, error => {
+              syncing = null;
+              console.warn('[Photoshop smart object refresh]', error.message);
+            });
+        }
         send(res, 200, {id: destination.id, name: destination.name, token: targetToken(destination.projectFile),
           importModes: IMPORT_MODES, canTargetComp: true, canConvertShapes: true, canPreserveGroupMasks: true,
-          canReadGroupMasks: true, canLinkPsd: true, canCopyStagedPsd: true});
+          canReadGroupMasks: true, canLinkPsd: true, canCopyStagedPsd: true, canExpandSmartObjects: true});
       } else if (req.method === 'POST' && url.pathname === '/photoshop/import') {
         send(res, 200, await receive(req, url));
       } else if (req.method === 'POST' && url.pathname === '/photoshop/import-source') {

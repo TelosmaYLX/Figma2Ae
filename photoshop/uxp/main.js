@@ -14,6 +14,7 @@ const layerSizeField = document.getElementById('layer-size-field');
 const layerSizeOptions = Array.from(document.querySelectorAll('#layer-size input'));
 const linkOption = document.getElementById('link-source');
 const shapeOption = document.getElementById('convert-shapes');
+const smartOption = document.getElementById('expand-smart-objects');
 let timer;
 let busy = false;
 let refreshing = false;
@@ -35,7 +36,7 @@ function choice(options) {
 }
 
 function setOptionsDisabled(disabled) {
-  for (const option of [...destinationOptions, ...layerSizeOptions, linkOption, shapeOption]) option.disabled = disabled;
+  for (const option of [...destinationOptions, ...layerSizeOptions, linkOption, shapeOption, smartOption]) option.disabled = disabled;
 }
 
 function updateSelection() {
@@ -54,6 +55,7 @@ function updateSelection() {
   if (canLink) linkOption.removeAttribute('hidden');
   else linkOption.setAttribute('hidden', '');
   shapeOption.disabled = busy || !!(canLink && linkOption.checked);
+  smartOption.disabled = busy || !target || !target.canExpandSmartObjects;
   if (target) {
     targetLabel.textContent = !useActiveComp ? 'AE 已连接' :
       target.id ? '目标合成「' + target.name + '」' : '请在 AE 打开目标合成。';
@@ -100,6 +102,7 @@ sendButton.addEventListener('click', async () => {
     let query = endpoint + '?target=' + receiver.token +
       '&name=' + encodeURIComponent(current.name) + '&importAs=' + importAs;
     if (compId) query += '&compId=' + compId;
+    if (destination !== 'footage' && receiver.canExpandSmartObjects && smartOption.checked) query += '&expandSmartObjects=1';
     let contentType, body;
     if (source) {
       contentType = 'application/json';
@@ -123,7 +126,10 @@ sendButton.addEventListener('click', async () => {
       method: 'POST', headers: {'Content-Type': contentType}, body,
     });
     const imported = (compId ? '已添加到「' : '已导入「') + (data.footage || data.composition) + '」';
-    result.textContent = convertShapes ? imported + (data.shapes ? ' · ' + data.shapes + ' 个形状' : ' · 无可转换形状') : imported;
+    let message = convertShapes ? imported + (data.shapes ? ' · ' + data.shapes + ' 个形状' : ' · 无可转换形状') : imported;
+    if (data.expanded) message += ' · 已展开 ' + data.expanded + ' 个智能对象';
+    if (data.preserved) message += ' · ' + data.preserved + ' 个保留 PS 外观';
+    result.textContent = message;
   } catch (error) { result.textContent = error && error.message || String(error); }
   finally {
     if (file) await file.delete().catch(() => {});

@@ -1,0 +1,129 @@
+/* Match placed layers while the native PSD tree is intact. Selection and
+   clipping can subsequently move/copy layers; their footage IDs survive. */
+var F2APhotoshopSmartObjects = (function () {
+    function capture(comp, instances) {
+        var sources = {}, missed = 0;
+        for (var i = 0; i < instances.length; i++) {
+            var spec = instances[i], owner = comp, layer, offset = [0, 0];
+            for (var j = 0; j < spec.path.length; j++) {
+                var step = spec.path[j];
+                layer = owner instanceof CompItem && step[0] <= owner.numLayers && owner.layer(step[0]);
+                if (!layer || (!step[2] && layer.name !== step[1])) { layer = null; break; }
+                owner = layer.source;
+                if (j + 1 < spec.path.length) {
+                    var pos = layer.position.value, anchor = layer.anchorPoint.value;
+                    offset[0] += pos[0] - anchor[0];
+                    offset[1] += pos[1] - anchor[1];
+                }
+            }
+            if (layer && layer.source instanceof FootageItem) sources[layer.source.id] = {spec: spec, offset: offset};
+            else missed++;
+        }
+        return {sources: sources, missed: missed};
+    }
+
+    function apply(comp, captured, job) {
+        var resources = job.resources, imported = {}, used = {}, count = 0, skipped = job.skipped;
+        function getSource(index, folder) {
+            if (imported.hasOwnProperty(index)) return imported[index];
+            var asset = resources[index], item = null;
+            try {
+                var options = new ImportOptions(new File(File.encode(asset.file.replace(/\\/g, '/'))));
+                options.sequence = false;
+                options.importAs = asset.layered && options.canImportAs(ImportAsType.COMP_CROPPED_LAYERS) ?
+                    ImportAsType.COMP_CROPPED_LAYERS : ImportAsType.FOOTAGE;
+                item = app.project.importFile(options);
+            } catch (error) { /* The native PSD layer retains the Photoshop rendering. */ }
+            imported[index] = item;
+            if (item) {
+                item.parentFolder = folder;
+                item.name = asset.name;
+            }
+            return item;
+        }
+        function replace(layer, record, root) {
+            var spec = record.spec, masks = layer.property('ADBE Mask Parade');
+            if (masks.numProperties > (spec.mask ? 1 : 0)) return false;
+            var source = getSource(spec.resource, layer.source.parentFolder);
+            if (!source || Math.abs(source.width - spec.width) > 0.01 ||
+                Math.abs(source.height - spec.height) > 0.01 || source.pixelAspect !== 1) return false;
+            var locked = layer.locked, name = layer.name, end = layer.outPoint;
+            if (locked) layer.locked = false;
+            try {
+                layer.replaceSource(source, false);
+                layer.name = name;
+                layer.outPoint = end;
+                var offset = layer.containingComp.id === root.id ? [0, 0] : record.offset;
+                layer.anchorPoint.setValue([source.width / 2, source.height / 2]);
+                layer.scale.setValue(spec.scale);
+                layer.rotation.setValue(spec.rotation);
+                layer.position.setValue([spec.position[0] - offset[0], spec.position[1] - offset[1]]);
+                if (spec.mask) {
+                    var mask = masks.numProperties ? masks(1) : masks.addProperty('ADBE Mask Atom');
+                    var shape = new Shape();
+                    shape.vertices = spec.mask.vertices;
+                    shape.inTangents = spec.mask.inTangents;
+                    shape.outTangents = spec.mask.outTangents;
+                    shape.closed = true;
+                    mask.maskMode = MaskMode.ADD;
+                    mask.inverted = spec.mask.inverted;
+                    mask.property('ADBE Mask Shape').setValue(shape);
+                }
+                var children = resources[spec.resource].children;
+                if (!used[spec.resource] && children && source instanceof CompItem) {
+                    skipped += children.skipped;
+                    expand(source, capture(source, children.instances));
+                }
+                used[spec.resource] = true;
+            } finally { if (locked) layer.locked = true; }
+            return true;
+        }
+        function expand(root, matched) {
+            var seen = {};
+            skipped += matched.missed;
+            function visit(c) {
+                if (seen[c.id]) return;
+                seen[c.id] = true;
+                for (var i = 1; i <= c.numLayers; i++) {
+                    var layer = c.layer(i), s = layer.source;
+                    if (s instanceof CompItem) visit(s);
+                    else if (s && matched.sources[s.id]) {
+                        if (replace(layer, matched.sources[s.id], root)) count++;
+                        else skipped++;
+                    }
+                }
+            }
+            visit(root);
+        }
+        expand(comp, captured);
+        var files = [];
+        for (var i = 0; i < resources.length; i++) if (used[i]) files.push(i);
+        return [count, skipped, files.join(',')];
+    }
+
+    function directories(projectFile) {
+        var project = app.project, seen = {}, paths = ['folders'];
+        if (!project || (project.file ? project.file.fsName : '') !== projectFile) return 'error\t' + encodeURIComponent('AE 项目已切换。');
+        for (var i = 1; i <= project.numItems; i++) {
+            var item = project.item(i);
+            if (!(item instanceof FootageItem) || !item.file) continue;
+            var dir = item.file.parent;
+            if (dir.displayName === 'Smart Objects' && !seen[dir.fsName]) {
+                paths.push(encodeURIComponent(dir.fsName));
+                seen[dir.fsName] = true;
+            }
+        }
+        return paths.join('\t');
+    }
+    function reload(projectFile, files) {
+        var project = app.project, paths = {};
+        if (!project || (project.file ? project.file.fsName : '') !== projectFile) return 'error\t' + encodeURIComponent('AE 项目已切换。');
+        for (var i = 0; i < files.length; i++) paths[new File(File.encode(files[i].replace(/\\/g, '/'))).fsName] = true;
+        for (var j = 1; j <= project.numItems; j++) {
+            var item = project.item(j);
+            if (item instanceof FootageItem && item.file && paths[item.file.fsName]) item.mainSource.reload();
+        }
+        return 'ok';
+    }
+    return {capture: capture, apply: apply, directories: directories, reload: reload};
+})();

@@ -413,7 +413,7 @@ async function checkPanelSend() {
   let current;
   let copies = 0;
   const controls = {};
-  for (const id of ['send', 'target', 'selection', 'result', 'layer-size-field', 'link-source', 'convert-shapes']) {
+  for (const id of ['send', 'target', 'selection', 'result', 'layer-size-field', 'link-source', 'convert-shapes', 'expand-smart-objects']) {
     controls[id] = {
       addEventListener(event, handler) { this[event] = handler; },
       setAttribute(name) { this[name] = true; },
@@ -535,6 +535,8 @@ async function checkPanelSend() {
 
   stagingError = null;
   receiver.canLinkPsd = true;
+  receiver.canExpandSmartObjects = true;
+  controls['expand-smart-objects'].checked = true;
   await vm.runInContext('refresh()', context);
   choose(destinations, 'current');
   assert.equal(linkOption.hidden, false);
@@ -545,6 +547,7 @@ async function checkPanelSend() {
   assert.equal(sourcePosts.length, 1);
   assert.equal(sourcePosts[0].query.get('compId'), '12');
   assert.equal(sourcePosts[0].query.get('importAs'), 'COMP');
+  assert.equal(sourcePosts[0].query.get('expandSmartObjects'), '1');
   assert.deepEqual(sourcePosts[0].body, {file: document.path,
     selection: [{name: '其他'}, {name: '组', group: true, selected: true}]});
 
@@ -803,6 +806,7 @@ async function checkBridge() {
     assert.equal(destination.canConvertShapes, true);
     assert.equal(destination.canPreserveGroupMasks, true);
     assert.equal(destination.canReadGroupMasks, true);
+    assert.equal(destination.canExpandSmartObjects, true);
     assert.equal(destination.canLinkPsd, true);
     assert.equal(destination.canCopyStagedPsd, true);
     function submitSource(file, importAs, compId, requested = selection) {
@@ -1130,7 +1134,7 @@ async function checkRestart() {
   for (const entry of ['photoshop/uxp/manifest.json', 'photoshop/uxp/transfer.js', 'photoshop/uxp/groupMasks.js',
     'photoshop/uxp/layerActions.js', 'photoshop/uxp/vectorLayers.js',
     'client/photoshopShapes.js', 'client/photoshopLayout.js', 'host/photoshop/import.jsx', 'host/photoshop/sourceLinks.jsx',
-    'host/photoshop/layerLayout.jsx',
+    'host/photoshop/layerLayout.jsx', 'host/photoshop/smartObjects.jsx', 'client/photoshopSmartObjects.js',
     'host/photoshop/shapes.jsx', 'host/photoshop/groupMasks.jsx']) {
     assert.ok(files.includes(entry), entry);
   }

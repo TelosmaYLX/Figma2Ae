@@ -87,6 +87,21 @@ async function checkUpdate(scratch) {
   assert.ok(archive && !fs.existsSync(path.dirname(archive)));
 }
 
+async function checkSmartObject(scratch) {
+  const smart = require('../client/photoshopSmartObjects.js');
+  const file = path.join(scratch, 'placed.psd'), id = 'ec2fb402-6b8f-4906-928e-dbf3be13f1d9';
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+irx8AAAAASUVORK5CYII=', 'base64');
+  fs.writeFileSync(file, Buffer.from(writePsd({width: 8, height: 8, children: [{name: 'Art',
+    imageData: {width: 1, height: 1, data: new Uint8ClampedArray(4).fill(255)},
+    placedLayer: {id, type: 'raster', width: 1, height: 1, transform: [2, 3, 2.25, 3, 2.25, 3.25, 2, 3.25]}}],
+    linkedFiles: [{id, name: 'Art.png', data: png}]})));
+  const plan = layout.planLayout(await layout.readLayout(file), null, true), transfer = {files: []};
+  const data = await smart.extract(file, plan.smartObjects, () => scratch, transfer);
+  assert.deepStrictEqual(data.job.instances[0].scale, [25, 25]);
+  assert.deepStrictEqual(fs.readFileSync(transfer.files[0]), png);
+  await smart.linkedSources().register(transfer.directory, {source: file, stamp: smart.stamp(fs.statSync(file)), assets: data.bindings});
+}
+
 async function run() {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'f2a-legacy-'));
   let server, temporary;
@@ -150,6 +165,7 @@ async function run() {
     assert.strictEqual(raw.footage, 'Artwork');
     assert.strictEqual(jobs.length, 3);
     await checkSubset(scratch);
+    await checkSmartObject(scratch);
     await checkUpdate(scratch);
   } finally {
     if (server) await new Promise(resolve => server.close(resolve));

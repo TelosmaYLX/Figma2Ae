@@ -122,6 +122,8 @@ async function readLayout(file, inspectSubset = false) {
           if (nbytes >= 12) layer.blend = (await bytes(at + 8, 4)).toString('ascii');
         } else if ((key === 'vmsk' || key === 'vsms') && nbytes >= 8) {
           layer.vectorMask = !(await u32(at + 4) & 4);
+        } else if (key === 'SoLd' || key === 'SoLE' || key === 'PlLd') {
+          layer.placed = true;
         } else if (key === 'lrFX' || key === 'lfx2' || key === 'lmfx') {
           layer.styles = true;
         } else if (adjustmentTags.has(key) || key === 'hue ' || key === 'brst' ||
@@ -152,8 +154,9 @@ async function readLayout(file, inspectSubset = false) {
 // Project both versions of the native tree before any AE layer is moved.
 // A pixel clipping base becomes a precomp. AE omits the layers clipped to a
 // group from its timeline, but creates their source footage in the project.
-function planLayout(layout, selection) {
+function planLayout(layout, selection, expandSmartObjects) {
   const stacks = [], masks = [], offsets = [], ranges = [];
+  const smartObjects = [];
   function independent(node, inspectStyles = false) {
     return !node.backdrop && (!node.styles || (inspectStyles && !node.children)) &&
       (node.blend === 'norm' || node.blend === 'pass') &&
@@ -165,7 +168,7 @@ function planLayout(layout, selection) {
   function indexed(entry, index, children) {
     return children ? {...entry, index, children} : {...entry, index};
   }
-  function visit(layers, original, donor, scope) {
+  function visit(layers, original, donor, scope, final) {
     const retained = scope && [];
     let i = 0, originalIndex = 0, donorIndex = 0, finalIndex = 0, selectionIndex = 0;
     function step(parent, index, node) {
@@ -174,14 +177,18 @@ function planLayout(layout, selection) {
       if (!node.index && !node.children && !node.channels.some(c => c.id === -1)) ref.push(true);
       return parent.concat([ref]);
     }
-    function child(node, a, b, scope) {
+    function smartPath(parent, index, node) {
+      return expandSmartObjects && step(parent, index, node);
+    }
+    function child(node, a, b, scope, finalPath) {
+      if (expandSmartObjects && node.placed) smartObjects.push({index: node.index, path: finalPath});
       if (!node.children) return;
       if (node.mask && !(node.mask[17] & 2) && !(node.vectorMask && (node.mask[17] & 8)) &&
           node.channels.some(c => c.id === -2)) {
         // AE can inspect the actual enabled styles before isolating a masked group.
         masks.push({node, original: a, independent: independent(node, true)});
       }
-      return visit(node.children, a, b, scope);
+      return visit(node.children, a, b, scope, finalPath);
     }
     while (i < layers.length) {
       const first = i;
@@ -194,7 +201,16 @@ function planLayout(layout, selection) {
         const a = step(original, ++originalIndex, base), b = step(donor, ++donorIndex, base);
         finalIndex++;
         if (!include) continue;
-        const children = child(base, a, b, entry && entry.children);
+        const target = smartPath(final, finalIndex, base);
+        const members = entry && entry.clipping;
+        if (expandSmartObjects && clips.length) {
+          clips.concat(base).forEach((node, j) => {
+            if (node.placed && (!members || selected(members[j]))) {
+              smartObjects.push({index: node.index, path: step(target, j + 1, node)});
+            }
+          });
+        }
+        const children = !clips.length || base.children ? child(base, a, b, entry && entry.children, target) : undefined;
         if (clips.length && base.sourceGray) ranges.push({path: a, gray: base.sourceGray});
         if (retained) retained.push(indexed(entry, finalIndex, children));
         continue;
@@ -219,7 +235,7 @@ function planLayout(layout, selection) {
         finalIndex += span;
         if (include) {
           const last = members[clips.length];
-          const children = child(base, a, step(donor, donorIndex, base), last.children);
+          const children = child(base, a, step(donor, donorIndex, base), last.children, smartPath(final, finalIndex, base));
           retained.push(indexed(last, finalIndex, children));
         }
         continue;
@@ -230,17 +246,18 @@ function planLayout(layout, selection) {
       const keepMembers = members && [];
       // Clipped groups already exist alongside the base in AE's original import.
       const needsDonor = clips.some(node => !node.children);
+      const wrapper = smartPath(final, finalIndex + 1, base);
       for (let j = 0; j < clips.length; j++) {
         const clip = clips[j], member = members && members[j];
         if (needsDonor) offsets.push(clip.clipAt);
         if (!members || selected(member)) {
-          const children = child(clip, present[j], top[j], member && member.children);
+          const children = child(clip, present[j], top[j], member && member.children, smartPath(wrapper, j + 1, clip));
           if (keepMembers) keepMembers.push(indexed(member, j + 1, children));
         }
       }
       const last = members && members[clips.length];
       if (!members || selected(last)) {
-        const children = child(base, a, b, last && last.children);
+        const children = child(base, a, b, last && last.children, smartPath(wrapper, clips.length + 1, base));
         if (keepMembers) keepMembers.push(indexed(last, clips.length + 1, children));
       }
       finalIndex++;
@@ -253,8 +270,8 @@ function planLayout(layout, selection) {
     }
     return retained;
   }
-  const retained = visit(layout.roots, [], [], selection);
-  return {stacks, masks, ranges, offsets, selection: retained};
+  const retained = visit(layout.roots, [], [], selection, []);
+  return {stacks, masks, ranges, offsets, smartObjects, selection: retained};
 }
 
 function word(value) { const b = Buffer.alloc(2); b.writeUInt16BE(value & 65535); return b; }

@@ -30,13 +30,14 @@ var F2APhotoshop = (function () {
         if (!project) return reply('error', '请先打开 AE 项目。');
         var comp = activeComp(project);
         return ['target', comp ? comp.id : 0, encodeURIComponent(comp ? comp.name : ''),
-            encodeURIComponent(projectFile(project)), layerLibrary() ? 1 : 0].join('\t');
+            encodeURIComponent(projectFile(project)), layerLibrary() ? 1 : 0, project.numItems].join('\t');
     }
 
-    function reply(kind, text, mode, count, shapes, masks) {
+    function reply(kind, text, mode, count, shapes, masks, smart) {
         var fields = [kind, encodeURIComponent(text), mode || '', count || 0];
-        if (shapes != null || masks != null) fields.push(shapes || 0);
-        if (masks != null) fields.push(masks);
+        if (shapes != null || masks != null || smart) fields.push(shapes || 0);
+        if (masks != null || smart) fields.push(masks || 0);
+        if (smart) fields = fields.concat(smart);
         return fields.join('\t');
     }
 
@@ -99,11 +100,13 @@ var F2APhotoshop = (function () {
         }
     }
 
-    function fitDuration(comp, duration) {
+    function fitDuration(comp, duration, seen) {
+        if (seen[comp.id]) return;
+        seen[comp.id] = true;
         comp.duration = duration;
         for (var i = 1; i <= comp.numLayers; i++) {
             var layer = comp.layer(i);
-            if (layer.source instanceof CompItem) fitDuration(layer.source, duration);
+            if (layer.source instanceof CompItem) fitDuration(layer.source, duration, seen);
             layer.outPoint = duration;
         }
     }
@@ -170,6 +173,7 @@ var F2APhotoshop = (function () {
 
     function prepareLayers(source, job, cropped, project, previousIds, state) {
         var shapes;
+        var smart = job.smartObjects && F2APhotoshopSmartObjects.capture(source, job.smartObjects.instances);
         if (job.selection) {
             if (state) F2APhotoshopLayout.capture(source, state);
             if (!job.subsetRetained) F2APhotoshopSourceLinks.retain(source, job.selection);
@@ -183,7 +187,8 @@ var F2APhotoshop = (function () {
             }
         }
         if (state) job.masksUsed = F2APhotoshopLayout.apply(source, state);
-        if (state || job.selection) removeUnusedSourceItems(project, source, previousIds);
+        if (smart) job.smartResult = F2APhotoshopSmartObjects.apply(source, smart, job.smartObjects);
+        if (state || job.selection || smart) removeUnusedSourceItems(project, source, previousIds);
         return shapes;
     }
 
@@ -198,7 +203,7 @@ var F2APhotoshop = (function () {
             shapes = prepareLayers(source, job, cropped, project, previousIds, state);
             var count = source.numLayers;
             if (!count) throw Error('PSD 没有可导入的图层。');
-            fitDuration(source, destination.duration);
+            fitDuration(source, destination.duration, {});
             // With an AE layer selected, copyToComp can insert above it instead of at the top.
             for (var n = 0; n < selectedIndices.length; n++) destination.layer(selectedIndices[n]).selected = false;
             for (var i = count; i >= 1; i--) source.layer(i).copyToComp(destination);
@@ -228,7 +233,7 @@ var F2APhotoshop = (function () {
                 for (var k = 0; k < selectedIndices.length; k++) destination.layer(selectedIndices[k] + inserted).selected = true;
             } finally { app.endUndoGroup(); }
         }
-        return reply('ok', destination.name, 'layers', destination.numLayers - before, shapes, job.masksUsed);
+        return reply('ok', destination.name, 'layers', destination.numLayers - before, shapes, job.masksUsed, job.smartResult);
     }
 
     function receive(job) {
@@ -243,7 +248,7 @@ var F2APhotoshop = (function () {
             if (!destination || destination.id !== job.compId) return reply('error', 'AE 当前合成已切换，请重新发送。');
         }
         try {
-            var file = job.selection || job.layout ? File.encode(job.file.replace(/\\/g, '/')) : job.file;
+            var file = job.selection || job.layout || job.smartObjects ? File.encode(job.file.replace(/\\/g, '/')) : job.file;
             var originalFile = new File(file);
             var options = new ImportOptions(originalFile);
             var mode = ImportAsType[legacyActiveComp ? 'COMP_CROPPED_LAYERS' : (job.importAs || 'COMP_CROPPED_LAYERS')];
@@ -269,7 +274,7 @@ var F2APhotoshop = (function () {
             }
             finally { app.endUndoGroup(); }
             item.openInViewer();
-            return reply('ok', item.name, 'layers', item.numLayers, shapes, job.masksUsed);
+            return reply('ok', item.name, 'layers', item.numLayers, shapes, job.masksUsed, job.smartResult);
         } catch (error) {
             if (previousIds) removeImportedItems(project, previousIds);
             return reply('error', error.message || String(error));
