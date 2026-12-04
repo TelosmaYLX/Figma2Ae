@@ -1,5 +1,5 @@
-import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { confirmExport } from '../../scripts/confirm-export.cjs';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { registerSurehandTools } from './surehand-tools';
@@ -45,7 +45,9 @@ export function registerAeVideoTools(server: McpServer, call: ReturnType<typeof 
     },
     annotations: {readOnlyHint: false, destructiveHint: true},
   }, async ({outputPath, ...args}, {signal}) => {
-    if (existsSync(outputPath)) return {isError: true, content: [{type: 'text', text: 'MP4 already exists: ' + outputPath}]};
+    if (!await confirmExport(outputPath, [outputPath], {signal})) {
+      return {isError: true, content: [{type: 'text', text: '已取消渲染'}]};
+    }
     const queued = await call('ae_run_script', {code: prepareMp4, args, undoGroup: 'Queue F2A MP4'}, signal);
     if (queued.isError) return queued;
     const message = queued.content.find(item => item.type === 'text')?.text;

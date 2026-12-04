@@ -784,6 +784,18 @@ async function testClientAndRunnerAndExport() {
     assert.equal(cliPacket.format, 'packet');
     const savedPacket = JSON.parse(await fsp.readFile(cliPacketPath, 'utf8'));
     assert.equal(savedPacket.name, 'Main Banner');
+    await fsp.writeFile(cliPacketPath, 'original packet');
+    const packetOptions = parseExportArgs(['--format', 'packet', '--output', tmpDir, '--node', '1:1']);
+    const confirmations = [];
+    const packetDeps = {client, quiet: true, confirmOverwrite: file => {
+      confirmations.push(file);
+      return confirmations.length === 2;
+    }};
+    assert.equal((await runExport(packetOptions, packetDeps)).cancelled, true);
+    assert.equal(await fsp.readFile(cliPacketPath, 'utf8'), 'original packet');
+    assert.equal((await runExport(packetOptions, packetDeps)).file, cliPacketPath);
+    assert.deepEqual(confirmations, [cliPacketPath, cliPacketPath]);
+    assert.equal(JSON.parse(await fsp.readFile(cliPacketPath, 'utf8')).name, 'Main Banner');
 
     // CLI --format ae against mock AE bridge
     const aeMsgs = [];

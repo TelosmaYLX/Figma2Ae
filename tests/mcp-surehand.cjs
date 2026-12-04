@@ -7,12 +7,162 @@ const os = require('node:os');
 const path = require('node:path');
 const {once} = require('node:events');
 const {createRequire} = require('node:module');
+const {pathToFileURL} = require('node:url');
+const {mcpClient, result} = require('./mcp.cjs');
 const {start} = require('../mcp/relay.cjs');
 const catalog = require('../mcp/vendor/surehand/catalog.json');
 const mcpDirectory = path.resolve(__dirname, '../mcp');
 const mcpRequire = createRequire(path.join(mcpDirectory, 'package.json'));
 const {Client} = mcpRequire('@modelcontextprotocol/sdk/client/index.js');
 const {StdioClientTransport} = mcpRequire('@modelcontextprotocol/sdk/client/stdio.js');
+
+// A stand-in for Surehand in the render tests. Record the calls across the actual
+// stdio boundary and write the output only when the background render is sent.
+async function mockRenderTools() {
+  const {McpServer} = mcpRequire('@modelcontextprotocol/sdk/server/mcp.js');
+  const {StdioServerTransport} = mcpRequire('@modelcontextprotocol/sdk/server/stdio.js');
+  const {z} = mcpRequire('zod');
+  const server = new McpServer({name:'test-renderer', version:'1'});
+  const log = path.join(path.dirname(process.argv[1]), 'calls');
+  const settingsFile = path.join(path.dirname(log), 'queue.json');
+  async function renderQueueItem(args) {
+    assert.equal(args.rqIndex, 7);
+    assert.equal(args.save, true);
+    await fs.appendFile(log, 'render item 7\n');
+    return {content:[{type:'text', text:'Started queue item 7'}]};
+  }
+  server.tool('ae_call', {tool:z.string(), args:z.record(z.string(), z.unknown())}, async ({tool, args}) => {
+    if (tool === 'ae_render_background') return renderQueueItem(args);
+    assert.equal(tool, 'ae_get_render_settings');
+    assert.deepEqual(args, {index:7});
+    await fs.appendFile(log, 'read item 7\n');
+    return {content:[{type:'text', text:await fs.readFile(settingsFile, 'utf8')}]};
+  });
+  server.tool('ae_run_script', {code:z.string(), args:z.object({comp_id:z.literal(1)}),
+    undoGroup:z.literal('Queue F2A MP4')}, async ({code}) => {
+    assert.match(code, /queue\.items\.add\(comp\)/);
+    await fs.appendFile(log, 'queue\n');
+    return {content:[{type:'text', text:JSON.stringify({index:3, template:'H.264'})}]};
+  });
+  server.tool('ae_render_background', {rqIndex:z.number(), output:z.string().optional(),
+    startFrame:z.number().int().optional(), endFrame:z.number().int().optional(),
+    outputModuleTemplate:z.literal('H.264').optional(), save:z.literal(true)}, async args => {
+    if (args.rqIndex === 7) return renderQueueItem(args);
+    assert.equal(args.rqIndex, 3);
+    assert.equal(args.outputModuleTemplate, 'H.264');
+    await fs.appendFile(log, 'render\n');
+    await fs.writeFile(args.output, 'rendered MP4');
+    return {content:[{type:'text', text:'Started test render'}]};
+  });
+  await server.connect(new StdioServerTransport());
+}
+
+async function checkQueueOutputs(client, entry, vendor) {
+  const root = path.dirname(entry);
+  const movie = path.join(root, 'new.mp4');
+  const sequence = path.join(root, 'frames', '渲染.[###].png');
+  const frame = sequence.replace('[###]', '009');
+  await fs.mkdir(path.dirname(frame));
+  const setOutputs = paths => fs.writeFile(path.join(vendor, 'queue.json'), JSON.stringify({
+    index:7, outputModules:paths.map(file => ({file})),
+  }));
+  await setOutputs([movie, sequence]);
+  const args = {rqIndex:7, save:true};
+  for (const [tool, parameters] of [['ae_render_background', args], ['ae_call', {tool:'ae_render_background', args}]]) {
+    const render = () => client.tool(tool, parameters);
+    const log = path.join(vendor, 'calls');
+    await fs.writeFile(log, '');
+    await fs.rm(entry + '.approve', {force:true});
+    await fs.rm(entry + '.prompts', {force:true});
+    assert.match(result(await render()), /Started queue item 7/, 'all outputs are new');
+    await fs.writeFile(frame, 'existing frame');
+    const cancelled = await render(); // Only the second module collides.
+    assert.equal(cancelled.isError, true);
+    assert.match(cancelled.content[0].text, /已取消|新的输出路径/);
+    assert.equal(await fs.readFile(frame, 'utf8'), 'existing frame');
+    await assert.rejects(fs.access(movie), {code:'ENOENT'});
+    assert.equal(await fs.readFile(log, 'utf8'), 'read item 7\nrender item 7\nread item 7\n');
+    if (process.platform === 'win32') {
+      await fs.writeFile(movie, 'existing movie');
+      await fs.writeFile(entry + '.approve', '');
+      assert.match(result(await render()), /Started queue item 7/);
+      const prompts = (await fs.readFile(entry + '.prompts', 'utf8')).trim().split('\n')
+        .map(line => JSON.parse(line).split('\n').slice(1));
+      assert.deepEqual(prompts, [[movie, sequence], [movie, sequence]], 'one dialog per collision, listing both modules');
+      assert.equal(await fs.readFile(log, 'utf8'), 'read item 7\nrender item 7\nread item 7\nread item 7\nrender item 7\n');
+      await fs.unlink(movie);
+    }
+    await fs.unlink(frame);
+  }
+
+  await fs.rm(entry + '.approve', {force:true});
+  const implicit = path.join(path.dirname(frame), '镜头.png');
+  for (const number of [9, 20]) {
+    await fs.writeFile(sequence.replace('[###]', String(number).padStart(3, '0')), 'existing frame');
+    await fs.writeFile(implicit + String(number).padStart(5, '0'), 'existing frame');
+  }
+  // A literal template/base name is not one of the numbered frames.
+  await fs.writeFile(sequence, 'literal template');
+  await fs.writeFile(implicit, 'literal base');
+  for (const render of [
+    range => client.tool('ae_render_background', {...args, output:implicit, ...range}),
+    range => client.tool('ae_call', {tool:'ae_render_background', args:{...args, ...range}}),
+  ]) {
+    for (const range of [{startFrame:10, endFrame:19}, {endFrame:0}, {startFrame:21}]) {
+      assert.match(result(await render(range)), /Started queue item 7/, JSON.stringify(range));
+    }
+    for (const range of [{startFrame:9, endFrame:12}, {startFrame:15, endFrame:20}, {endFrame:9}, {startFrame:20}]) {
+      const collision = await render(range);
+      assert.equal(collision.isError, true, JSON.stringify(range));
+      assert.match(collision.content[0].text, /已取消|新的输出路径/);
+    }
+  }
+  await fs.writeFile(movie, 'existing movie');
+  const movieCollision = await client.tool('ae_render_background', {...args, startFrame:10, endFrame:19});
+  assert.equal(movieCollision.isError, true, 'a movie is a single file even for a partial render');
+  assert.match(movieCollision.content[0].text, /已取消|新的输出路径/);
+
+  await setOutputs([movie, null]);
+  const log = path.join(vendor, 'calls');
+  await fs.writeFile(log, '');
+  const unknown = await client.tool('ae_render_background', args);
+  assert.equal(unknown.isError, true);
+  assert.match(unknown.content[0].text, /全部输出路径/);
+  assert.equal(await fs.readFile(log, 'utf8'), 'read item 7\n');
+}
+
+async function checkRenderTools(directory, port) {
+  const root = path.join(directory, 'MP4');
+  const entry = path.join(root, 'server.cjs');
+  const vendor = path.join(root, 'vendor', 'surehand');
+  const log = path.join(vendor, 'calls');
+  await fs.mkdir(vendor, {recursive:true});
+  await fs.copyFile(path.join(mcpDirectory, 'server.cjs'), entry);
+  await fs.writeFile(path.join(vendor, 'surehand-ae.mjs'),
+    'import fixture from ' + JSON.stringify(pathToFileURL(__filename).href) + '; await fixture.mockRenderTools();');
+  const client = mcpClient(entry, port, ['--require', require.resolve('./mcp-export-dialog.cjs')]);
+  try {
+    await client.init();
+    const outputPath = path.join(root, '预览.mp4');
+    const render = () => client.tool('ae_render_mp4', {comp_id:1, outputPath});
+    await fs.writeFile(outputPath, 'original MP4');
+    const declined = await render();
+    assert.equal(declined.isError, true);
+    assert.match(declined.content[0].text, /已取消|新的输出路径/);
+    assert.equal(await fs.readFile(outputPath, 'utf8'), 'original MP4');
+    await assert.rejects(fs.access(log), {code:'ENOENT'}, 'cancel before modifying the queue');
+    if (process.platform === 'win32') await fs.writeFile(entry + '.approve', '');
+    else await fs.unlink(outputPath); // Headless stdio cannot approve an overwrite.
+    assert.match(result(await render()), /Started test render/);
+    assert.equal(await fs.readFile(outputPath, 'utf8'), 'rendered MP4');
+    assert.equal(await fs.readFile(log, 'utf8'), 'queue\nrender\n');
+    if (process.platform === 'win32') {
+      const prompts = (await fs.readFile(entry + '.prompts', 'utf8')).trim().split('\n');
+      assert.deepEqual(prompts.map(line => JSON.parse(line).split('\n').pop()), [outputPath, outputPath]);
+    }
+    await checkQueueOutputs(client, entry, vendor);
+  } finally { await client.close(); }
+}
 
 async function check() {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'F2A Surehand 中文 '));
@@ -36,6 +186,9 @@ async function check() {
       await fs.writeFile(target, JSON.stringify(snapshot));
     }
     let result = {};
+    if (jsx.includes('outputModules: oms')) {
+      result = {index:4, outputModules:[{file:path.join(directory,'new.mov')}, {file:path.join(directory,'existing.mp4')}]};
+    }
     if (jsx.includes('C.stagger')) result = {steps: [{ok: true, result: {move: 'fade'}}], failed: -1};
     if (jsx.includes('return applyMotion(args);')) result = {steps: [{ok: true, result: {tracks: 1}}], failed: -1};
     response.end(JSON.stringify({ok: true, result: JSON.stringify({ok: true, result, logs: []})}));
@@ -52,7 +205,7 @@ async function check() {
     await fs.copyFile(path.join(mcpDirectory, 'server.cjs'), entry);
     await client.connect(new StdioClientTransport({
       command: process.execPath,
-      args: [entry],
+      args: ['--require', require.resolve('./mcp-export-dialog.cjs'), entry],
       cwd: directory,
       env: {
         F2A_MCP_PORT: String(relay.server.address().port),
@@ -105,10 +258,29 @@ async function check() {
     assert.ok(jsx.includes('"command":"animate","options":{"layer_ids":[72],"move":"fade","duration":0.4}'));
 
     const existingMp4 = path.join(directory, 'existing.mp4');
-    await fs.writeFile(existingMp4, 'existing video');
-    const collision = await call('ae_render_mp4', {comp_id: 1, outputPath: existingMp4});
-    assert.equal(collision.isError, true);
-    assert.match(firstText(collision), /already exists/);
+    await checkRenderTools(directory, relay.server.address().port);
+
+    for (const [output, existing] of [[existingMp4, existingMp4],
+      [path.join(directory, 'shot.[###].png'), path.join(directory, 'shot.009.png')],
+      [path.join(directory, 'shot.png'), path.join(directory, 'shot.png00009')]]) {
+      await fs.writeFile(existing, 'existing render');
+      for (const [name, args] of [['ae_render_background', {comp:1, output}],
+        ['ae_call', {tool:'ae_render_background', args:{comp:1, output}}]]) {
+        const before = jsx;
+        const stopped = await call(name, args);
+        assert.equal(stopped.isError, true);
+        assert.match(firstText(stopped), /已取消|新的输出路径/);
+        assert.equal(jsx, before, 'cancel before reaching AE');
+        assert.equal(await fs.readFile(existing, 'utf8'), 'existing render');
+      }
+    }
+    const queueRender = await call('ae_render_background', {rqIndex:4, save:true});
+    assert.equal(queueRender.isError, true);
+    assert.match(firstText(queueRender), /已取消|新的输出路径/);
+    assert.match(jsx, /it\.numOutputModules/);
+    assert.match(jsx, /om\.file\.fsName/);
+    assert.match(jsx, /"index":4/);
+    assert.match(jsx, /"undoGroup":false/);
 
     const mark = JSON.parse(firstText(await call('ae_motion_record', {comp_id: 4, layer_ids: [72]})));
     const noEdit = await call('ae_motion_save', {recording_id: mark.recording_id, name: 'No edits'});
@@ -159,4 +331,5 @@ async function check() {
   }
 }
 
-check().catch(error => {console.error(error); process.exitCode = 1;});
+if (require.main === module) check().catch(error => {console.error(error); process.exitCode = 1;});
+module.exports = {mockRenderTools};

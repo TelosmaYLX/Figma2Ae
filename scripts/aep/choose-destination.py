@@ -139,6 +139,7 @@ def main():
     root.attributes('-topmost', True)
     stop_event = _start_windows_topmost_promoter(title)
     try:
+        # The exporter checks the actual project and its assets once the folder name is resolved.
         directory = filedialog.asksaveasfilename(
             parent=root, title=title, initialfile=sys.argv[1],
             filetypes=[('AEP 工程文件夹', '*')], confirmoverwrite=False)

@@ -152,6 +152,7 @@ $dialog = New-Object System.Windows.Forms.SaveFileDialog
 $dialog.Title = $dialogTitle
 $dialog.FileName = $InitialName
 $dialog.Filter = $dialogFilter
+# Confirm against the final PSD filename or the contents of the HTML project folder.
 $dialog.OverwritePrompt = $false
 $dialog.AddExtension = $false
 

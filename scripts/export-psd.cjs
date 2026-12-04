@@ -7,6 +7,7 @@ const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const aeFilename = require('../host/figma/aeFilename.js');
 const { writePsdFile } = require('./psd/writer.cjs');
+const { confirmExport } = require('./confirm-export.cjs');
 const run = promisify(execFile);
 
 function outputName(name) {
@@ -19,7 +20,7 @@ function psdPath(parent, name) {
 
 async function choosePsdDestination(options = {}) {
   const powershell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
-  const initialName = outputName(options.name || 'Figma') + '.psd';
+  const initialName = outputName((options.name || 'Figma').replace(/\.psd$/i, '')) + '.psd';
   const { stdout } = await run(powershell, [
     '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass',
     '-File', path.join(__dirname, 'web/choose-web-destination.ps1'),
@@ -39,7 +40,7 @@ async function exportPsd(packet, outputPath, options = {}) {
   const target = path.resolve(outputPath);
   const isFile = /\.psd$/i.test(target);
   const finalFile = isFile ? target : path.join(target, outputName(packet.name) + '.psd');
-  return writePsdFile(packet, finalFile, options);
+  return savePsd(packet, () => finalFile, options, false);
 }
 
 async function insertPsdInPhotoshop(file) {
@@ -81,23 +82,31 @@ async function sendPsdToPhotoshop(packet, options = {}) {
   }
 }
 
-async function publishPsd(packet, destinationFor, options = {}) {
+function publishPsd(packet, destinationFor, options = {}) {
+  return savePsd(packet, async () => {
+    const selected = await destinationFor(outputName(packet.name));
+    if (!selected) return null;
+    const target = path.resolve(selected);
+    return psdPath(path.dirname(target), path.basename(target));
+  }, options, true);
+}
+
+async function savePsd(packet, chooseFile, options, checkWarnings) {
   const temporary = await fs.mkdtemp(path.join(path.resolve(options.tempRoot || os.tmpdir()), 'f2a-psd-'));
   try {
     const tempFile = path.join(temporary, 'output.psd');
     const prepared = await writePsdFile(packet, tempFile, options);
-    if (prepared.warnings.length) {
+    if (checkWarnings && prepared.warnings.length) {
       const issue = prepared.warnings[0];
       throw new Error('图层「' + (issue.layer || '未知') + '」：' + (issue.detail || issue.code || '存在未导出的属性'));
     }
-    const destination = await destinationFor(outputName(packet.name));
-    if (!destination) return { cancelled: true };
+    const finalFile = await chooseFile();
+    if (!finalFile || !await confirmExport(finalFile, [finalFile], options)) return { cancelled: true };
     options.signal?.throwIfAborted();
-    const target = path.resolve(destination);
-    const parent = path.dirname(target);
+    const parent = path.dirname(finalFile);
     await fs.mkdir(parent, { recursive: true });
-    const finalFile = psdPath(parent, path.basename(target));
-    const pending = finalFile + '.f2a';
+    const staging = await fs.mkdtemp(path.join(parent, '.f2a-psd-'));
+    const pending = path.join(staging, 'output.psd');
     try {
       await fs.copyFile(tempFile, pending);
       options.signal?.throwIfAborted();
@@ -111,9 +120,8 @@ async function publishPsd(packet, destinationFor, options = {}) {
         file: finalFile,
         entry: finalFile,
       };
-    } catch (error) {
-      await fs.rm(pending, { force: true });
-      throw error;
+    } finally {
+      await fs.rm(staging, { recursive: true, force: true });
     }
   } finally {
     await fs.rm(temporary, { recursive: true, force: true });

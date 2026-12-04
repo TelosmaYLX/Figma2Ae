@@ -6709,8 +6709,7 @@ function setWinWidgets(winWidgets) {
             return;
         }
         try {
-            autoMarkUnmarkedPrecompAsStill();
-            exportFiles(exportOption);
+            exportFiles(exportOption, autoMarkUnmarkedPrecompAsStill);
         }
         catch (e) {
             if (e instanceof Error) {
@@ -7036,7 +7035,7 @@ function setWinWidgets(winWidgets) {
     winWidgets.btnAnchorExtract.onClick = extractAnchorPoint;
     winWidgets.btnAnchorApply.onClick = applyAnchorPoint;
 }
-function exportFiles(exportOption) {
+function exportFiles(exportOption, autoMarkUnmarkedPrecompAsStill) {
     // 每次顶层导出从干净缓存开始：HTML 导出的节点命名表/已导出图片表是模块级常驻缓存，
     // 不复位会让第二次导出的节点名整体顺延、图片全被判为"已导出"而不再产出（见 resetHtmlExportCaches）。
     try {
@@ -7045,9 +7044,9 @@ function exportFiles(exportOption) {
         }
     }
     catch (eResetCaches) { }
-    var exportFilesArray = [];
-    if (exportOption.exportType != ExportType.SINGLE) {
-        var compItems = [];
+    var compItems = [];
+    var single = exportOption.exportType == ExportType.SINGLE;
+    if (!single) {
         if (exportOption.exportType == ExportType.MULTI_IN_PROJECT) {
             if (app.project.activeItem != null || app.project.selection.length <= 1) {
                 throw new Error(Utils.err(566, '批量导出必须在项目窗口内选择多个需要导出的合成'));
@@ -7085,26 +7084,6 @@ function exportFiles(exportOption) {
                 customName2RowName[customName_1] = compItem.name;
             }
         }
-        for (var _e = 0, compItems_2 = compItems; _e < compItems_2.length; _e++) {
-            var compItem = compItems_2[_e];
-            var customName_2 = Utils.convertNameToNormal(compItem.name);
-            if (exportOption.htmlOption) {
-                if (exportOption.exportType == ExportType.MULTI_IN_PROJECT) {
-                    exportHtmlFiles(compItem, false, exportOption.htmlOption, exportFilesArray, customName_2, customName_2);
-                }
-                else {
-                    exportHtmlFiles(compItem, false, exportOption.htmlOption, exportFilesArray, '', customName_2);
-                }
-            }
-            else {
-                if (exportOption.exportType == ExportType.MULTI_IN_PROJECT) {
-                    exportJsonFiles(compItem, 0, false, exportFilesArray, customName_2, customName_2, exportOption.animType == AnimType.COCOS);
-                }
-                else {
-                    exportJsonFiles(compItem, 0, false, exportFilesArray, '', customName_2, exportOption.animType == AnimType.COCOS);
-                }
-            }
-        }
     }
     else {
         var mainComp = app.project.activeItem;
@@ -7114,12 +7093,7 @@ function exportFiles(exportOption) {
         if (!(mainComp instanceof CompItem) || mainComp.selectedLayers.length == 0) {
             throw new Error(Utils.err(570, '请先选中需要导出的图层'));
         }
-        if (exportOption.htmlOption) {
-            exportHtmlFiles(mainComp, true, exportOption.htmlOption, exportFilesArray, '', 'code');
-        }
-        else {
-            exportJsonFiles(mainComp, 0, true, exportFilesArray, '', '', exportOption.animType == AnimType.COCOS);
-        }
+        compItems.push(mainComp);
     }
     var userSelectPath = File.saveDialog('选择保存路径，文件名不建议使用中文或特殊字符', exportOption.animType == AnimType.WEB ? '*.html' : '*.json');
     if (!userSelectPath) {
@@ -7146,7 +7120,23 @@ function exportFiles(exportOption) {
             exportFolderPath += '_' + sizeMultiple + 'X';
         }
     }
-    var exportFolder = Utils.createFolder(exportFolderPath);
+    var exportFolder = new Folder(exportFolderPath);
+    if (exportFolder.exists && exportFolder.getFiles().length && !confirm('将替换整个文件夹，是否继续？\n' + exportFolder.fsName, true)) return;
+
+    autoMarkUnmarkedPrecompAsStill();
+    var exportFilesArray = [];
+    for (var i = 0; i < compItems.length; i++) {
+        var compItem = compItems[i];
+        var compName = single ? '' : Utils.convertNameToNormal(compItem.name);
+        var subFolder = exportOption.exportType == ExportType.MULTI_IN_PROJECT ? compName : '';
+        if (exportOption.htmlOption) {
+            exportHtmlFiles(compItem, single, exportOption.htmlOption, exportFilesArray, subFolder, single ? 'code' : compName);
+        }
+        else {
+            exportJsonFiles(compItem, 0, single, exportFilesArray, subFolder, compName, exportOption.animType == AnimType.COCOS);
+        }
+    }
+    exportFolder = Utils.createFolder(exportFolderPath);
     var exportPath = exportFolder.fullName;
     for (var _f = 0, exportFilesArray_1 = exportFilesArray; _f < exportFilesArray_1.length; _f++) {
         var exportFile = exportFilesArray_1[_f];
@@ -7270,7 +7260,8 @@ function exportJsonFiles(mainComp, compIndex, onlySelectedLayers, exportFilesArr
     exportFilesArray.push(exportJsonFiles);
 }
 function getCatalogueCustomName(path, displayName, compName) {
-    var customName = displayName.substr(0, displayName.lastIndexOf('.'));
+    var dot = displayName.lastIndexOf('.');
+    var customName = dot > 0 ? displayName.substr(0, dot) : displayName;
     if (customName == 'c') {
         var index = 0;
         while (true) {

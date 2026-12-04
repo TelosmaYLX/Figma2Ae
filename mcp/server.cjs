@@ -2983,7 +2983,7 @@ var require_compile = __commonJS({
       const schOrFunc = root.refs[ref];
       if (schOrFunc)
         return schOrFunc;
-      let _sch = resolve6.call(this, root, ref);
+      let _sch = resolve7.call(this, root, ref);
       if (_sch === void 0) {
         const schema = (_a3 = root.localRefs) === null || _a3 === void 0 ? void 0 : _a3[ref];
         const { schemaId } = this.opts;
@@ -3010,7 +3010,7 @@ var require_compile = __commonJS({
     function sameSchemaEnv(s1, s2) {
       return s1.schema === s2.schema && s1.root === s2.root && s1.baseId === s2.baseId;
     }
-    function resolve6(root, ref) {
+    function resolve7(root, ref) {
       let sch;
       while (typeof (sch = this.refs[ref]) == "string")
         ref = sch;
@@ -3874,7 +3874,7 @@ var require_fast_uri = __commonJS({
       }
       return uri;
     }
-    function resolve6(baseURI, relativeURI, options) {
+    function resolve7(baseURI, relativeURI, options) {
       const schemelessOptions = options ? Object.assign({ scheme: "null" }, options) : { scheme: "null" };
       const {
         parsed: baseParsed,
@@ -4265,7 +4265,7 @@ var require_fast_uri = __commonJS({
     var fastUri = {
       SCHEMES,
       normalize,
-      resolve: resolve6,
+      resolve: resolve7,
       resolveComponent,
       equal,
       serialize,
@@ -7356,7 +7356,7 @@ var require_bridge = __commonJS({
     var { ensureRelay: ensureRelay2 } = require_launcher();
     var selectedSession = null;
     async function request(route, body, signal) {
-      await new Promise((resolve6, reject) => ensureRelay2((error62) => error62 ? reject(error62) : resolve6()));
+      await new Promise((resolve7, reject) => ensureRelay2((error62) => error62 ? reject(error62) : resolve7()));
       const response = await fetch("http://127.0.0.1:" + (process.env.F2A_MCP_PORT || 7367) + route, body === void 0 ? {} : {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -7393,6 +7393,52 @@ var require_bridge = __commonJS({
       return result2;
     }
     module2.exports = { status: status2, selectSession: selectSession2, sendCommandToFigma: sendCommandToFigma2 };
+  }
+});
+
+// scripts/confirm-export.cjs
+var require_confirm_export = __commonJS({
+  "scripts/confirm-export.cjs"(exports2, module2) {
+    "use strict";
+    var fs = require("node:fs/promises");
+    var path6 = require("node:path");
+    var { execFile } = require("node:child_process");
+    var { promisify } = require("node:util");
+    var run = promisify(execFile);
+    async function askToReplace(target, options) {
+      const destinations = [target, ...options.additionalTargets || []].join("\n");
+      const message = "\u5DF2\u6709\u5BFC\u51FA\u6587\u4EF6\uFF0C\u662F\u5426\u8986\u76D6\uFF1F\n" + destinations;
+      if (process.platform === "win32") {
+        const shell = path6.join(process.env.SystemRoot, "System32/WindowsPowerShell/v1.0/powershell.exe");
+        const command = "(New-Object -ComObject WScript.Shell).Popup($env:F2A_OVERWRITE_MESSAGE, 0, 'F2A', 0x50124)";
+        const { stdout } = await run(shell, ["-NoProfile", "-NonInteractive", "-STA", "-Command", command], {
+          windowsHide: true,
+          signal: options.signal,
+          env: { ...process.env, F2A_OVERWRITE_MESSAGE: message }
+        });
+        return stdout.trim() === "6";
+      }
+      if (!process.stdin.isTTY) throw new Error("\u5DF2\u6709\u5BFC\u51FA\u6587\u4EF6\uFF0C\u8BF7\u9009\u62E9\u65B0\u7684\u8F93\u51FA\u8DEF\u5F84\uFF1A" + destinations);
+      const readline = require("node:readline/promises").createInterface({ input: process.stdin, output: process.stderr });
+      try {
+        return /^y(es)?$/i.test((await readline.question(message + " [y/N] ", { signal: options.signal })).trim());
+      } finally {
+        readline.close();
+      }
+    }
+    async function confirmExport4(target, entries, options = {}) {
+      for (const entry of entries) {
+        try {
+          await fs.lstat(entry);
+        } catch (error62) {
+          if (error62.code === "ENOENT") continue;
+          throw error62;
+        }
+        return (options.confirmOverwrite || askToReplace)(target, options);
+      }
+      return true;
+    }
+    module2.exports = { confirmExport: confirmExport4 };
   }
 });
 
@@ -7490,12 +7536,12 @@ var require_isexe = __commonJS({
         if (typeof Promise !== "function") {
           throw new TypeError("callback not provided");
         }
-        return new Promise(function(resolve6, reject) {
+        return new Promise(function(resolve7, reject) {
           isexe(path6, options || {}, function(er, is) {
             if (er) {
               reject(er);
             } else {
-              resolve6(is);
+              resolve7(is);
             }
           });
         });
@@ -7561,27 +7607,27 @@ var require_which = __commonJS({
         opt = {};
       const { pathEnv, pathExt, pathExtExe } = getPathInfo(cmd, opt);
       const found = [];
-      const step = (i) => new Promise((resolve6, reject) => {
+      const step = (i) => new Promise((resolve7, reject) => {
         if (i === pathEnv.length)
-          return opt.all && found.length ? resolve6(found) : reject(getNotFoundError(cmd));
+          return opt.all && found.length ? resolve7(found) : reject(getNotFoundError(cmd));
         const ppRaw = pathEnv[i];
         const pathPart = /^".*"$/.test(ppRaw) ? ppRaw.slice(1, -1) : ppRaw;
         const pCmd = path6.join(pathPart, cmd);
         const p = !pathPart && /^\.[\\\/]/.test(cmd) ? cmd.slice(0, 2) + pCmd : pCmd;
-        resolve6(subStep(p, i, 0));
+        resolve7(subStep(p, i, 0));
       });
-      const subStep = (p, i, ii) => new Promise((resolve6, reject) => {
+      const subStep = (p, i, ii) => new Promise((resolve7, reject) => {
         if (ii === pathExt.length)
-          return resolve6(step(i + 1));
+          return resolve7(step(i + 1));
         const ext = pathExt[ii];
         isexe(p + ext, { pathExt: pathExtExe }, (er, is) => {
           if (!er && is) {
             if (opt.all)
               found.push(p + ext);
             else
-              return resolve6(p + ext);
+              return resolve7(p + ext);
           }
-          return resolve6(subStep(p, i, ii + 1));
+          return resolve7(subStep(p, i, ii + 1));
         });
       });
       return cb ? step(0).then((res) => cb(null, res), cb) : step(0);
@@ -16592,7 +16638,7 @@ var recursive = /* @__PURE__ */ new WeakMap();
 var NONE = 0;
 var ASSUMED = 1;
 var PROVEN = 2;
-function isRecursive(inst, stack, resolve6) {
+function isRecursive(inst, stack, resolve7) {
   const cached2 = recursive.get(inst);
   if (cached2 !== void 0)
     return cached2 ? PROVEN : NONE;
@@ -16602,7 +16648,7 @@ function isRecursive(inst, stack, resolve6) {
   let result2 = NONE;
   const check2 = (child) => {
     if (result2 !== PROVEN && child?._zod) {
-      const answer = isRecursive(child, stack, resolve6);
+      const answer = isRecursive(child, stack, resolve7);
       if (answer > result2)
         result2 = answer;
     }
@@ -16613,7 +16659,7 @@ function isRecursive(inst, stack, resolve6) {
       const desc = Object.getOwnPropertyDescriptor(sh, key2);
       if (spread && !desc.enumerable)
         continue;
-      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve6) : NONE;
+      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve7) : NONE;
       if (child > answer)
         answer = child;
     }
@@ -16677,7 +16723,7 @@ function isRecursive(inst, stack, resolve6) {
       break;
     // `$ZodLazy` caches its inner on the def, so a resolved edge is followed exactly
     case "lazy": {
-      const inner = def._cachedInner ?? (resolve6 ? inst._zod.innerType : void 0);
+      const inner = def._cachedInner ?? (resolve7 ? inst._zod.innerType : void 0);
       merge2(inner ? isRecursive(inner, stack, false) : ASSUMED);
       break;
     }
@@ -28218,13 +28264,13 @@ var recordProcessor = (schema, ctx, _json, params) => {
         ...params,
         path: [...params.path, "propertyNames"]
       });
-      let pending = pendingRecords.get(ctx);
-      if (!pending) {
-        pending = [];
-        pendingRecords.set(ctx, pending);
+      let pending2 = pendingRecords.get(ctx);
+      if (!pending2) {
+        pending2 = [];
+        pendingRecords.set(ctx, pending2);
         ctx.deferred.push(() => rewriteKeyNames(ctx));
       }
-      pending.push(schema);
+      pending2.push(schema);
     }
     json3.additionalProperties = processSchema(def.valueType, ctx, {
       ...params,
@@ -35115,7 +35161,7 @@ var Protocol = class {
           return;
         }
         const pollInterval = task2.pollInterval ?? this._options?.defaultTaskPollInterval ?? 1e3;
-        await new Promise((resolve6) => setTimeout(resolve6, pollInterval));
+        await new Promise((resolve7) => setTimeout(resolve7, pollInterval));
         options?.signal?.throwIfAborted();
       }
     } catch (error62) {
@@ -35132,7 +35178,7 @@ var Protocol = class {
    */
   request(request, resultSchema, options) {
     const { relatedRequestId, resumptionToken, onresumptiontoken, task, relatedTask } = options ?? {};
-    return new Promise((resolve6, reject) => {
+    return new Promise((resolve7, reject) => {
       const earlyReject = (error62) => {
         reject(error62);
       };
@@ -35210,7 +35256,7 @@ var Protocol = class {
           if (!parseResult.success) {
             reject(parseResult.error);
           } else {
-            resolve6(parseResult.data);
+            resolve7(parseResult.data);
           }
         } catch (error62) {
           reject(error62);
@@ -35472,12 +35518,12 @@ var Protocol = class {
       }
     } catch {
     }
-    return new Promise((resolve6, reject) => {
+    return new Promise((resolve7, reject) => {
       if (signal.aborted) {
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
         return;
       }
-      const timeoutId = setTimeout(resolve6, interval);
+      const timeoutId = setTimeout(resolve7, interval);
       signal.addEventListener("abort", () => {
         clearTimeout(timeoutId);
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
@@ -36617,7 +36663,7 @@ var McpServer = class {
     let task = createTaskResult.task;
     const pollInterval = task.pollInterval ?? 5e3;
     while (task.status !== "completed" && task.status !== "failed" && task.status !== "cancelled") {
-      await new Promise((resolve6) => setTimeout(resolve6, pollInterval));
+      await new Promise((resolve7) => setTimeout(resolve7, pollInterval));
       const updatedTask = await extra.taskStore.getTask(taskId);
       if (!updatedTask) {
         throw new McpError(ErrorCode.InternalError, `Task ${taskId} not found during polling`);
@@ -37281,19 +37327,19 @@ var StdioServerTransport = class {
     this.onclose?.();
   }
   send(message) {
-    return new Promise((resolve6) => {
+    return new Promise((resolve7) => {
       const json3 = serializeMessage(message);
       if (this._stdout.write(json3)) {
-        resolve6();
+        resolve7();
       } else {
-        this._stdout.once("drain", resolve6);
+        this._stdout.once("drain", resolve7);
       }
     });
   }
 };
 
 // mcp/f2a-server.ts
-var import_promises8 = require("node:fs/promises");
+var import_promises11 = require("node:fs/promises");
 var import_bridge = __toESM(require_bridge());
 var import_launcher = __toESM(require_launcher());
 
@@ -40030,9 +40076,29 @@ var editComponentPropertyTool = {
   kind: "write"
 };
 
-// mcp/vendor/figwright/packages/mcp/src/tools/export-pdf.ts
+// mcp/src/figwright-export-files.ts
+var import_node_async_hooks = require("node:async_hooks");
+var import_node_fs = require("node:fs");
 var import_promises = require("node:fs/promises");
 var import_node_path = require("node:path");
+var import_confirm_export = __toESM(require_confirm_export());
+var import_promises2 = require("node:fs/promises");
+var pending = new import_node_async_hooks.AsyncLocalStorage();
+function writeFile(file2, bytes) {
+  pending.getStore().set(file2, bytes);
+}
+async function exportFiles(target, collect, signal) {
+  const files2 = /* @__PURE__ */ new Map();
+  const result2 = await pending.run(files2, collect);
+  const existing = new Set([...files2.keys()].filter((file2) => (0, import_node_fs.lstatSync)(file2, { throwIfNoEntry: false })));
+  if (!await (0, import_confirm_export.confirmExport)((0, import_node_path.resolve)(target), [...existing], { signal })) throw new Error("\u5DF2\u53D6\u6D88\u5BFC\u51FA");
+  signal.throwIfAborted();
+  await Promise.all([...files2].map(([file2, bytes]) => (0, import_promises.writeFile)(file2, bytes, { flag: existing.has(file2) ? "w" : "wx" })));
+  return result2;
+}
+
+// mcp/vendor/figwright/packages/mcp/src/tools/export-pdf.ts
+var import_node_path2 = require("node:path");
 
 // mcp/vendor/figwright/packages/mcp/src/tools/binary-payload.ts
 var binaryPayload = (carrier) => {
@@ -40062,9 +40128,9 @@ var writeExportedPdf = async (outPath, pdf) => {
   const empty = pdf.empty === true ? { empty: true } : {};
   const payload = binaryPayload(pdf);
   if (payload === null) return { nodeId: pdf.nodeId, path: null, ...empty };
-  const path6 = (0, import_node_path.resolve)(outPath);
-  await (0, import_promises.mkdir)((0, import_node_path.dirname)(path6), { recursive: true });
-  await (0, import_promises.writeFile)(path6, payload);
+  const path6 = (0, import_node_path2.resolve)(outPath);
+  await (0, import_promises2.mkdir)((0, import_node_path2.dirname)(path6), { recursive: true });
+  await writeFile(path6, payload);
   return { nodeId: pdf.nodeId, path: path6, ...empty };
 };
 var handleExportPdf = async (dispatch, rawArgs) => {
@@ -40077,8 +40143,7 @@ var handleExportPdf = async (dispatch, rawArgs) => {
 };
 
 // mcp/vendor/figwright/packages/mcp/src/tools/export-video.ts
-var import_promises2 = require("node:fs/promises");
-var import_node_path2 = require("node:path");
+var import_node_path3 = require("node:path");
 var EXPORT_VIDEO_TOOL_NAME = "export_video";
 var inputSchema2 = external_exports.object({
   nodeId: external_exports.string().describe(
@@ -40109,9 +40174,9 @@ var writeExportedVideo = async (outPath, video) => {
   if (payload === null) {
     return { nodeId: video.nodeId, format: video.format, path: null, ...miss };
   }
-  const path6 = (0, import_node_path2.resolve)(outPath);
-  await (0, import_promises2.mkdir)((0, import_node_path2.dirname)(path6), { recursive: true });
-  await (0, import_promises2.writeFile)(path6, payload);
+  const path6 = (0, import_node_path3.resolve)(outPath);
+  await (0, import_promises2.mkdir)((0, import_node_path3.dirname)(path6), { recursive: true });
+  await writeFile(path6, payload);
   return { nodeId: video.nodeId, format: video.format, path: path6 };
 };
 var handleExportVideo = async (dispatch, rawArgs) => {
@@ -40424,8 +40489,8 @@ var getViewportTool = {
 };
 
 // mcp/vendor/figwright/packages/mcp/src/tools/import-image.ts
-var import_promises3 = require("node:fs/promises");
-var import_node_path3 = require("node:path");
+var import_promises5 = require("node:fs/promises");
+var import_node_path4 = require("node:path");
 
 // mcp/vendor/figwright/packages/mcp/src/tools/set-image-fill.ts
 var SET_IMAGE_FILL_TOOL_NAME = "set_image_fill";
@@ -40484,7 +40549,7 @@ var MAX_FILE_BYTES = 72 * 1024 * 1024;
 var megabytes = (bytes) => (bytes / 1024 / 1024).toFixed(1);
 var readImageHeader = async (file2, tool) => {
   const header = Buffer.alloc(HEADER_BYTES);
-  const handle = await (0, import_promises3.open)(file2, "r");
+  const handle = await (0, import_promises5.open)(file2, "r");
   try {
     const stats = await handle.stat();
     if (stats.isDirectory()) {
@@ -40503,7 +40568,7 @@ var resolveImagePath = async (args, tool = IMPORT_IMAGE_TOOL_NAME) => {
   if (typeof path6 !== "string") throw new Error(`${tool}: path must be a string`);
   if (rest.data !== void 0 || rest.url !== void 0)
     throw new Error(`${tool}: provide exactly one of path, data or url`);
-  const file2 = (0, import_node_path3.resolve)(path6);
+  const file2 = (0, import_node_path4.resolve)(path6);
   const { header, size } = await readImageHeader(file2, tool);
   if (!isSupportedImage(header))
     throw new Error(`${tool}: ${file2} is not a PNG, JPEG or GIF image`);
@@ -40512,7 +40577,7 @@ var resolveImagePath = async (args, tool = IMPORT_IMAGE_TOOL_NAME) => {
       `${tool}: ${file2} is ${megabytes(size)}MB, over the ${megabytes(MAX_FILE_BYTES)}MB a single relay message can carry once base64-encoded \u2014 downscale or re-compress the file.`
     );
   }
-  const bytes = await (0, import_promises3.readFile)(file2);
+  const bytes = await (0, import_promises5.readFile)(file2);
   return { ...rest, data: bytes.toString("base64") };
 };
 
@@ -40730,8 +40795,7 @@ var rotateNodesTool = {
 
 // mcp/vendor/figwright/packages/mcp/src/tools/save-image-fills.ts
 var import_node_crypto = require("node:crypto");
-var import_promises4 = require("node:fs/promises");
-var import_node_path4 = require("node:path");
+var import_node_path5 = require("node:path");
 var SAVE_IMAGE_FILLS_TOOL_NAME = "save_image_fills";
 var inputSchema3 = external_exports.object({
   nodeIds: external_exports.array(external_exports.string()).describe("Figma node ids whose IMAGE fills to extract"),
@@ -40766,8 +40830,8 @@ var carry = (img) => ({
   ...img.scaleMode !== void 0 ? { scaleMode: img.scaleMode } : {}
 });
 var writeImageFills = async (outDir, nodes, requestedNodeIds) => {
-  const dir = (0, import_node_path4.resolve)(outDir);
-  await (0, import_promises4.mkdir)(dir, { recursive: true });
+  const dir = (0, import_node_path5.resolve)(outDir);
+  await (0, import_promises2.mkdir)(dir, { recursive: true });
   const requested = new Set(requestedNodeIds);
   const toWrite = /* @__PURE__ */ new Map();
   const outNodes = nodes.map((node2) => {
@@ -40776,13 +40840,13 @@ var writeImageFills = async (outDir, nodes, requestedNodeIds) => {
       const buf = binaryPayload(img);
       if (buf === null || img.imageHash === null || !asked) return { ...carry(img), path: null };
       const { format, ext } = detectImageFormat(buf);
-      const path6 = (0, import_node_path4.join)(dir, `${contentName(buf)}.${ext}`);
+      const path6 = (0, import_node_path5.join)(dir, `${contentName(buf)}.${ext}`);
       if (!toWrite.has(path6)) toWrite.set(path6, buf);
       return { ...carry(img), format, path: path6 };
     });
     return { nodeId: node2.nodeId, images, ...node2.mixed === true ? { mixed: true } : {} };
   });
-  await Promise.all([...toWrite].map(([path6, buf]) => (0, import_promises4.writeFile)(path6, buf)));
+  await Promise.all([...toWrite].map(([path6, buf]) => writeFile(path6, buf)));
   return { nodes: outNodes };
 };
 var handleSaveImageFills = async (dispatch, rawArgs) => {
@@ -40796,8 +40860,7 @@ var handleSaveImageFills = async (dispatch, rawArgs) => {
 };
 
 // mcp/vendor/figwright/packages/mcp/src/tools/save-screenshots.ts
-var import_promises5 = require("node:fs/promises");
-var import_node_path5 = require("node:path");
+var import_node_path6 = require("node:path");
 var SAVE_SCREENSHOTS_TOOL_NAME = "save_screenshots";
 var inputSchema4 = external_exports.object({
   nodeIds: external_exports.array(external_exports.string()).describe("Figma node ids to export"),
@@ -40820,8 +40883,8 @@ var EXTENSIONS = {
 };
 var sanitize = (id) => id.replace(/[^\w.-]/g, "-");
 var writeScreenshots = async (outDir, images, request) => {
-  const dir = (0, import_node_path5.resolve)(outDir);
-  await (0, import_promises5.mkdir)(dir, { recursive: true });
+  const dir = (0, import_node_path6.resolve)(outDir);
+  await (0, import_promises2.mkdir)(dir, { recursive: true });
   const requested = new Set(request.nodeIds);
   const ext = EXTENSIONS[request.format];
   const saved = await Promise.all(
@@ -40835,8 +40898,8 @@ var writeScreenshots = async (outDir, images, request) => {
       if (payload === null || !answersRequest) {
         return { nodeId: img.nodeId, format: img.format, path: null, ...flags };
       }
-      const path6 = (0, import_node_path5.join)(dir, `${sanitize(img.nodeId)}.${ext}`);
-      await (0, import_promises5.writeFile)(path6, payload);
+      const path6 = (0, import_node_path6.join)(dir, `${sanitize(img.nodeId)}.${ext}`);
+      await writeFile(path6, payload);
       return { nodeId: img.nodeId, format: img.format, path: path6, ...flags };
     })
   );
@@ -41655,10 +41718,13 @@ function registerFigwrightTools(server2, send2) {
       description,
       inputSchema: spec.inputSchema.strict(),
       annotations: { readOnlyHint: spec.kind === "read", destructiveHint: spec.destructive === true }
-    }, async (raw) => {
+    }, async (raw, { signal }) => {
       try {
         const args = normalizeIdArgs(raw);
-        if (files[name]) return json2(await files[name](dispatch, args));
+        if (files[name]) {
+          const target = args.outDir ?? args.outPath;
+          return json2(await exportFiles(target, () => files[name](dispatch, args), signal));
+        }
         if (name === "get_screenshot") {
           return { content: screenshotContent(await dispatch(name, { ...args, forVision: true })) };
         }
@@ -41679,8 +41745,9 @@ function json2(value2) {
 }
 
 // mcp/src/surehand-tools.ts
-var import_node_fs = require("node:fs");
-var import_node_path6 = __toESM(require("node:path"));
+var import_node_fs2 = require("node:fs");
+var import_promises8 = require("node:fs/promises");
+var import_node_path7 = __toESM(require("node:path"));
 
 // mcp/node_modules/@modelcontextprotocol/sdk/dist/esm/experimental/tasks/client.js
 var ExperimentalClientTasks = class {
@@ -42398,7 +42465,7 @@ var StdioClientTransport = class {
     if (this._process) {
       throw new Error("StdioClientTransport already started! If using Client class, note that connect() calls start() automatically.");
     }
-    return new Promise((resolve6, reject) => {
+    return new Promise((resolve7, reject) => {
       this._process = (0, import_cross_spawn.default)(this._serverParams.command, this._serverParams.args ?? [], {
         // merge default env with server env because mcp server needs some env vars
         env: {
@@ -42415,7 +42482,7 @@ var StdioClientTransport = class {
         this.onerror?.(error62);
       });
       this._process.on("spawn", () => {
-        resolve6();
+        resolve7();
       });
       this._process.on("close", (_code) => {
         this._process = void 0;
@@ -42480,22 +42547,22 @@ var StdioClientTransport = class {
     if (this._process) {
       const processToClose = this._process;
       this._process = void 0;
-      const closePromise = new Promise((resolve6) => {
+      const closePromise = new Promise((resolve7) => {
         processToClose.once("close", () => {
-          resolve6();
+          resolve7();
         });
       });
       try {
         processToClose.stdin?.end();
       } catch {
       }
-      await Promise.race([closePromise, new Promise((resolve6) => setTimeout(resolve6, 2e3).unref())]);
+      await Promise.race([closePromise, new Promise((resolve7) => setTimeout(resolve7, 2e3).unref())]);
       if (processToClose.exitCode === null) {
         try {
           processToClose.kill("SIGTERM");
         } catch {
         }
-        await Promise.race([closePromise, new Promise((resolve6) => setTimeout(resolve6, 2e3).unref())]);
+        await Promise.race([closePromise, new Promise((resolve7) => setTimeout(resolve7, 2e3).unref())]);
       }
       if (processToClose.exitCode === null) {
         try {
@@ -42507,15 +42574,15 @@ var StdioClientTransport = class {
     this._readBuffer.clear();
   }
   send(message) {
-    return new Promise((resolve6) => {
+    return new Promise((resolve7) => {
       if (!this._process?.stdin) {
         throw new Error("Not connected");
       }
       const json3 = serializeMessage(message);
       if (this._process.stdin.write(json3)) {
-        resolve6();
+        resolve7();
       } else {
-        this._process.stdin.once("drain", resolve6);
+        this._process.stdin.once("drain", resolve7);
       }
     });
   }
@@ -44766,12 +44833,40 @@ var catalog_default = {
 };
 
 // mcp/src/surehand-tools.ts
+var import_confirm_export2 = __toESM(require_confirm_export());
+async function renderOutputEntries(output2, { startFrame, endFrame }) {
+  const name = import_node_path7.default.basename(output2);
+  const token = /\[(#+)\]/.exec(name);
+  const isImage = /\.(?:bmp|cin|dpx|exr|hdr|iff|jpe?g|png|psd|rla|rpf|sgi|tga|tiff?)$/i.test(name);
+  if (!token && !isImage) return [output2];
+  const prefix = token ? name.slice(0, token.index) : name;
+  const suffix = token ? name.slice(token.index + token[0].length) : "";
+  const escape2 = (part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const pattern = new RegExp("^" + escape2(prefix) + "(-?\\d{" + (token?.[1].length ?? 5) + ",})" + escape2(suffix) + "$", process.platform === "linux" ? "" : "i");
+  const directory = import_node_path7.default.dirname(output2);
+  try {
+    const names = await (0, import_promises8.readdir)(directory);
+    const entries = !isImage || startFrame === void 0 && endFrame === void 0 ? [output2] : [];
+    for (const file2 of names) {
+      const match = pattern.exec(file2);
+      if (!match) continue;
+      const frame = Number(match[1]);
+      if (frame >= (startFrame ?? -Infinity) && frame <= (endFrame ?? Infinity)) {
+        entries.push(import_node_path7.default.join(directory, file2));
+      }
+    }
+    return entries;
+  } catch (error62) {
+    if (error62.code === "ENOENT") return [];
+    throw error62;
+  }
+}
 function registerSurehandTools(server2) {
   let connection;
   function getClient() {
     if (connection) return connection.ready;
-    const bundle = import_node_path6.default.join(__dirname, "vendor", "surehand", "surehand-ae.mjs");
-    if (!(0, import_node_fs.existsSync)(bundle)) throw new Error("Surehand \u7EC4\u4EF6\u7F3A\u5931\uFF0C\u8BF7\u91CD\u65B0\u5B89\u88C5 F2A");
+    const bundle = import_node_path7.default.join(__dirname, "vendor", "surehand", "surehand-ae.mjs");
+    if (!(0, import_node_fs2.existsSync)(bundle)) throw new Error("Surehand \u7EC4\u4EF6\u7F3A\u5931\uFF0C\u8BF7\u91CD\u65B0\u5B89\u88C5 F2A");
     const client = new Client({ name: "F2A", version: "1.0.0" });
     const transport = new StdioClientTransport({
       command: process.execPath,
@@ -44799,12 +44894,44 @@ function registerSurehandTools(server2) {
       { signal, timeout: 12e4 }
     );
   }
+  async function queueOutputPaths(index, signal) {
+    const reply = await call("ae_call", { tool: "ae_get_render_settings", args: { index } }, signal);
+    const message = reply.content.find((item) => item.type === "text")?.text || "";
+    const missing = "\u65E0\u6CD5\u8BFB\u53D6\u6E32\u67D3\u961F\u5217\u7B2C " + index + " \u9879\u7684\u5168\u90E8\u8F93\u51FA\u8DEF\u5F84";
+    if (reply.isError) throw new Error(message || missing);
+    try {
+      const settings = external_exports.object({
+        index: external_exports.literal(index),
+        outputModules: external_exports.array(external_exports.object({ file: external_exports.string().refine(import_node_path7.default.isAbsolute) })).min(1)
+      }).parse(JSON.parse(message.split("\n", 1)[0]));
+      return settings.outputModules.map((module2) => module2.file);
+    } catch {
+      throw new Error(missing);
+    }
+  }
+  async function publicCall(name, args, signal) {
+    const renderArgs = name === "ae_call" && args.tool === "ae_render_background" ? args.args : name === "ae_render_background" ? args : void 0;
+    let targets = [];
+    if (typeof renderArgs?.output === "string" && renderArgs.output) {
+      targets = [import_node_path7.default.resolve(renderArgs.output)];
+    } else if (typeof renderArgs?.rqIndex === "number") {
+      targets = [...new Set(await queueOutputPaths(renderArgs.rqIndex, signal))];
+    }
+    if (targets.length) {
+      const entries = (await Promise.all(targets.map((target2) => renderOutputEntries(target2, renderArgs)))).flat();
+      const [target, ...additionalTargets] = targets;
+      if (!await (0, import_confirm_export2.confirmExport)(target, entries, { signal, additionalTargets })) {
+        return { isError: true, content: [{ type: "text", text: "\u5DF2\u53D6\u6D88\u6E32\u67D3" }] };
+      }
+    }
+    return call(name, args, signal);
+  }
   for (const { name, title, description, inputSchema: inputSchema5, annotations } of catalog_default.tools) {
     const schema = external_exports.fromJSONSchema(inputSchema5);
     server2.registerTool(
       name,
       { title, description, inputSchema: schema, annotations },
-      (args, { signal }) => call(name, args, signal)
+      (args, { signal }) => publicCall(name, args, signal)
     );
   }
   server2.server.onclose = () => {
@@ -44814,13 +44941,13 @@ function registerSurehandTools(server2) {
 }
 
 // mcp/src/aep-tools.ts
-var import_node_fs2 = require("node:fs");
-var import_node_path7 = __toESM(require("node:path"));
+var import_node_fs3 = require("node:fs");
+var import_node_path8 = __toESM(require("node:path"));
 function registerAepTools(server2, send2) {
   server2.registerTool("export_aep", {
     description: 'Export the current Figma selection to an editable AEP with its Assets and report. Open the returned project path with ae_open_project, then use compositionId to inspect the main comp. Use textMode "editable" for native AE text.',
     inputSchema: {
-      destination: external_exports.string().refine((p) => import_node_path7.default.isAbsolute(p) && /\.aep$/i.test(p), "Supply an absolute .aep path.").describe("Absolute .aep destination. F2A makes a same-named folder and overwrites the same-named project, Assets and report in it."),
+      destination: external_exports.string().refine((p) => import_node_path8.default.isAbsolute(p) && /\.aep$/i.test(p), "Supply an absolute .aep path.").describe("Absolute .aep destination. F2A creates a same-named folder and asks before replacing an existing project, Assets or report."),
       textMode: external_exports.enum(["editable", "vector", "png"]).optional().describe("Override the Figma panel text mode."),
       aeVersion: external_exports.enum(["24.0", "25.0", "26.0"]).optional().describe("Override the Figma panel AE version."),
       duration: external_exports.number().positive().max(10800).optional().describe("Override the Figma panel composition duration in seconds."),
@@ -44831,8 +44958,8 @@ function registerAepTools(server2, send2) {
     annotations: { destructiveHint: true, readOnlyHint: false }
   }, async ({ destination, textMode, aeVersion, duration: duration3, frameRate, preserveImageFilters, preserveBackgroundBlur }, { signal }) => {
     try {
-      const entry = import_node_path7.default.join(__dirname, "..", "scripts", "export-aep.cjs");
-      if (!(0, import_node_fs2.existsSync)(entry)) throw new Error("\u7F3A\u5C11 AEP \u5BFC\u51FA\u7EC4\u4EF6\uFF0C\u8BF7\u91CD\u65B0\u5B89\u88C5 F2A");
+      const entry = import_node_path8.default.join(__dirname, "..", "scripts", "export-aep.cjs");
+      if (!(0, import_node_fs3.existsSync)(entry)) throw new Error("\u7F3A\u5C11 AEP \u5BFC\u51FA\u7EC4\u4EF6\uFF0C\u8BF7\u91CD\u65B0\u5B89\u88C5 F2A");
       const { publishAep } = require(entry);
       const packet = await send2("f2a_export_aep", { textMode, aeVersion, duration: duration3, frameRate, preserveImageFilters, preserveBackgroundBlur }, signal);
       if (preserveImageFilters && !packet?.preserveImageFilters)
@@ -44941,15 +45068,15 @@ function registerAeMotionTools(server2, call, jsx) {
 
 // mcp/src/ae-motion-reuse-tools.ts
 var import_node_crypto3 = require("node:crypto");
-var import_promises7 = require("node:fs/promises");
+var import_promises10 = require("node:fs/promises");
 var import_node_os2 = __toESM(require("node:os"));
-var import_node_path9 = __toESM(require("node:path"));
+var import_node_path10 = __toESM(require("node:path"));
 
 // mcp/src/motion-library.ts
 var import_node_crypto2 = require("node:crypto");
-var import_promises6 = require("node:fs/promises");
+var import_promises9 = require("node:fs/promises");
 var import_node_os = __toESM(require("node:os"));
-var import_node_path8 = __toESM(require("node:path"));
+var import_node_path9 = __toESM(require("node:path"));
 var number4 = external_exports.number();
 var vector = external_exports.array(number4).min(1);
 var point2 = external_exports.tuple([number4, number4]);
@@ -45029,11 +45156,11 @@ function hash2(data) {
   return (0, import_node_crypto2.createHash)("sha256").update(JSON.stringify(data), "utf8").digest("hex");
 }
 function libraryPath() {
-  const local = process.env.LOCALAPPDATA ? import_node_path8.default.join(process.env.LOCALAPPDATA, "F2A") : import_node_path8.default.join(import_node_os.default.homedir(), ".f2a");
-  return import_node_path8.default.resolve(process.env.F2A_MOTION_LIBRARY || import_node_path8.default.join(local, "motion-library"));
+  const local = process.env.LOCALAPPDATA ? import_node_path9.default.join(process.env.LOCALAPPDATA, "F2A") : import_node_path9.default.join(import_node_os.default.homedir(), ".f2a");
+  return import_node_path9.default.resolve(process.env.F2A_MOTION_LIBRARY || import_node_path9.default.join(local, "motion-library"));
 }
 function builtinCatalogPath() {
-  return import_node_path8.default.resolve(__dirname, "../motion-library/builtin.json");
+  return import_node_path9.default.resolve(__dirname, "../motion-library/builtin.json");
 }
 function info(record2, file2, source = "user") {
   const { id, name, tags, createdAt, contentHash, clip: clip2, category, phase: phase2, defaultAnchor, description } = record2;
@@ -45057,7 +45184,7 @@ async function readBuiltinClips() {
   const file2 = builtinCatalogPath();
   let raw;
   try {
-    raw = await (0, import_promises6.readFile)(file2, "utf8");
+    raw = await (0, import_promises9.readFile)(file2, "utf8");
   } catch (error62) {
     if (error62.code === "ENOENT") return { file: file2, records: [] };
     throw error62;
@@ -45075,7 +45202,7 @@ async function readBuiltinClips() {
   return { file: file2, records };
 }
 async function readArtifact(file2, id) {
-  const record2 = artifact.parse(JSON.parse((await (0, import_promises6.readFile)(file2, "utf8")).replace(/^\uFEFF/, "")));
+  const record2 = artifact.parse(JSON.parse((await (0, import_promises9.readFile)(file2, "utf8")).replace(/^\uFEFF/, "")));
   if (id && record2.id !== id) throw new Error("Motion clip ID does not match its filename: " + file2);
   if (hash2(record2.clip) !== record2.contentHash) throw new Error("Motion clip content hash does not match: " + record2.name);
   return record2;
@@ -45092,14 +45219,14 @@ async function saveMotion(name, tags, data) {
     contentHash: hash2(clipData),
     clip: clipData
   };
-  const file2 = import_node_path8.default.join(root, record2.id + ".json");
-  const temp = import_node_path8.default.join(root, "." + record2.id + ".tmp");
-  await (0, import_promises6.mkdir)(root, { recursive: true });
+  const file2 = import_node_path9.default.join(root, record2.id + ".json");
+  const temp = import_node_path9.default.join(root, "." + record2.id + ".tmp");
+  await (0, import_promises9.mkdir)(root, { recursive: true });
   try {
-    await (0, import_promises6.writeFile)(temp, JSON.stringify(record2, null, 2), { encoding: "utf8", mode: 384, flag: "wx" });
-    await (0, import_promises6.rename)(temp, file2);
+    await (0, import_promises9.writeFile)(temp, JSON.stringify(record2, null, 2), { encoding: "utf8", mode: 384, flag: "wx" });
+    await (0, import_promises9.rename)(temp, file2);
   } finally {
-    await (0, import_promises6.rm)(temp, { force: true });
+    await (0, import_promises9.rm)(temp, { force: true });
   }
   return info(record2, file2);
 }
@@ -45107,7 +45234,7 @@ async function findMotions(query, limit, includeBuiltin = true) {
   const root = libraryPath();
   let files2 = [];
   try {
-    files2 = await (0, import_promises6.readdir)(root);
+    files2 = await (0, import_promises9.readdir)(root);
   } catch (error62) {
     if (error62.code !== "ENOENT") throw error62;
   }
@@ -45116,7 +45243,7 @@ async function findMotions(query, limit, includeBuiltin = true) {
   for (const name of files2) {
     const id = name.slice(0, -5);
     if (!name.endsWith(".json") || !motionId.safeParse(id).success) continue;
-    const file2 = import_node_path8.default.join(root, name);
+    const file2 = import_node_path9.default.join(root, name);
     try {
       const record2 = await readArtifact(file2, id);
       const fields = [record2.name, ...record2.tags, record2.category || "", record2.description || ""].join(" ").normalize("NFKC").toLowerCase();
@@ -45137,7 +45264,7 @@ async function findMotions(query, limit, includeBuiltin = true) {
   return { clips: [...userClips, ...builtinClips].slice(0, limit), unreadable };
 }
 async function loadMotion(id) {
-  const file2 = import_node_path8.default.join(libraryPath(), id + ".json");
+  const file2 = import_node_path9.default.join(libraryPath(), id + ".json");
   try {
     return await readArtifact(file2, id);
   } catch (error62) {
@@ -45195,8 +45322,8 @@ function result(value2) {
 function registerAeMotionReuseTools(server2, call, jsx) {
   let recording;
   async function snapshot(source, signal) {
-    const directory = await (0, import_promises7.mkdtemp)(import_node_path9.default.join(import_node_os2.default.tmpdir(), "f2a-motion-"));
-    const snapshotFile = import_node_path9.default.join(directory, "capture.json");
+    const directory = await (0, import_promises10.mkdtemp)(import_node_path10.default.join(import_node_os2.default.tmpdir(), "f2a-motion-"));
+    const snapshotFile = import_node_path10.default.join(directory, "capture.json");
     try {
       const reply = await call("ae_run_script", {
         code: jsx + "\nreturn captureMotion(args);",
@@ -45206,10 +45333,10 @@ function registerAeMotionReuseTools(server2, call, jsx) {
         transpile: false
       }, signal);
       if (reply.isError) throw new Error(reply.content.find((item) => item.type === "text")?.text || "Could not capture motion.");
-      return motionSnapshot.parse(JSON.parse((await (0, import_promises7.readFile)(snapshotFile, "utf8")).replace(/^\uFEFF/, "")));
+      return motionSnapshot.parse(JSON.parse((await (0, import_promises10.readFile)(snapshotFile, "utf8")).replace(/^\uFEFF/, "")));
     } finally {
-      await (0, import_promises7.rm)(snapshotFile, { force: true });
-      await (0, import_promises7.rmdir)(directory);
+      await (0, import_promises10.rm)(snapshotFile, { force: true });
+      await (0, import_promises10.rmdir)(directory);
     }
   }
   server2.registerTool("ae_motion_record", {
@@ -45263,7 +45390,7 @@ function registerAeMotionReuseTools(server2, call, jsx) {
   server2.registerTool("ae_motion_import", {
     description: "Import an F2A motion library JSON file and return its new clip ID.",
     inputSchema: {
-      file: external_exports.string().refine((p) => import_node_path9.default.isAbsolute(p) && /\.json$/i.test(p), "Supply an absolute motion .json path."),
+      file: external_exports.string().refine((p) => import_node_path10.default.isAbsolute(p) && /\.json$/i.test(p), "Supply an absolute motion .json path."),
       name: motionName.optional()
     },
     annotations: { readOnlyHint: false, destructiveHint: false }
@@ -45296,8 +45423,8 @@ function registerAeMotionReuseTools(server2, call, jsx) {
 }
 
 // mcp/src/ae-video-tools.ts
-var import_node_fs3 = require("node:fs");
-var import_node_path10 = __toESM(require("node:path"));
+var import_node_path11 = __toESM(require("node:path"));
+var import_confirm_export3 = __toESM(require_confirm_export());
 var prepareMp4 = String.raw`
 if (!app.project.file) throw new Error('Save an editable AEP with ae_save_project first.');
 var comp = app.project.itemByID(args.comp_id);
@@ -45332,13 +45459,15 @@ function registerAeVideoTools(server2, call) {
     description: "Render a saved AE composition to H.264 MP4 in the background. Use a composition ID, including when comp names are duplicated. Poll ae_render_jobs with the returned job ID.",
     inputSchema: {
       comp_id: external_exports.number().int().positive().describe("Composition item ID from export_aep or ae_list_comps."),
-      outputPath: external_exports.string().refine((p) => import_node_path10.default.isAbsolute(p) && /\.mp4$/i.test(p), "Supply an absolute .mp4 path."),
+      outputPath: external_exports.string().refine((p) => import_node_path11.default.isAbsolute(p) && /\.mp4$/i.test(p), "Supply an absolute .mp4 path."),
       startFrame: external_exports.number().int().min(0).optional().describe("First frame, zero-based. Defaults to the work area start."),
       endFrame: external_exports.number().int().min(0).optional().describe("Last frame, inclusive. Defaults to the work area end.")
     },
     annotations: { readOnlyHint: false, destructiveHint: true }
   }, async ({ outputPath, ...args }, { signal }) => {
-    if ((0, import_node_fs3.existsSync)(outputPath)) return { isError: true, content: [{ type: "text", text: "MP4 already exists: " + outputPath }] };
+    if (!await (0, import_confirm_export3.confirmExport)(outputPath, [outputPath], { signal })) {
+      return { isError: true, content: [{ type: "text", text: "\u5DF2\u53D6\u6D88\u6E32\u67D3" }] };
+    }
     const queued = await call("ae_run_script", { code: prepareMp4, args, undoGroup: "Queue F2A MP4" }, signal);
     if (queued.isError) return queued;
     const message = queued.content.find((item) => item.type === "text")?.text;
@@ -47565,7 +47694,7 @@ server.tool(
       }
       let base64Data;
       if (imagePath) {
-        base64Data = (await (0, import_promises8.readFile)(imagePath)).toString("base64");
+        base64Data = (await (0, import_promises11.readFile)(imagePath)).toString("base64");
       } else if (imageUrl) {
         const response = await fetch(imageUrl);
         if (!response.ok) {

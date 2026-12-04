@@ -63,8 +63,8 @@ async function connectPlugin(port, name, configure = () => {}) {
   return {figma,main,elements,nodes,socket:lastSocket, async close(){const closed=once(lastSocket,'close');lastSocket.close();await closed;}};
 }
 
-function mcpClient(file, port) {
-  const child = spawn(process.execPath,[file],{env:{...process.env,F2A_MCP_PORT:String(port)},stdio:['pipe','pipe','pipe'],windowsHide:true});
+function mcpClient(file, port, nodeArgs = []) {
+  const child = spawn(process.execPath,[...nodeArgs,file],{env:{...process.env,F2A_MCP_PORT:String(port)},stdio:['pipe','pipe','pipe'],windowsHide:true});
   const pending = new Map(); let nextId=0, buffer='', stderr='';
   child.stderr.on('data',data=>stderr+=data);
   child.stdout.on('data',data=>{

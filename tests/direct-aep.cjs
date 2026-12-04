@@ -81,9 +81,12 @@ async function check() {
   assert.equal(result.warnings.length,0,JSON.stringify(result.warnings));
   assert.deepEqual((await fs.readdir(directory)).sort(),['Assets','project.aep','report.json']);
   const parent=await fs.mkdtemp(path.join(output,'选择 位置-'));
-  const choices=[null,path.join(parent,'自定义 项目'),path.join(parent,'自定义 项目.aep')],opened=[],temporary=await fs.mkdtemp(path.join(output,'checks-'));
+  const choices=[null,path.join(parent,'自定义 项目'),path.join(parent,'自定义 项目.aep'),path.join(parent,'自定义 项目','自定义 项目.aep')],opened=[],temporary=await fs.mkdtemp(path.join(output,'checks-'));
   let pickerCalls=0,failOpen=false;
-  const server=start({port:0,quiet:true,tempRoot:temporary,openDirectory:async directory=>{
+  const confirmations=[];
+  const server=start({port:0,quiet:true,tempRoot:temporary,confirmOverwrite:async directory=>{
+    confirmations.push(directory);return confirmations.length===2;
+  },openDirectory:async directory=>{
     if(failOpen)throw new Error('Explorer failure');
     opened.push(directory);
   },chooseDestination:async(options)=>{
@@ -147,11 +150,16 @@ async function check() {
     failOpen=true;const explorerError=await open({exportId:exported.exportId});assert.equal(explorerError.status,400);assert.match((await explorerError.json()).error,/Explorer failure/);failOpen=false;
     await fs.writeFile(path.join(exported.directory,'notes.txt'),'keep');
     await fs.writeFile(path.join(exported.directory,'Assets','0009.png'),'stale');
+    assert.deepEqual(confirmations,[]);
+    assert.equal((await (await post({packet:named})).json()).cancelled,true);
+    assert.deepEqual(await fs.readFile(exported.project),original);
+    assert.equal(await fs.readFile(path.join(exported.directory,'Assets','0009.png'),'utf8'),'stale');
     const second=await post({packet:{...named,duration:7}});
     assert.equal(second.status,200,await second.clone().text());
     const duplicate=await second.json();
     assert.equal(duplicate.directory,exported.directory);
     assert.equal(duplicate.project,exported.project);
+    assert.deepEqual(confirmations,[exported.directory,exported.directory]);
     assert.equal(JSON.parse(await fs.readFile(path.join(duplicate.directory,'report.json'),'utf8')).duration,7);
     assert.equal((await fs.readdir(path.join(duplicate.directory,'Assets'))).length,2,'Stale assets are replaced');
     assert.equal(await fs.readFile(path.join(duplicate.directory,'notes.txt'),'utf8'),'keep');

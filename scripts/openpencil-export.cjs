@@ -9,6 +9,7 @@ const { createRunner } = require('../openpencil/runner.cjs');
 const { exportAep } = require('./export-aep.cjs');
 const { exportWeb } = require('./export-web.cjs');
 const { exportPsd } = require('./export-psd.cjs');
+const { confirmExport } = require('./confirm-export.cjs');
 
 function printHelp() {
   console.log([
@@ -260,7 +261,13 @@ async function runExport(opts, deps = {}) {
     const outPath = path.resolve(opts.output);
     const filePath = outPath.toLowerCase().endsWith('.json') ? outPath : path.join(outPath, 'packet.json');
     await fs.mkdir(path.dirname(filePath), { recursive: true });
-    await fs.writeFile(filePath, JSON.stringify(packet, null, 2) + '\n', 'utf8');
+    const json = JSON.stringify(packet, null, 2) + '\n';
+    try { await fs.writeFile(filePath, json, {flag: 'wx'}); }
+    catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      if (!await confirmExport(filePath, [filePath], deps)) return { format: 'packet', cancelled: true };
+      await fs.writeFile(filePath, json);
+    }
     return { format: 'packet', file: filePath, name: packet.name, imageCount: packet.images.length };
   }
   if (opts.format === 'web') {
@@ -290,6 +297,8 @@ async function main(argv = process.argv.slice(2)) {
   const result = await runExport(opts);
   if (opts.json || opts.listDocuments) {
     console.log(JSON.stringify(result, null, 2));
+  } else if (result.cancelled) {
+    console.log('已取消导出');
   } else if (result.format === 'aep') {
     console.log('已导出 AEP: ' + result.project + ' (' + result.totalMs + ' ms)');
   } else if (result.format === 'web') {

@@ -76,7 +76,13 @@ process.stdin.once('end', () => { void server.close(); });
 server.connect(new StdioServerTransport()).catch(error => {console.error(error);process.exit(1);});
 `;
   const settings = {absWorkingDir:root, bundle:true, platform:'node', target:'node20', format:'cjs', legalComments:'inline', metafile:true, external:['bufferutil','utf-8-validate']};
-  const built = await esbuild.build({...settings, alias:sharedAlias, stdin:{contents:entry, loader:'ts', resolveDir:mcp, sourcefile:'f2a-server.ts'}, outfile:path.join(mcp,'server.cjs')});
+  const diskExporters = ['save-screenshots', 'save-image-fills', 'export-pdf', 'export-video']
+    .map(name => path.join(figwright, 'packages/mcp/src/tools', name + '.ts'));
+  const exportFiles = {name:'figwright-export-files', setup(build) {
+    build.onResolve({filter:/^node:fs\/promises$/}, ({importer}) => diskExporters.includes(importer)
+      ? {path:path.join(mcp, 'src/figwright-export-files.ts')} : undefined);
+  }};
+  const built = await esbuild.build({...settings, alias:sharedAlias, plugins:[exportFiles], stdin:{contents:entry, loader:'ts', resolveDir:mcp, sourcefile:'f2a-server.ts'}, outfile:path.join(mcp,'server.cjs')});
   const relay = await esbuild.build({...settings, entryPoints:[path.join(mcp,'src/relay.cjs')], outfile:path.join(mcp,'relay.cjs')});
 
   const plugin = await fs.readFile(path.join(vendor,'plugin.js'),'utf8');
