@@ -105,7 +105,24 @@ async function check() {
     assert.ok(h.messages.some(m => m.type === 'image-deferred' && m.meta.sourceId === logo.id && m.hash === 'large'),
       'Original Logo should remain available for ' + JSON.stringify(options));
   }
-  console.log('PASS: native 1–4x web and PSD image sampling, source assets, editable grading and independent masks');
+  const zoom = picture('Crop transform', 'large', 'CROP', {imageTransform: [[0.5,0,0.25],[0,0.5,0.25]]});
+  const tile = picture('Tiled texture', 'large', 'TILE');
+  const sourceLogo = picture('*Original logo', 'large', 'FIT');
+  const original = harness(group('Originals', [sourceLogo, zoom, tile]));
+  original.figma.getImageByHash = h.figma.getImageByHash;
+  original.figma.createRectangle = h.figma.createRectangle;
+  for (const target of ['ae', 'aep', 'psd', 'web']) {
+    const result = await original.run(true, true, true, false, {...settings, target, rasterScale: 'original'});
+    for (const n of [sourceLogo, zoom]) {
+      const im = result.images.find(image => image.sourceId === n.id);
+      assert.deepEqual([im.originalImage, im.natW, im.natH, im.rasterScale], [true, 400, 240, null]);
+      assert.deepEqual(Buffer.from(original.messages.find(m => m.type === 'image-chunk' && m.meta?.sourceId === n.id).dataPart, 'base64'), largePng);
+    }
+    assert.equal(result.images.find(im => im.sourceId === zoom.id).imageMatrix.length, 6);
+    const baked = result.images.find(im => im.sourceId === tile.id);
+    assert.ok(!baked.originalImage && baked.rasterScale === 1);
+  }
+  console.log('PASS: original image bytes, dimensions and crop across all targets; native 1–4x web and PSD sampling');
 }
 
 check().catch(error => { console.error(error); process.exitCode = 1; });

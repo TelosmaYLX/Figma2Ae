@@ -31,7 +31,7 @@ function printHelp() {
     '  --ae-version <ver>       AEP 目标版本（默认 26.0）',
     '  --duration <sec>         合成时长秒数（默认 10）',
     '  --fps <n>                合成帧率（默认 30）',
-    '  --raster-scale <1..4>    切图倍率（默认 1）',
+    '  --raster-scale <1..4|original>  切图倍率或使用原图（默认 1）',
     '  --ae-port <n>            AE 桥接服务端口（默认 7365，仅 --format ae）',
     '  --no-organize            关闭保留分组层级（不嵌套容器预合成）',
     '  --no-precomp-layers      关闭单图层嵌套预合成',
@@ -96,7 +96,10 @@ function parseArgs(argv) {
     else if (arg === '--ae-version' && argv[i + 1]) opts.aeVersion = String(argv[++i]);
     else if (arg === '--duration' && argv[i + 1]) opts.duration = Number(argv[++i]);
     else if (arg === '--fps' && argv[i + 1]) opts.fps = Number(argv[++i]);
-    else if (arg === '--raster-scale' && argv[i + 1]) opts.rasterScale = Number(argv[++i]);
+    else if (arg === '--raster-scale' && argv[i + 1]) {
+      const scale = argv[++i];
+      opts.rasterScale = scale === 'original' ? scale : Number(scale);
+    }
     else if (arg === '--ae-port' && argv[i + 1]) opts.aePort = Number(argv[++i]);
     else if (arg === '--no-organize') opts.organize = false;
     else if (arg === '--no-precomp-layers') opts.precompLayers = false;

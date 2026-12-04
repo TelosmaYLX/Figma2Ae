@@ -146,6 +146,7 @@ function _effectName(e) {
 var _rasterTexts = false;       // opt-in: export each remaining text node as a PNG
 var _outlineTexts = false;     // opt-in: export text glyphs as filled vector paths
 var _rasterScale = 1;
+var _useOriginalImages = false;
 var _rasterRenderScale = 1;
 var _bicubicExport = false;
 var _rasterOrigin = { x: 0, y: 0 };
@@ -204,8 +205,18 @@ function _rootPrefix(n) {
   return match ? match[0] : '';
 }
 function _isForcedRaster(n) { return !!(n && n.name && n.name.charAt(_rootPrefix(n).length) === '*'); }
+function _markedImageHasOriginal(n) {
+  if (n.isMask || (!_isRect(n) && n.type !== 'ELLIPSE') || !Array.isArray(n.fills) || n.strokes === figma.mixed) return false;
+  var paints = n.fills.filter(function (p) { return p.visible !== false; });
+  var paint = paints[0];
+  return paints.length === 1 && paint.type === 'IMAGE' && paint.imageHash &&
+    (!paint.blendMode || paint.blendMode === 'NORMAL') && !_hasImageAdjustments(paint) &&
+    !(n.strokes || []).some(function (p) { return p.visible !== false; }) &&
+    !(n.effects || []).some(function (e) { return e.visible !== false; }) &&
+    _canPlaceOriginalImage(n, paint);
+}
 function _rasterWhole(n) {
-  return _isForcedRaster(n) || n.type === 'TEXT_PATH' ||
+  return (_isForcedRaster(n) && !(_useOriginalImages && _markedImageHasOriginal(n))) || n.type === 'TEXT_PATH' ||
          (_rasterAllGroups && n.type === 'GROUP' && n !== _temporaryExportRoot) ||
          (_rasterInstances && (n.type === 'INSTANCE' || !!_exportInstanceNodes[n.id]));
 }
@@ -613,7 +624,7 @@ function _imageCropPlacement(n, paint) {
   ]);
   return [m[0][0], m[1][0], m[0][1], m[1][1], m[0][2], m[1][2]];
 }
-function _canPlaceGradedOriginal(n, paint) {
+function _canPlaceOriginalImage(n, paint) {
   var corners = [n.topLeftRadius, n.topRightRadius, n.bottomLeftRadius, n.bottomRightRadius];
   if (['RECTANGLE', 'ROUNDED_RECTANGLE', 'ELLIPSE', 'FRAME', 'COMPONENT', 'INSTANCE'].indexOf(n.type) < 0 ||
       paint.scaleMode === 'TILE' || paint.rotation ||
@@ -638,7 +649,7 @@ function _imageGradePasses(n, organize, rootId) {
   var passes = [];
   paints.forEach(function (paint) {
     if (paint.type === 'IMAGE' && _hasImageAdjustments(paint)) {
-      passes.push({ image: paint, original: _canPlaceGradedOriginal(n, paint) });
+      passes.push({ image: paint, original: _canPlaceOriginalImage(n, paint) });
     } else {
       var last = passes[passes.length - 1];
       if (!last || !last.paints) { last = { paints: [] }; passes.push(last); }
@@ -683,6 +694,7 @@ function _singleImageNeedsRaster(n, effects) {
       // AE's centred cover-fit is NOT Figma CROP: imageTransform carries the user's crop/zoom.
       // Export just this leaf as rendered by Figma, retaining its own layer and full-resolution
       // appearance instead of silently discarding that transform.
+      if (_useOriginalImages && p.scaleMode === 'CROP' && p.imageTransform && _canPlaceOriginalImage(n, p)) continue;
       if (p.scaleMode === 'CROP' || (p.imageTransform && !_isIdentityMatrix(p.imageTransform))) crop = true;
     }
   } catch (e) { return false; }
@@ -2049,7 +2061,8 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
   for (var rasterKey in _rasterOptionNames) _rasterOptions[rasterKey] = rasterOptions[rasterKey] == null ?
     (rasterDefaults || (rasterKey === 'masks' && _nativeImageMasks)) : rasterOptions[rasterKey] === true;
   _convertMasks = convertMasks === true || rasterDefaults || _nativeImageMasks || _rasterOptions.masks;
-  _rasterScale = options.rasterScale == null ? 1 : Number(options.rasterScale);
+  _useOriginalImages = options.rasterScale === 'original';
+  _rasterScale = _useOriginalImages || options.rasterScale == null ? 1 : Number(options.rasterScale);
   _bicubicExport = options.bicubicExport === true;
   _rasterRenderScale = _rasterScale * (_bicubicExport ? 2 : 1);
   _rasterScheduler = options.rasterScheduler || null;
@@ -2470,6 +2483,7 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
     _precompLayers = false;
     _rasterScheduler = null;
     _webTarget = false;
+    _useOriginalImages = false;
     _preserveBackgroundBlur = false;
     _editableBackdrops = {};
     _exporting = false;
@@ -2486,7 +2500,7 @@ async function _exportReferenceNode(nodeId, origin, rasterOrigin, rasterScale, b
   var workspace = null;
   try {
     _rasterOrigin = rasterOrigin || { x: 0, y: 0 };
-    _rasterScale = rasterScale == null ? 1 : Number(rasterScale);
+    _rasterScale = rasterScale == null || rasterScale === 'original' ? 1 : Number(rasterScale);
     _bicubicExport = bicubicExport === true;
     _rasterRenderScale = _rasterScale * (_bicubicExport ? 2 : 1);
     _rasterScheduler = rasterScheduler || null;
@@ -3031,6 +3045,7 @@ function collectEffects(root, rootBox) {
 function _ext(bytes) {
   if (bytes.length > 3 && bytes[0] === 0x89 && bytes[1] === 0x50) return "png";
   if (bytes.length > 2 && bytes[0] === 0xFF && bytes[1] === 0xD8) return "jpg";
+  if (bytes.length > 3 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46) return "gif";
   if (bytes.length > 3 && bytes[0] === 0x47 && bytes[1] === 0x49) return "gif";
   return "png";
 }
@@ -3053,7 +3068,7 @@ function _imagePaintMeta(n, f, rootId, organize, editable) {
   var b = n.absoluteBoundingBox;
   var mode = f.scaleMode || 'FILL';
   var imageMatrix = null;
-  if (mode === 'CROP' && f.imageTransform && (editable || _usesIndependentMask(n))) {
+  if (mode === 'CROP' && f.imageTransform && (_useOriginalImages || editable || _usesIndependentMask(n))) {
     imageMatrix = _imageCropPlacement(n, f);
   }
   var m = _matteOf(n);
@@ -3075,7 +3090,7 @@ function _imagePaintMeta(n, f, rootId, organize, editable) {
     sourceId: _exportSourceIds[n.id] || n.id,
     name: editable ? n.name || 'image' : (n.name || 'image').replace(/[^A-Za-z0-9_\-]+/g, '_'),
     hash: f.imageHash,
-    imageMatrix: imageMatrix, preserveSource: editable || _usesIndependentMask(n),
+    imageMatrix: imageMatrix, preserveSource: _useOriginalImages || editable || _usesIndependentMask(n),
     imageFilters: editable ? f.filters : null,
     cx: ccx, cy: ccy, cw: lw, ch: lh,
     x: b.x, y: b.y, w: b.width, h: b.height,
@@ -3124,8 +3139,9 @@ async function collectImages(root, rootId, organize, rasterFillByNode, matchImag
           var f = n.fills[i];
           if (f.type !== 'IMAGE' || f.visible === false || !f.imageHash) continue;
           var im = _imagePaintMeta(n, f, rootId, organize, false);
-          if (matchImageSampling && !im.preserveSource && (im.scaleMode === 'FILL' || im.scaleMode === 'FIT') &&
-              (!f.blendMode || f.blendMode === 'NORMAL') && await _imageNeedsSourceSampling(im, imageSizes, keepImageCrop)) {
+          var renderFill = _useOriginalImages && !_canPlaceOriginalImage(n, f);
+          if (renderFill || (matchImageSampling && !im.preserveSource && (im.scaleMode === 'FILL' || im.scaleMode === 'FIT') &&
+              (!f.blendMode || f.blendMode === 'NORMAL') && await _imageNeedsSourceSampling(im, imageSizes, keepImageCrop))) {
             im = _rasterFillMeta(n, root, organize);
             im._node = n; // Keep the image placeholder in legacy SVG exports.
             im.paints = [f];
@@ -3174,6 +3190,7 @@ async function shipImages(images, commandId, deferHashImages) {
         blend: im.blend || 'NORMAL', path: im.path || null, z: (im.z || 0), maskId: im.maskId || null,
         hidden: !!im.hidden, reference: !!im.reference, shadow: !!im.shadow, shadowBase: im.shadowBase || null, mergedBlend: !!im.mergedBlend, external: !!im.external };
       if (im.backgroundBlur) deferredMeta.backgroundBlur = im.backgroundBlur;
+      if (_useOriginalImages) deferredMeta.originalImage = true;
       if (im.imageFilters) {
         deferredMeta.imageFilters = {};
         _imageAdjustmentNames.forEach(function (key) { deferredMeta.imageFilters[key] = im.imageFilters[key] || 0; });
@@ -3220,6 +3237,7 @@ async function shipImages(images, commandId, deferHashImages) {
                  blend: im.blend || 'NORMAL', path: im.path || null, z: (im.z || 0), maskId: im.maskId || null,
                  hidden: !!im.hidden, reference: !!im.reference, shadow: !!im.shadow, shadowBase: im.shadowBase || null, mergedBlend: !!im.mergedBlend, external: !!im.external };
     if (im.backgroundBlur) meta.backgroundBlur = im.backgroundBlur;
+    if (_useOriginalImages && im.hash && !im.rasterScale) meta.originalImage = true;
     if (im.imageFilters) {
       meta.imageFilters = {};
       _imageAdjustmentNames.forEach(function (key) { meta.imageFilters[key] = im.imageFilters[key] || 0; });

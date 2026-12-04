@@ -486,7 +486,7 @@ function createRunner(client, runnerOptions = {}) {
 
       const referenceIds = Array.isArray(shipMsg.referenceIds) ? shipMsg.referenceIds : sel.ids;
       if (includeReferences && referenceIds.length) {
-        const rasterScale = settings.rasterScale == null ? 1 : Number(settings.rasterScale);
+        const rasterScale = settings.rasterScale == null ? 1 : settings.rasterScale;
         const bicubicExport = settings.bicubicExport === true;
         for (let ri = 0; ri < referenceIds.length; ri++) {
           const status = '正在渲染原图对照 ' + (ri + 1) + '/' + referenceIds.length + '…';

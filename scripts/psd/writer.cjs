@@ -898,7 +898,7 @@ async function buildPsdImageLayers(im, vectorMasksById, rasterMasksById, linkedF
     const right = Math.ceil(Math.max(...xs) - 1e-6);
     const bottom = Math.ceil(Math.max(...ys) - 1e-6);
     imageData = warpRgbaAffine(src, right - left, bottom - top, [a, b, c, d, x - left, y - top]);
-    if (im.rasterScale > 1) {
+    if (im.rasterScale > 1 || im.originalImage) {
       const id = randomUUID();
       const name = safeFilename(im.name, 'Image', 100) + '.' + detectImageExt(encoded);
       linkedFiles.push({ id, name, data: encoded });

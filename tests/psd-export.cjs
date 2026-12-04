@@ -430,6 +430,7 @@ async function checkMaskedBlendsAndMinification() {
       const transfer = readPsd(new Uint8Array(data), {skipLayerImageData: true, skipCompositeImageData: true, skipThumbnail: true});
       assert.equal(transfer.children.length, 1);
       const group = transfer.children[0];
+      assert.deepEqual(Buffer.from(transfer.linkedFiles.find(f => f.id === group.children.find(l => l.name === 'Avatar').placedLayer.id).data), REAL_PNG);
       assert.equal(group.blendMode, 'pass through');
       assert.ok(group.children.some(layer => layer.name === 'Title' && layer.text?.text === 'HELLO世界'));
       const reference = group.children.at(-1);
@@ -653,6 +654,7 @@ async function checkMaskedBlendsAndMinification() {
     assert.equal(artFolder.children.some(l => l.name === 'Hidden'), false);
 
     // 3b. Editable text + organize=false + ignoreHidden=false + overwrite
+    h.elements['raster-scale'].value = 'original';
     h.elements['text-mode'].value = 'editable';
     h.elements['organize'].checked = false;
     h.elements['ignorehidden'].checked = false;
@@ -665,6 +667,10 @@ async function checkMaskedBlendsAndMinification() {
     const parsed2 = readPsd(new Uint8Array(fs.readFileSync(file2)), { skipLayerImageData: true, skipCompositeImageData: true, skipThumbnail: true });
     assert.equal(parsed2.children[parsed2.children.length - 1].name, 'Hero_Banner_01_原图对照');
     const edText = parsed2.children.find(l => l.name === 'Title');
+    const originalAvatar = parsed2.children.find(l => l.name === 'Avatar');
+    assert.ok(originalAvatar.vectorMask);
+    assert.deepEqual([originalAvatar.placedLayer.width, originalAvatar.placedLayer.height], [8, 8]);
+    assert.deepEqual(Buffer.from(parsed2.linkedFiles.find(f => f.id === originalAvatar.placedLayer.id).data), REAL_PNG);
     assert.ok(edText && edText.text && edText.text.text === 'HELLO世界' && edText.text.styleRuns.length === 2);
     assert.equal(edText.text.paragraphStyle.justification, 'center');
     assert.equal(parsed2.children.find(l => l.name === 'Hidden').hidden, true);
@@ -717,6 +723,7 @@ async function checkMaskedBlendsAndMinification() {
     // 4. OpenPencil CLI (--format psd) shares the exact same export-psd.cjs backend!
     const opCliOut = path.join(tmpRoot, 'openpencil-cli.psd');
     const cliOpts = parseOpenPencilArgs(['--format', 'psd', '-o', opCliOut, '--text-mode', 'vector']);
+    assert.equal(parseOpenPencilArgs(['--raster-scale', 'original']).rasterScale, 'original');
     assert.equal(cliOpts.format, 'psd');
     const cliRes = await runOpenPencilExport(cliOpts, {
       quiet: true,

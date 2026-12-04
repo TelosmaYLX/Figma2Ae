@@ -126,7 +126,8 @@ function ui(packet, behavior='success') {
       if(message.type!=='ship-selection')return;
       assert.equal(message.useNodes,true);
       assert.equal(message.target,'aep');
-      assert.equal(message.rasterScale,Number(elements['raster-scale'].value));
+      const scale = elements['raster-scale'].value;
+      assert.equal(message.rasterScale,scale === 'original' ? scale : Number(scale));
       assert.equal(message.nativeImageMasks,elements['native-image-masks'].value==='separate');
       assert.equal(message.convertMasks,true);
       assert.equal(message.rasterGroups,undefined,'No broad hidden rasterization switch');
@@ -297,6 +298,10 @@ assert.match(pluginCode, /figma\.showUI\(__html__, \{ width: 320, height: 800, t
   h.elements['raster-scale'].value='4';h.elements['export-aep'].onclick();
   for(let i=0;i<200&&h.context.aepBusy;i++)await flush();
   assert.equal(h.posts.find(message=>message.type==='ship-selection').rasterScale,4);
+  const original = ui(packet);
+  original.elements['raster-scale'].value='original';original.elements['export-aep'].onclick();
+  for(let i=0;i<200&&original.context.aepBusy;i++)await flush();
+  assert.equal(original.posts.find(message=>message.type==='ship-selection').rasterScale,'original');
   function composite(fg,bg){const a=fg[3]/255,b=bg[3]/255,alpha=a+b*(1-a);return [0,1,2].map(i=>alpha?Math.round((fg[i]*a+bg[i]*b*(1-a))/alpha):0).concat(Math.round(alpha*255));}
   for(const clean of [[0,0,0,0],[90,180,225,128],[255,255,255,255]])for(const shadow of [[0,0,0,128],[30,70,120,80]]){
     const full=composite(clean,shadow),recovered=Array.from(h.context.extractAepShadow(full,clean));
@@ -349,7 +354,7 @@ assert.match(pluginCode, /figma\.showUI\(__html__, \{ width: 320, height: 800, t
   firstOpen.elements['aep-fps'].value = '60'; firstOpen.elements['aep-fps'].onchange();
   firstOpen.elements['text-mode'].value = 'editable'; firstOpen.elements['text-mode'].onchange();
   firstOpen.elements['native-image-masks'].value = 'merge'; firstOpen.elements['native-image-masks'].onchange();
-  firstOpen.elements['raster-scale'].value = '3'; firstOpen.elements['raster-scale'].onchange();
+  firstOpen.elements['raster-scale'].value = 'original'; firstOpen.elements['raster-scale'].onchange();
   for (const id of ['organize','precomp-layers','enableclip','ignorehidden','raster-effects','raster-paints','raster-image-crops','raster-masks','raster-booleans','mergeblends']) {
     firstOpen.elements[id].checked = false; firstOpen.elements[id].onchange();
   }
@@ -365,7 +370,8 @@ assert.match(pluginCode, /figma\.showUI\(__html__, \{ width: 320, height: 800, t
   assert.equal(secondOpen.elements['text-mode'].value, 'editable');
   assert.match(secondOpen.elements['text-mode-hint'].textContent, /细描边文字自动转为矢量/);
   assert.equal(secondOpen.elements['native-image-masks'].value, 'merge');
-  assert.equal(secondOpen.elements['raster-scale'].value, '3');
+  assert.equal(secondOpen.elements['raster-scale'].value, 'original');
+  assert.match(secondOpen.elements['raster-scale-hint'].textContent, /保留图片原始像素/);
   for (const id of ['organize','precomp-layers','enableclip','ignorehidden','raster-effects','raster-paints','raster-image-crops','raster-masks','raster-booleans','mergeblends']) {
     assert.equal(secondOpen.elements[id].checked, false, id + ' must restore false');
   }

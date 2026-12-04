@@ -217,9 +217,10 @@
         <option value="2">2×</option>
         <option value="3">3×</option>
         <option value="4">4×</option>
+        <option value="original">使用原图</option>
       </select>
     </div>
-    <div class="hint">倍率只影响栅格化图片。</div>
+    <div id="raster-scale-hint" class="hint">倍率只影响栅格化图片。</div>
   </fieldset>
   <details id="effect-options">
     <summary>效果</summary>
@@ -305,6 +306,10 @@
     var el = $('text-mode'), hint = el && hints[el.value];
     if (hint) $('text-mode-hint').textContent = hint;
   }
+  function updateRasterScaleHint() {
+    $('raster-scale-hint').textContent = $('raster-scale').value === 'original'
+      ? '保留图片原始像素，合成切图按 1× 导出。' : '倍率只影响栅格化图片。';
+  }
   function hasOption(select, value) {
     if (!select || !select.options) return true;
     for (var i = 0; i < select.options.length; i++) {
@@ -341,6 +346,7 @@
       if (el && !dirtySettings[id] && typeof saved[id] === 'string' && hasOption(el, saved[id])) el.value = saved[id];
     }
     updateTextModeHint();
+    updateRasterScaleHint();
   }
   function bindSettingPersistence() {
     var i;
@@ -353,6 +359,7 @@
       if (el) el.onchange = function () {
         dirtySettings[id] = true;
         if (id === 'text-mode') updateTextModeHint();
+        if (id === 'raster-scale') updateRasterScaleHint();
         savePanelSettings();
       };
     })(SELECT_SETTINGS[i]);
@@ -460,10 +467,11 @@
   })(toolId);
   function exportSettings(direct, format) {
     var textMode = $('text-mode').value;
+    var scale = $('raster-scale').value;
     var target = format === 'web' ? 'web' : (format === 'psd' || format === 'photoshop' ? 'psd' : (direct ? 'aep' : 'ae'));
     return { target: target, useNodes: true, organize: $('organize').checked,
       precompLayers: target !== 'psd' && $('precomp-layers').checked,
-      rasterScale: Number($('raster-scale').value), nativeImageMasks: $('native-image-masks').value === 'separate',
+      rasterScale: scale === 'original' ? scale : Number(scale), nativeImageMasks: $('native-image-masks').value === 'separate',
       preserveImageFilters: target !== 'psd' && $('preserve-image-filters').checked,
       preserveBackgroundBlur: target !== 'web' && target !== 'psd' && $('preserve-background-blur').checked,
       ignoreHidden: $('ignorehidden').checked, convertMasks: true,
