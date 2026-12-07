@@ -40,7 +40,7 @@ const readme = `# F2A 图层整理 Skill + MCP（独立包 v${version}）
 
 | 路径 | 作用 |
 | --- | --- |
-| \`skills/f2a-figma-layer-tidy/\` | 图层整理 skill：\`SKILL.md\`、\`references/\`、像素门禁 \`scripts/compare_pixels.py\` |
+| \`skills/f2a-figma-layer-tidy/\` | 图层整理 skill：\`SKILL.md\`、\`references/\`、树诊断 \`scripts/analyze_tree.py\`、像素门禁 \`scripts/compare_pixels.py\` |
 | \`mcp/\` | F2A MCP 服务：\`server.cjs\`、\`relay.cjs\`、\`launcher.cjs\` |
 | \`figma-plugin/\` | F2A Figma 插件；本机已安装 F2A 时可忽略 |
 | \`licenses/\`、\`mcp/THIRD_PARTY_LICENSES.txt\` | 随包第三方代码的许可 |
