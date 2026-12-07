@@ -24,6 +24,7 @@ var F2A_LAYER_COMMANDS = {
   set_clips_content: setClipsContent,
   search_nodes: searchNodes,
   detach_instances: detachInstances,
+  expand_containers: expandContainers,
   batch: batchCommand
 };
 
@@ -42,7 +43,7 @@ var F2A_BATCH_COMMANDS = {
   set_focus: true, set_selections: true,
   group_nodes: true, ungroup_nodes: true, reorder_nodes: true, reparent_nodes: true,
   batch_rename_nodes: true, set_visible: true, set_locked: true, set_clips_content: true,
-  detach_instances: true
+  detach_instances: true, expand_containers: true
 };
 
 function f2aIds(params, field) {
@@ -72,21 +73,59 @@ function f2aDescribe(node) {
   return '"' + (node.name || '') + '" (' + node.type + ')';
 }
 
-// Absolute position, so a move can keep the layer where the designer left it.
-function f2aAbsolute(node) {
-  if (!node || !node.absoluteTransform) return null;
-  return { x: node.absoluteTransform[0][2], y: node.absoluteTransform[1][2] };
+// Full 2x3 affine matrix helpers so moves/expansions preserve rotated, scaled and flipped artwork.
+function f2aCloneTransform(m) {
+  if (!m || !m[0] || !m[1]) return null;
+  return [
+    [m[0][0], m[0][1], m[0][2]],
+    [m[1][0], m[1][1], m[1][2]]
+  ];
 }
 
-function f2aRestorePosition(node, absolute, parent) {
-  if (!absolute || !('x' in node) || !('y' in node)) return;
-  var origin = f2aAbsolute(parent) || { x: 0, y: 0 };
-  node.x = absolute.x - origin.x;
-  node.y = absolute.y - origin.y;
+function f2aMatrixProduct(a, b) {
+  return [
+    [a[0][0] * b[0][0] + a[0][1] * b[1][0], a[0][0] * b[0][1] + a[0][1] * b[1][1], a[0][0] * b[0][2] + a[0][1] * b[1][2] + a[0][2]],
+    [a[1][0] * b[0][0] + a[1][1] * b[1][0], a[1][0] * b[0][1] + a[1][1] * b[1][1], a[1][0] * b[0][2] + a[1][1] * b[1][2] + a[1][2]]
+  ];
 }
 
-// figma.group() requires every node to be a sibling. Report the first offender by name instead of
-// letting Figma fail with a bare "nodes must have the same parent".
+function f2aInverseMatrix(m) {
+  var a = m[0][0], b = m[0][1], x = m[0][2], c = m[1][0], d = m[1][1], y = m[1][2];
+  var det = a * d - b * c;
+  if (!det) return null;
+  return [[d / det, -b / det, (b * y - d * x) / det], [-c / det, a / det, (c * x - a * y) / det]];
+}
+
+function f2aIsPureTranslation(m) {
+  return Math.abs(m[0][0] - 1) < 1e-6 && Math.abs(m[0][1]) < 1e-6 &&
+         Math.abs(m[1][0]) < 1e-6 && Math.abs(m[1][1] - 1) < 1e-6;
+}
+
+// In Figma, GROUP / BOOLEAN_OPERATION nodes share their nearest non-group ancestor's coordinate space.
+function f2aRelativeTransformForParent(parent, absTransform) {
+  var origin = parent;
+  while (origin && (origin.type === 'GROUP' || origin.type === 'BOOLEAN_OPERATION')) origin = origin.parent;
+  if (!origin || origin.type === 'PAGE' || !origin.absoluteTransform) return absTransform;
+  var inv = f2aInverseMatrix(origin.absoluteTransform);
+  if (!inv) return absTransform;
+  return f2aMatrixProduct(inv, absTransform);
+}
+
+function f2aRestoreTransform(node, absTransform, parent) {
+  if (!absTransform) return;
+  var rel = f2aRelativeTransformForParent(parent, absTransform);
+  if ('relativeTransform' in node) {
+    try { node.relativeTransform = rel; } catch (e) {}
+  }
+  // Keep plain x/y in sync for non-rotated pure translations (and lightweight test doubles).
+  if (f2aIsPureTranslation(rel) && 'x' in node && 'y' in node) {
+    if (Math.abs(node.x - rel[0][2]) > 1e-6) node.x = rel[0][2];
+    if (Math.abs(node.y - rel[1][2]) > 1e-6) node.y = rel[1][2];
+  }
+}
+
+// figma.group() requires every node to be a sibling. Keep the natural z-order position (matching
+// the highest selected member in the original stack) unless an explicit index is passed.
 async function groupNodes(params) {
   var ids = f2aIds(params);
   var resolved = await f2aResolve(ids);
@@ -98,12 +137,52 @@ async function groupNodes(params) {
   if (!('appendChild' in parent)) {
     throw new Error('The parent of ' + f2aDescribe(resolved.nodes[0]) + ' cannot contain children');
   }
+  var seen = {};
+  var unique = [];
   for (var i = 0; i < resolved.nodes.length; i++) {
-    if (resolved.nodes[i].parent !== parent) {
-      throw new Error(f2aDescribe(resolved.nodes[i]) + ' has a different parent; move the layers into one parent with reparent_nodes first');
+    var candidate = resolved.nodes[i];
+    if (candidate.parent !== parent) {
+      throw new Error(f2aDescribe(candidate) + ' has a different parent; move the layers into one parent with reparent_nodes first');
+    }
+    if (!seen[candidate.id]) {
+      seen[candidate.id] = true;
+      unique.push(candidate);
     }
   }
-  var group = figma.group(resolved.nodes, parent);
+  // Preserve each member's original bottom-to-top stacking order inside the new group.
+  var ordered = [];
+  var maxOriginalIndex = -1;
+  var remainingCount = 0;
+  for (var ci = 0; ci < parent.children.length; ci++) {
+    var child = parent.children[ci];
+    if (seen[child.id]) {
+      ordered.push(child);
+      maxOriginalIndex = ci;
+    } else {
+      remainingCount++;
+    }
+  }
+  var targetIndex;
+  if (typeof params.index === 'number' && isFinite(params.index)) {
+    targetIndex = Math.max(0, Math.min(Math.floor(params.index), remainingCount));
+  } else {
+    var beforeCount = 0;
+    for (var bi = 0; bi < maxOriginalIndex; bi++) {
+      if (!seen[parent.children[bi].id]) beforeCount++;
+    }
+    targetIndex = beforeCount;
+  }
+  var group = figma.group(ordered, parent, targetIndex);
+  var actual = parent.children.indexOf(group);
+  if (actual !== targetIndex && 'insertChild' in parent) {
+    if (targetIndex >= parent.children.length - 1) parent.appendChild(group);
+    else {
+      parent.insertChild(targetIndex, group);
+      if (parent.children.indexOf(group) < targetIndex && targetIndex + 1 <= parent.children.length) {
+        parent.insertChild(targetIndex + 1, group);
+      }
+    }
+  }
   if (typeof params.name === 'string' && params.name) group.name = params.name;
   var label = group.name;
   return {
@@ -113,7 +192,7 @@ async function groupNodes(params) {
     type: group.type,
     parentId: parent.id,
     index: parent.children.indexOf(group),
-    grouped: resolved.nodes.map(function (node) { return node.id; }),
+    grouped: ordered.map(function (node) { return node.id; }),
     skipped: resolved.missing
   };
 }
@@ -180,6 +259,9 @@ async function reparentNodes(params) {
   var keepPosition = params.keepPosition !== false;
   var index = typeof params.index === 'number' && isFinite(params.index) ? params.index : null;
   var resolved = await f2aResolve(ids);
+  var savedTransforms = keepPosition
+    ? resolved.nodes.map(function (node) { return f2aCloneTransform(node.absoluteTransform); })
+    : null;
   var moved = [], skipped = [];
   for (var i = 0; i < resolved.nodes.length; i++) {
     var node = resolved.nodes[i];
@@ -193,10 +275,9 @@ async function reparentNodes(params) {
       skipped.push({ id: node.id, name: node.name, reason: 'cannot move a node into its own subtree' });
       continue;
     }
-    var absolute = keepPosition ? f2aAbsolute(node) : null;
     if (index === null) parent.appendChild(node);
     else parent.insertChild(index + i, node);
-    f2aRestorePosition(node, absolute, parent);
+    if (keepPosition) f2aRestoreTransform(node, savedTransforms[i], parent);
     moved.push({ id: node.id, name: node.name, parentId: parent.id, index: parent.children.indexOf(node), x: 'x' in node ? node.x : null, y: 'y' in node ? node.y : null });
   }
   for (var m = 0; m < resolved.missing.length; m++) {
@@ -351,6 +432,85 @@ async function detachInstances(params) {
   for (var n = 0; n < resolved.nodes.length; n++) walk(resolved.nodes[n], 0);
   for (var m = 0; m < resolved.missing.length; m++) skipped.push({ id: resolved.missing[m], reason: 'not found' });
   return { ok: true, recursive: recursive, count: count, detached: detached, skipped: skipped };
+}
+
+function f2aHasForcedRasterPrefix(node) {
+  if (!node || typeof node.name !== 'string') return false;
+  var match = node.type === 'FRAME' ? /^\[root\] ?/.exec(node.name) : null;
+  var offset = match ? match[0].length : 0;
+  return node.name.charAt(offset) === '*';
+}
+
+function f2aCanExpandContainer(node) {
+  if (!node || !node.parent || !('insertChild' in node.parent)) return false;
+  if (node.type !== 'FRAME' && node.type !== 'GROUP') return false;
+  if (node.isMask || node.clipsContent || node.visible === false || node.locked) return false;
+  if (typeof node.opacity === 'number' && node.opacity !== 1) return false;
+  if (node.blendMode && node.blendMode !== 'PASS_THROUGH') return false;
+  if (f2aHasForcedRasterPrefix(node)) return false;
+  if ((node.layoutMode && node.layoutMode !== 'NONE') || (node.parent.layoutMode && node.parent.layoutMode !== 'NONE')) return false;
+  var lists = [node.fills || [], node.strokes || [], node.effects || []];
+  for (var i = 0; i < lists.length; i++) {
+    if (typeof figma !== 'undefined' && lists[i] === figma.mixed) return false;
+    if (!Array.isArray(lists[i])) continue;
+    for (var j = 0; j < lists[i].length; j++) {
+      if (lists[i][j] && lists[i][j].visible !== false) return false;
+    }
+  }
+  var children = node.children || [];
+  for (i = 0; i < children.length; i++) if (children[i].isMask) return false;
+  var siblings = node.parent.children || [];
+  for (i = 0; i < siblings.length; i++) if (siblings[i].isMask) return false;
+  return true;
+}
+
+// Expand visually transparent, non-clipping, non-auto-layout wrapper FRAME/GROUP containers inside
+// the given roots (bottom-up), preserving exact stacking order and full affine transforms.
+async function expandContainers(params) {
+  var ids = f2aIds(params);
+  var recursive = params.recursive !== false;
+  var includeSelf = params.includeSelf === true;
+  var resolved = await f2aResolve(ids);
+  var expanded = [], skipped = [], count = 0;
+
+  function expandOne(node) {
+    var parent = node.parent;
+    if (!parent || !('insertChild' in parent)) return false;
+    var items = node.children ? node.children.slice() : [];
+    var saved = [];
+    for (var i = 0; i < items.length; i++) saved.push(f2aCloneTransform(items[i].absoluteTransform));
+    var id = node.id, name = node.name, type = node.type, parentId = parent.id;
+    var at = parent.children.indexOf(node);
+    for (i = 0; i < items.length; i++) {
+      parent.insertChild(at + i, items[i]);
+    }
+    if (!node.removed) node.remove();
+    // Re-apply transforms after the wrapper is gone so dynamic parent GROUP origins are already final.
+    for (i = 0; i < items.length; i++) f2aRestoreTransform(items[i], saved[i], parent);
+    count++;
+    expanded.push({ id: id, name: name, type: type, parentId: parentId, promotedCount: items.length });
+    return true;
+  }
+
+  function walk(node, depth, canExpandThis) {
+    if (depth > 64) {
+      skipped.push({ id: node.id, name: node.name, reason: 'nesting deeper than 64 levels' });
+      return;
+    }
+    if (node.type === 'INSTANCE') {
+      skipped.push({ id: node.id, name: node.name, reason: 'instance must be detached before expanding' });
+      return;
+    }
+    if (recursive && node.children) {
+      var children = node.children.slice();
+      for (var i = 0; i < children.length; i++) walk(children[i], depth + 1, true);
+    }
+    if (canExpandThis && f2aCanExpandContainer(node)) expandOne(node);
+  }
+
+  for (var r = 0; r < resolved.nodes.length; r++) walk(resolved.nodes[r], 0, includeSelf);
+  for (var m = 0; m < resolved.missing.length; m++) skipped.push({ id: resolved.missing[m], reason: 'not found' });
+  return { ok: true, recursive: recursive, includeSelf: includeSelf, count: count, expanded: expanded, skipped: skipped };
 }
 
 // "$0" in any argument means "the node id op 0 created". Without it a batch cannot build a

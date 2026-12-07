@@ -23,6 +23,11 @@ const identity = () => [[1, 0, 0], [0, 1, 0]];
 // prototypes) needs a copy made in this realm first.
 const hostIds = list => Array.from(list, item => (typeof item === 'string' ? item : item && item.id));
 
+const composeTransform = (a, b) => [
+  [a[0][0] * b[0][0] + a[0][1] * b[1][0], a[0][0] * b[0][1] + a[0][1] * b[1][1], a[0][0] * b[0][2] + a[0][1] * b[1][2] + a[0][2]],
+  [a[1][0] * b[0][0] + a[1][1] * b[1][0], a[1][0] * b[0][1] + a[1][1] * b[1][1], a[1][0] * b[0][2] + a[1][1] * b[1][2] + a[1][2]]
+];
+
 class FakeNode {
   constructor(type, name, extra = {}) {
     this.id = 'n' + (++sequence);
@@ -32,26 +37,37 @@ class FakeNode {
     this.parent = null;
     this.visible = true;
     this.locked = false;
+    this.opacity = 1;
+    this.blendMode = type === 'FRAME' || type === 'GROUP' ? 'PASS_THROUGH' : 'NORMAL';
+    this.fills = [];
+    this.strokes = [];
+    this.effects = [];
+    this.layoutMode = 'NONE';
     this.x = 0;
     this.y = 0;
     this.width = 100;
     this.height = 60;
-    this.relativeTransform = identity();
+    this._linear = [[1, 0], [0, 1]];
     if (type === 'FRAME' || type === 'COMPONENT' || type === 'INSTANCE') this.clipsContent = true;
     Object.assign(this, extra);
   }
-  // No scaling in this fake: an absolute position is the sum of the relative offsets of every
-  // ancestor, which is exactly the arithmetic reparent_nodes has to preserve.
+  get relativeTransform() {
+    return [
+      [this._linear[0][0], this._linear[0][1], this.x || 0],
+      [this._linear[1][0], this._linear[1][1], this.y || 0]
+    ];
+  }
+  set relativeTransform(m) {
+    this._linear = [[m[0][0], m[0][1]], [m[1][0], m[1][1]]];
+    this.x = m[0][2];
+    this.y = m[1][2];
+  }
+  // Compose full 2x3 affine transforms up to the page (skipping GROUP nodes, matching Figma).
   get absoluteTransform() {
-    let x = this.x || 0;
-    let y = this.y || 0;
     let parent = this.parent;
-    while (parent && parent.type !== 'PAGE') {
-      x += parent.x || 0;
-      y += parent.y || 0;
-      parent = parent.parent;
-    }
-    return [[1, 0, x], [0, 1, y]];
+    while (parent && parent.type === 'GROUP') parent = parent.parent;
+    const base = parent && parent.type !== 'PAGE' ? parent.absoluteTransform : identity();
+    return composeTransform(base, this.relativeTransform);
   }
   resize(width, height) {
     this.width = width;
@@ -132,14 +148,15 @@ function harness() {
     createRectangle() {
       return track(new FakeNode('RECTANGLE', 'Rectangle ' + (++autoNames)));
     },
-    group(list, parent) {
+    group(list, parent, index) {
       for (const node of list) {
         if (node.parent !== parent) throw new Error('Nodes must have the same parent to be grouped');
       }
-      const at = Math.min(...list.map(node => parent.children.indexOf(node)));
       const group = track(new FakeNode('GROUP', 'Group ' + (++autoNames)));
-      parent.insertChild(at, group);
       for (const node of list.slice()) group.appendChild(node);
+      // Match Figma: when index is omitted, the new group lands at the top of parent.children.
+      const at = typeof index === 'number' ? index : parent.children.length;
+      parent.insertChild(at, group);
       return group;
     },
     ungroup(node) {
@@ -205,6 +222,21 @@ async function check() {
   await assert.rejects(f.execute('group_nodes', {nodeIds: []}), /non-empty/);
   assert.equal(f.page.children.includes(badge), false);
 
+  // Grouping middle siblings preserves their original z-order instead of jumping above top siblings.
+  const zHost = add('FRAME', 'z-host', null, 1500, 0);
+  const zBottom = add('RECTANGLE', '底层', zHost, 0, 0);
+  const zMid1 = add('RECTANGLE', '中层1', zHost, 10, 10);
+  const zMid2 = add('RECTANGLE', '中层2', zHost, 20, 20);
+  const zTop = add('RECTANGLE', '顶层', zHost, 30, 30);
+  const midGrouped = await f.execute('group_nodes', {nodeIds: [zMid2.id, zMid1.id], name: '中层组'});
+  assert.equal(midGrouped.index, 1);
+  assert.deepEqual(hostIds(zHost.children), [zBottom.id, midGrouped.nodeId, zTop.id]);
+  assert.deepEqual(hostIds(f.nodes.get(midGrouped.nodeId).children), [zMid1.id, zMid2.id]);
+  // Explicit index overrides default stacking position.
+  const explicitGroup = await f.execute('group_nodes', {nodeIds: [zTop.id], name: '置底组', index: 0});
+  assert.equal(explicitGroup.index, 0);
+  assert.deepEqual(hostIds(zHost.children), [explicitGroup.nodeId, zBottom.id, midGrouped.nodeId]);
+
   // --- ungroup_nodes -----------------------------------------------------------------------
   const ungrouped = await f.execute('ungroup_nodes', {nodeIds: [grouped.nodeId]});
   assert.deepEqual(hostIds(ungrouped.affected).sort(), [badge.id, label.id].sort());
@@ -253,6 +285,20 @@ async function check() {
   // the layer visually shifts with its new parent.
   await f.execute('reparent_nodes', {nodeIds: [c.id], newParentId: shelf.id, keepPosition: false});
   assert.equal(c.x, 50);
+
+  // Full affine transform survives reparenting between rotated/mirrored frames without drift.
+  const rotParent = new FakeNode('FRAME', '旋转父框', {relativeTransform: [[0, -1, 200], [1, 0, 80]]});
+  f.page.appendChild(rotParent); f.nodes.set(rotParent.id, rotParent);
+  const flippedChild = new FakeNode('RECTANGLE', '翻转子层', {relativeTransform: [[-1, 0, 15], [0, 1, 25]]});
+  rotParent.appendChild(flippedChild); f.nodes.set(flippedChild.id, flippedChild);
+  const targetParent = new FakeNode('FRAME', '目标父框', {relativeTransform: [[2, 0, 40], [0, 2, 10]]});
+  f.page.appendChild(targetParent); f.nodes.set(targetParent.id, targetParent);
+  const beforeAbs = flippedChild.absoluteTransform;
+  await f.execute('reparent_nodes', {nodeIds: [flippedChild.id], newParentId: targetParent.id});
+  const afterAbs = flippedChild.absoluteTransform;
+  for (let r = 0; r < 2; r++) for (let col = 0; col < 3; col++) {
+    assert.ok(Math.abs(afterAbs[r][col] - beforeAbs[r][col]) < 1e-6, JSON.stringify({beforeAbs, afterAbs}));
+  }
 
   // --- batch_rename_nodes ------------------------------------------------------------------
   const renamed = await f.execute('batch_rename_nodes', {renames: [
@@ -387,12 +433,58 @@ async function check() {
   assert.equal(refused.ok, false);
   assert.match(refused.error, /not a batchable write command/);
 
+  // --- expand_containers -------------------------------------------------------------------
+  const expRoot = new FakeNode('FRAME', '展开根框', {clipsContent: true, relativeTransform: [[1, 0, 100], [0, 1, 50]]});
+  f.page.appendChild(expRoot); f.nodes.set(expRoot.id, expRoot);
+  const outerEmpty = new FakeNode('FRAME', '外空壳', {clipsContent: false, relativeTransform: [[0, -1, 30], [1, 0, 20]]});
+  const innerEmpty = new FakeNode('GROUP', '内空组');
+  const expLeaf = new FakeNode('RECTANGLE', '叶子图层', {relativeTransform: [[-1, 0, 12], [0, 1, 8]]});
+  innerEmpty.appendChild(expLeaf); outerEmpty.appendChild(innerEmpty);
+  const starredGroup = new FakeNode('GROUP', '*纹理合图');
+  const starChild = new FakeNode('RECTANGLE', '纹理1');
+  starredGroup.appendChild(starChild);
+  const paintedFrame = new FakeNode('FRAME', '底框容器', {clipsContent: false, fills: [{type: 'SOLID', visible: true}]});
+  const clipFrame = new FakeNode('FRAME', '裁剪容器', {clipsContent: true});
+  const alFrame = new FakeNode('FRAME', '自动布局壳', {clipsContent: false, layoutMode: 'HORIZONTAL'});
+  const alChild = new FakeNode('RECTANGLE', '流内子项');
+  alFrame.appendChild(alChild);
+  const maskGroup = new FakeNode('GROUP', '蒙版组');
+  const maskNode = new FakeNode('RECTANGLE', '遮罩', {isMask: true});
+  const maskedLeaf = new FakeNode('RECTANGLE', '被遮罩');
+  maskGroup.appendChild(maskNode); maskGroup.appendChild(maskedLeaf);
+  for (const n of [outerEmpty, innerEmpty, expLeaf, starredGroup, starChild, paintedFrame, clipFrame, alFrame, alChild, maskGroup, maskNode, maskedLeaf]) {
+    f.nodes.set(n.id, n);
+  }
+  for (const topChild of [outerEmpty, starredGroup, paintedFrame, clipFrame, alFrame, maskGroup]) expRoot.appendChild(topChild);
+  const expLeafBefore = expLeaf.absoluteTransform;
+  const expanded = await f.execute('expand_containers', {nodeIds: [expRoot.id]});
+  assert.equal(expanded.ok, true);
+  assert.equal(expanded.count, 2);
+  assert.equal(expRoot.removed, undefined, 'includeSelf defaults to false so the root frame stays');
+  assert.equal(outerEmpty.removed, true);
+  assert.equal(innerEmpty.removed, true);
+  assert.deepEqual(hostIds(expRoot.children), [expLeaf.id, starredGroup.id, paintedFrame.id, clipFrame.id, alFrame.id, maskGroup.id]);
+  for (let r = 0; r < 2; r++) for (let col = 0; col < 3; col++) {
+    assert.ok(Math.abs(expLeaf.absoluteTransform[r][col] - expLeafBefore[r][col]) < 1e-6);
+  }
+  // Also usable inside batch.
+  const batchWrap = new FakeNode('FRAME', '批展开根', {clipsContent: true});
+  const batchInner = new FakeNode('FRAME', '批空壳', {clipsContent: false});
+  const batchLeaf = new FakeNode('RECTANGLE', '批叶子');
+  batchInner.appendChild(batchLeaf); batchWrap.appendChild(batchInner);
+  for (const n of [batchWrap, batchInner, batchLeaf]) f.nodes.set(n.id, n);
+  f.page.appendChild(batchWrap);
+  const batchExp = await f.execute('batch', {ops: [{tool: 'expand_containers', params: {nodeIds: [batchWrap.id]}}]});
+  assert.equal(batchExp.ok, true);
+  assert.equal(batchExp.results[0].result.count, 1);
+  assert.deepEqual(hostIds(batchWrap.children), [batchLeaf.id]);
+
   // --- the upstream path still works through the new dispatcher ----------------------------
   const selection = await f.execute('get_selection');
   assert.equal(selection.selectionCount, 0);
   await assert.rejects(f.execute('not_a_command'), /Unknown command/);
 
-  console.log('PASS: 11 layer commands; group/ungroup, z-order, reparent with preserved position, bulk rename, visibility, lock, clip content, name/type search, recursive instance detach and sequential batch (with $N refs, stop-on-error, no-rollback reporting)');
+  console.log('PASS: 12 layer commands; z-order preserving group/ungroup, affine-safe reparent, expand_containers, bulk rename, visibility, lock, clip content, name/type search, recursive instance detach and sequential batch');
 }
 
 check().catch(error => {

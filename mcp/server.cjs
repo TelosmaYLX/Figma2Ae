@@ -37311,14 +37311,15 @@ var nodeIds = (what) => external_exports.array(external_exports.string()).min(1)
 function registerLayerTools(server2, send2) {
   server2.tool(
     "group_nodes",
-    "Group nodes that share one parent into a new GROUP and return its id. A group is the layer wrapper that does not clip: unlike a frame it has no clip content, so shadows and overflowing children stay visible. Every id must already be a sibling \u2014 move layers in first with reparent_nodes. Groups cannot be created inside an auto-layout frame; wrap those layers in a frame instead. Returns JSON {ok, nodeId, name, type, parentId, index, grouped, skipped}.",
+    "Group nodes that share one parent into a new GROUP and return its id. A group is the layer wrapper that does not clip: unlike a frame it has no clip content, so shadows and overflowing children stay visible. Every id must already be a sibling \u2014 move layers in first with reparent_nodes. By default the group stays at the highest selected member's original z-order (preserving stacking order) unless index is provided. Groups cannot be created inside an auto-layout frame; wrap those layers in a frame instead. Returns JSON {ok, nodeId, name, type, parentId, index, grouped, skipped}.",
     {
       nodeIds: nodeIds("Node ids to group; all must share the same parent"),
-      name: external_exports.string().optional().describe('Name for the new group; Figma auto-names it "Group N" otherwise')
+      name: external_exports.string().optional().describe('Name for the new group; Figma auto-names it "Group N" otherwise'),
+      index: external_exports.number().int().min(0).optional().describe("Optional target child index in parent (0 = bottom); defaults to preserving original stacking position")
     },
-    async ({ nodeIds: nodeIds2, name }) => {
+    async ({ nodeIds: nodeIds2, name, index }) => {
       try {
-        return layerJson(await send2("group_nodes", { nodeIds: nodeIds2, name }));
+        return layerJson(await send2("group_nodes", { nodeIds: nodeIds2, name, index }));
       } catch (error62) {
         return failed("group_nodes", error62);
       }
@@ -37353,7 +37354,7 @@ function registerLayerTools(server2, send2) {
   );
   server2.tool(
     "reparent_nodes",
-    "Move many nodes into another frame, group, section or page in one call, optionally inserting at index. On-canvas positions are preserved by default (pass keepPosition:false for plain Figma behaviour, where coordinates become relative to the new parent). Moving a node into its own subtree is refused and reported per node. Returns JSON {ok, parentId, parentName, moved, skipped}.",
+    "Move many nodes into another frame, group, section or page in one call, optionally inserting at index. Full on-canvas transforms (position, rotation, scale and flip) are preserved by default (pass keepPosition:false for plain Figma behaviour, where coordinates become relative to the new parent). Moving a node into its own subtree is refused and reported per node. Returns JSON {ok, parentId, parentName, moved, skipped}.",
     {
       nodeIds: nodeIds("Node ids to move"),
       newParentId: external_exports.string().describe("Id of the frame, group, section or page to move them into"),
@@ -37456,6 +37457,22 @@ function registerLayerTools(server2, send2) {
         return layerJson(await send2("detach_instances", { nodeIds: nodeIds2, recursive: recursive2 }));
       } catch (error62) {
         return failed("detach_instances", error62);
+      }
+    }
+  );
+  server2.tool(
+    "expand_containers",
+    "Safely flatten visually transparent redundant wrapper FRAME/GROUP containers bottom-up inside the given roots, preserving exact stacking order and full affine transforms (including rotated/flipped layers). Mirrors F2A _canExpand safety checks: skips instances, masks or masked scopes, clipping frames, auto-layout containers/parents, non-PASS_THROUGH blends, opacity !== 1, visible fills/strokes/effects, hidden/locked nodes, and *-prefixed forced raster containers. By default roots themselves are kept (includeSelf:false). Returns JSON {ok, recursive, includeSelf, count, expanded:[{id, name, type, parentId, promotedCount}], skipped}.",
+    {
+      nodeIds: nodeIds("Root node ids whose redundant inner wrappers should be expanded"),
+      recursive: external_exports.boolean().optional().describe("Walk nested descendants bottom-up (default true)"),
+      includeSelf: external_exports.boolean().optional().describe("Also expand the passed root nodes themselves if eligible (default false)")
+    },
+    async ({ nodeIds: nodeIds2, recursive: recursive2, includeSelf }) => {
+      try {
+        return layerJson(await send2("expand_containers", { nodeIds: nodeIds2, recursive: recursive2, includeSelf }));
+      } catch (error62) {
+        return failed("expand_containers", error62);
       }
     }
   );

@@ -63,7 +63,7 @@ function harness(nodes, selection = nodes) {
   figma.ui.postMessage = m => { messages.push(m); window.onmessage({data: {pluginMessage: m}}); };
   context.reportSelection();
   const buttons = {detach: 'detach-instances', 'group-to-frame': 'convert-groups', 'delete-hidden': 'delete-hidden', expand: 'expand-groups'};
-  return {page, figma, messages, get undos() { return undos; }, run(action) {
+  return {page, figma, messages, context, get undos() { return undos; }, run(action) {
     messages.length = 0; assert.equal(elements[buttons[action]].disabled, false); elements[buttons[action]].onclick();
     assert.equal(messages.find(m => m.type === 'error'), undefined);
     assert.equal(context._exporting, false);
@@ -145,9 +145,13 @@ const painted = new Layer('FRAME', 'Painted', [], {fills: [{type: 'SOLID'}]});
 const clipped = new Layer('FRAME', 'Clip', [], {clipsContent: true});
 const faded = new Layer('GROUP', 'Faded', [], {opacity: 0.5});
 const masked = new Layer('GROUP', 'Mask scope', [new Layer('RECTANGLE', 'Mask', [], {isMask: true}), new Layer('GROUP', 'Masked group')]);
-const expandRoot = new Layer('FRAME', 'Root', [empty, painted, clipped, faded, masked]);
+const starred = new Layer('GROUP', '*纹理合图', [new Layer('RECTANGLE', '纹理1')]);
+const expandRoot = new Layer('FRAME', 'Root', [empty, painted, clipped, faded, masked, starred]);
 const expansion = harness([expandRoot]), leafPose = leaf.absoluteTransform; expansion.run('expand');
-assert.deepEqual(expandRoot.children.map(n => n.name), ['Leaf', 'Painted', 'Clip', 'Faded', 'Mask scope']);
-sameTransform(leaf.absoluteTransform, leafPose); assert.equal(masked.children.length, 2);
+assert.deepEqual(expandRoot.children.map(n => n.name), ['Leaf', 'Painted', 'Clip', 'Faded', 'Mask scope', '*纹理合图']);
+sameTransform(leaf.absoluteTransform, leafPose); assert.equal(masked.children.length, 2); assert.equal(starred.removed, undefined);
 assert.match(expansion.messages.find(m => m.type === 'tool-result').message, /2/);
+// Verify Chinese image layer names and full-width blend suffixes survive sanitization.
+assert.equal(expansion.context._imagePaintMeta({id: 'img1', name: '角色立绘（柔光）', type: 'RECTANGLE', width: 100, height: 100, absoluteBoundingBox: {x: 0, y: 0, width: 100, height: 100}, absoluteTransform: identity(), opacity: 1}, {imageHash: 'h1', scaleMode: 'FIT'}, 'root', true, false).name, '角色立绘（柔光）');
+assert.equal(expansion.context._rasterMeta({id: 'rst1', name: '*背景纹理（叠加）', type: 'GROUP', width: 100, height: 100, absoluteBoundingBox: {x: 0, y: 0, width: 100, height: 100}, opacity: 1}, {id: 'root'}, true).name, '_背景纹理（叠加）');
 console.log('PASS: scoped tools, nested detach, transform/style/order preservation, hidden cleanup, undo, protected paint/clipping/masks');
