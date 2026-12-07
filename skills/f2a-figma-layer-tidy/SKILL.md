@@ -15,7 +15,7 @@ description: "基于 F2A 最新 `.aep` 导出规则与动效师工作流的 Figm
 2. **保留图层优先，最小化合并**：凡是 F2A `.aep` 可原生导出或动效师需要独立做关键帧动画的元素（独立卡片、按钮、图标、文字、角色部件、背景元素、独立 `DROP_SHADOW` 层，以及 AE 交付下满足原生条件的 `BACKGROUND_BLUR` 与图片调色层），**禁止合并**；**严禁将原本分层的前景交互/内容 UI 板块整块压平为单张图**（若设计原稿本身已是单张合图，须在最终报告中明确注明「原稿已压平，无法拆层」）。
 3. **仅在最小必要范围内合并复杂效果**：对于无法在目标交付模式下原生还原的复杂效果（如 `GLASS`、`INNER_SHADOW`、`LAYER_BLUR`、`NOISE`、`TEXTURE`、`SHADER`、Web/Lottie 交付下的 `BACKGROUND_BLUR`/图片调色、特殊渐变/图案、多层静态混合叠加纹理等），优先将其隔离在**最小叶子或最小静态局部组**并添加 `*` 前缀（F2A 栅格化标记），避免连带吞噬上方的可动文字或前景元素。
 4. **绝不凭猜测改动视觉参数，但结构性决策自行判断**：不擅自修改颜色、透明度、混合模式、效果参数、字体字号、绝对视觉坐标或实际起裁剪作用的 `clipsContent`。合并（`*`）、`flatten_nodes`、拆出背景、Auto Layout 冻结解绑、删除隐藏层、**删除屏外元素**、**移除对画面无贡献的效果（不限于模糊）**等**结构性决策由你自行判断并直接执行，不要逐项询问用户**。
-   - **屏外元素与无蒙版关系的隐藏图层默认直接删除**：本画框导出的是固定帧画面，对当前画面无影响的屏外元素与 `visible: false` 隐藏图层（含可见区内的隐藏层）均默认直接整批删除，不要求用户确认，也不为“以后可能滚动/切换状态”保留或改标 `*`；位于 Auto Layout 内的屏外子项先冻结父容器 `layoutMode: NONE` 再删。**唯一例外**：① **存在蒙版关系的隐藏图层不自动删除**（自身 `isMask: true`、子树包含 `isMask: true`、或所在同级存在蒙版作用域关系的隐藏层）；② 删除后像素门禁非 0（阴影/模糊外溢、蒙版或混合依赖）时立即撤回并保留；③ 用户明确点名要求保留的特定状态层。
+   - **屏外元素与无蒙版关系的隐藏图层默认直接删除**：本画框导出的是固定帧画面，对当前画面无影响的屏外元素与 `visible: false` 隐藏图层（含可见区内的隐藏层、以及内部虽含局部蒙版但整体已关闭且对可见画布零影响的独立废弃隐藏容器）均默认直接整批删除，不要求用户确认，也不为“以后可能滚动/切换状态”保留或改标 `*`；位于 Auto Layout 内的屏外子项先冻结父容器 `layoutMode: NONE` 再删。**唯一例外**：① **与可见画布存在蒙版关系的隐藏图层不自动删除**（自身在可见父级内为 `isMask: true`，或所在可见同级存在蒙版作用域关系的隐藏层）；② 删除后像素门禁非 0（阴影/模糊外溢、蒙版或混合依赖）时立即撤回并保留；③ 用户明确点名要求保留的特定状态层。
    - **零贡献效果默认直接移除**：任何普通可写效果（`DROP_SHADOW`、`INNER_SHADOW`、`LAYER_BLUR`、非渐进 `BACKGROUND_BLUR`）经隐藏验证 `max_abs_diff == 0`（已 `visible:false` 直接走快速路径）即移除该效果条目（只删效果、不删图层）。**红线**：绑了共享 `effect style`、`blurType === 'PROGRESSIVE'` 渐进模糊、或 `GLASS`/`NOISE`/`TEXTURE`/`SHADER` 等 `set_effects` 不支持写入的类型**严禁走 `set_effects` 切换验证**，必须保守保留并在报告注明。
    - **组件实例默认自动全部分离**：先删整体在屏外的实例，再对可见区内的实例由外向内递归分离为普通 Frame。
 5. **备份先行、收尾清理**：动手前必须用 1 次 `batch` 复制**整个目标画框**，改名为 `_备份_<原名>_<时间戳>` 并隐藏锁定；**只有 Step 5 像素门禁通过后**才允许在 Step 6 删除该备份，并同步清理 `artifacts/tidy-verify/` 下本次产出的全部临时 PNG、JSON 与 diff 文件。
@@ -80,10 +80,10 @@ description: "基于 F2A 最新 `.aep` 导出规则与动效师工作流的 Figm
      确认真正位于视口外的旋转/翻转节点自动转入 `safe_to_delete`，视口内旋转节点不被误删。
    - 直接从 `diagnosis.json` 获取 7 大确定性结果，无需人工肉眼翻 JSON 算坐标：
      1. **`offscreen_blocks`**：整块屏外删除清单（已覆盖阴影/模糊外扩、`OUTSIDE` 描边、`clipsContent: false` 子树并集、蒙版裁切与 `--abs-bounds` 旋转/翻转精确校验，分为 `safe_to_delete`、`needs_unlock_autolayout`、`caution`）；
-     2. **`hidden_nodes`**：隐藏图层三分类清单——`safe_to_delete`（无蒙版关系的整块 `visible: false` 图层，直接整批自动删除）、`mask_source_protected`（自身为 `isMask: true` 或子树包含蒙版源，严格保护不删）与 `mask_scope_protected`（非蒙版源本身但位于蒙版同级作用域内的隐藏层，默认保护不自动删除并在报告中单独列出）；
-     3. **`expandable_containers` / `single_child_wrappers` / `autolayout_wrappers`**：严格等价 `code.js` `_canExpand` 的可展开空壳（自动保护 `*` 标记）、单子层空壳、以及解除 Auto Layout 后可展开的纯排版套娃；
+     2. **`hidden_nodes`**：隐藏图层三分类清单——`safe_to_delete`（无外部蒙版关系的整块 `visible: false` 图层，含内部自带局部蒙版但不影响可见画布的独立废弃隐藏容器，直接整批自动删除）、`mask_source_protected`（自身位于可见父级内且 `isMask: true` 的蒙版源，严格保护不删）与 `mask_scope_protected`（非蒙版源本身但位于可见蒙版同级作用域内的隐藏层，默认保护不自动删除并在报告中单独列出）；
+     3. **`expandable_containers` / `single_child_wrappers` / `autolayout_wrappers`**：严格等价 `code.js` `_canExpand` 的可展开空壳（自动保护 `*` 标记，并自动跳过已隐藏或已标 `*` 的子树内部）、单子层空壳、以及解除 Auto Layout 后可展开的纯排版套娃；
      4. **`naming_audit`**：所有自动命名、`*` 标记（严格 `startsWith`）、`[root] ` 标记、非法字符、超长命名、系统保留后缀冲突、同级重名、以及缺失混合模式中文后缀清单（含有效可见标记 `visible`）；
-     5. **`aep_risks`**：单节点多 `IMAGE` 填充、混合圆角裁剪 Frame、容器级不可导效果陷阱（`container_raster_traps`）、叶子级不可导特效（`leaf_raster_effects`，如 `GLASS`/`LAYER_BLUR`）、无文本的多层混合/模糊/调色静态堆栈（`complex_blend_stacks`）、可编辑/不可编辑 `BACKGROUND_BLUR`（含祖先穿透链检查）、可编辑图片调色、`TILE` 平铺填充、未独立封组的蒙版作用域；
+     5. **`aep_risks`**：单节点多 `IMAGE` 填充、混合圆角裁剪 Frame、容器级不可导效果陷阱（`container_raster_traps`）、叶子级不可导特效（`leaf_raster_effects`，如 `GLASS`/`LAYER_BLUR`）、无文本的多层混合/模糊/调色静态堆栈（`complex_blend_stacks`）、可编辑/不可编辑 `BACKGROUND_BLUR`（含祖先穿透链检查）、可编辑图片调色、`TILE` 平铺填充、未独立封组的蒙版作用域（已标 `*` 强制合图组按 1 个静态栅格叶子计入预合成估算并截断其内部风险与混合冒泡）；
      6. **`clip_audit`**：`oversized_clips`（尺寸远超有效可见区 1.25× 的遗留长页裁剪画框）与 `redundant_clips`（所有可见子层均未溢出且无底色/圆角的冗余裁剪 Frame）；
      7. **`effect_candidates`**：仅针对可见图层统计 `hidden_effects_fast_remove`（已隐藏效果直接移除）、`verify_candidates`（疑似零贡献可见效果）与 `unsafe_skip`（共享样式、`PROGRESSIVE` 渐进模糊、`GLASS`/`NOISE`/`TEXTURE`/`SHADER` 禁动项）。
 
@@ -97,7 +97,7 @@ description: "基于 F2A 最新 `.aep` 导出规则与动效师工作流的 Figm
 - **屏外元素整块删**：对 `offscreen_blocks.safe_to_delete` 整棵子树一次 `delete_nodes` 删除，不逐层拆解。
 - **Auto Layout 冻结后删屏外**：对 `offscreen_blocks.needs_unlock_autolayout`（如被裁剪滚动列表里的几十条屏外列表项），先对对应 Auto Layout 父容器调用 `set_layout_mode({ nodeId: parentId, layoutMode: "NONE" })`（冻结视口内子项当前坐标），再整块删除屏外子项。
 - **无蒙版关系的隐藏图层直接删**：对 `hidden_nodes.safe_to_delete` 中所有 `visible: false` 的图层与整棵隐藏子树（含可见区内的隐藏层，不再为“以后可能切换状态”保留），直接整批 `delete_nodes` 删除。
-- **存在蒙版关系的隐藏图层除外（保护不删）**：对 `hidden_nodes.mask_source_protected`（自身为 `isMask: true` 或子树含蒙版）与 `hidden_nodes.mask_scope_protected`（所在同级存在蒙版作用域关系的隐藏兄弟），一律**不自动删除**，保持原样并在最终报告中分项注明（方便用户后续决定是否清理备选层）。
+- **存在蒙版关系的隐藏图层除外（保护不删）**：对 `hidden_nodes.mask_source_protected`（自身在可见父级内为 `isMask: true`）与 `hidden_nodes.mask_scope_protected`（所在可见同级存在蒙版作用域关系的隐藏兄弟），一律**不自动删除**，保持原样并在最终报告中分项注明（方便用户后续决定是否清理备选层）；独立关闭且对可见画布无蒙版关系的废弃隐藏容器即使内部含局部蒙版也会直接归入 `safe_to_delete` 整棵清理。
 - **其余红线与兜底**：含旋转/翻转不确定变换（`caution`）必须先用 1 次 `get_nodes_info([rootId, ...cautionIds])` 传 `--abs-bounds` 精准判定，不可跳过导致屏外漏删；不删仍在裁剪视口内兄弟的 `isMask` 蒙版；删完后若像素门禁非 0（如阴影/模糊外溢或意外蒙版依赖），立即撤回该块、保持原样并在报告说明原因。
 
 #### 策略 A：坚决保留原生可编辑层（不合并）

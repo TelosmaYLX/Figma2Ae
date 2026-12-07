@@ -8,8 +8,10 @@ Reports:
   - Offscreen subtrees (respecting clip chains, shadows/blurs, OUTSIDE strokes,
     unclipped descendant overflow, rotated/flipped bounding boxes, and optional
     exact `absoluteBoundingBox` merge)
-  - Hidden layers (`visible: false`): `safe_to_delete` vs `mask_source_protected`
-    (self/subtree has mask) vs `mask_scope_protected` (hidden sibling in mask scope)
+  - Hidden layers (`visible: false`): `safe_to_delete` (including self-contained
+    discarded hidden containers whose internal masks cannot affect visible layers)
+    vs `mask_source_protected` (self `isMask: true` in visible parent) vs
+    `mask_scope_protected` (hidden sibling in visible masked parent)
   - Expandable transparent containers (matching F2A `code.js` `_canExpand` + `*` guard),
     single-child wrappers, and Auto Layout pure-layout wrappers
   - Chinese naming audit (auto-generated names, `*`/`[root]` markers, illegal Windows/AE
@@ -572,6 +574,7 @@ def analyze(
         "rootName": root.get("name"),
         "rootSize": [round(root_w, 2), round(root_h, 2)],
         "totalNodes": 0,
+        "effectiveVisibleNodes": 0,
         "maxDepth": 0,
         "containerCount": 0,
         "estimatedPrecompsWithSingleLayer": 0,
@@ -629,6 +632,7 @@ def analyze(
         ancestor_non_identity: bool,
         ancestor_blocks_backdrop: bool,
         in_mask_scope: bool,
+        under_forced_raster: bool = False,
     ) -> dict[str, Any]:
         nid = str(node.get("id", ""))
         ntype = str(node.get("type", ""))
@@ -636,6 +640,8 @@ def analyze(
         vis = is_visible(node)
         eff_hidden = ancestor_hidden or not vis
         is_root = parent is None
+        is_star = is_forced_raster(node)
+        child_under_star = under_forced_raster or is_star
 
         raw_fills = resolve_field(node, "fill", "fills", styles)
         raw_strokes = resolve_field(node, "stroke", "strokes", styles)
@@ -651,11 +657,14 @@ def analyze(
             summary["hiddenCount"] += 1
         if ntype == "INSTANCE":
             summary["instanceCount"] += 1
+        if not eff_hidden and not under_forced_raster:
+            summary["effectiveVisibleNodes"] += 1
         if ntype in CONTAINER_TYPES and not is_root:
             summary["containerCount"] += 1
-            if not eff_hidden and not is_pure_text_container(node, styles):
-                summary["estimatedPrecompsWithSingleLayer"] += 1
-        elif not is_root and not eff_hidden and not node.get("isMask"):
+            if not eff_hidden and not under_forced_raster:
+                if is_star or not is_pure_text_container(node, styles):
+                    summary["estimatedPrecompsWithSingleLayer"] += 1
+        elif not is_root and not eff_hidden and not under_forced_raster and not node.get("isMask"):
             summary["estimatedPrecompsWithSingleLayer"] += 1
         if is_auto_layout(node):
             summary["autoLayoutCount"] += 1
@@ -741,7 +750,7 @@ def analyze(
                     })
 
         mask_indices = [idx for idx, c in enumerate(children) if c.get("isMask") is True and is_visible(c)]
-        if mask_indices and not eff_hidden:
+        if mask_indices and not eff_hidden and not child_under_star:
             aep_risks["mask_scopes"].append({
                 "parentId": nid,
                 "parentName": name,
@@ -750,15 +759,15 @@ def analyze(
                 "hasSiblingsBeforeFirstMask": mask_indices[0] > 0,
             })
 
-        # Paints & fills audit
+        # Paints & fills audit (descendants of `*` forced-raster groups are already baked into 1 PNG)
         img_fills = [p for p in v_fills if p.get("type") == "IMAGE"]
-        if len(img_fills) >= 2 and not eff_hidden:
+        if len(img_fills) >= 2 and not eff_hidden and not child_under_star:
             aep_risks["multi_image_fills"].append({"id": nid, "name": name, "type": ntype, "imageFillCount": len(img_fills)})
         has_grade = False
         for p in img_fills:
             if has_image_adjustments(p):
                 has_grade = True
-                if not eff_hidden:
+                if not eff_hidden and not child_under_star:
                     aep_risks["editable_image_grades"].append({
                         "id": nid,
                         "name": name,
@@ -768,7 +777,7 @@ def analyze(
                         "note": "AE 交付可开启 preserveImageFilters 原生保留，Web/Lottie 交付需栅格化",
                     })
                 break
-        if any(p.get("scaleMode") == "TILE" for p in img_fills) and not eff_hidden:
+        if any(p.get("scaleMode") == "TILE" for p in img_fills) and not eff_hidden and not child_under_star:
             aep_risks["tiled_fills"].append({
                 "id": nid,
                 "name": name,
@@ -776,7 +785,7 @@ def analyze(
                 "note": "F2A 已自动走 fillOnly 单独渲染平铺填充，无需拆分容器",
             })
 
-        if node.get("clipsContent") is True and has_mixed_radii(node) and not eff_hidden:
+        if node.get("clipsContent") is True and has_mixed_radii(node) and not eff_hidden and not child_under_star:
             aep_risks["mixed_radius_clips"].append({
                 "id": nid,
                 "name": name,
@@ -792,7 +801,7 @@ def analyze(
 
         unsupported_paints = [UNSUPPORTED_PAINTS[p["type"]] for p in v_fills + v_strokes if p.get("type") in UNSUPPORTED_PAINTS]
         raster_fx_names = [RASTER_EFFECTS[e["type"]] for e in v_effects if e.get("type") in RASTER_EFFECTS]
-        if ntype in CONTAINER_TYPES and children and (unsupported_paints or raster_fx_names) and not is_forced_raster(node) and not eff_hidden:
+        if ntype in CONTAINER_TYPES and children and (unsupported_paints or raster_fx_names) and not child_under_star and not eff_hidden:
             aep_risks["container_raster_traps"].append({
                 "id": nid,
                 "name": name,
@@ -801,7 +810,7 @@ def analyze(
                 "childCount": len(children),
                 "suggestion": "容器级不可导效果会连带栅格化全部子层：含可动前景则抽离 *底框，纯静态投影/纹理组则直接标 * 收敛",
             })
-        elif ntype not in CONTAINER_TYPES and raster_fx_names and not is_forced_raster(node) and not eff_hidden:
+        elif ntype not in CONTAINER_TYPES and raster_fx_names and not child_under_star and not eff_hidden:
             aep_risks["leaf_raster_effects"].append({
                 "id": nid,
                 "name": name,
@@ -815,7 +824,7 @@ def analyze(
             })
 
         bg_blurs = [e for e in v_effects if e.get("type") == "BACKGROUND_BLUR"]
-        if bg_blurs and not is_forced_raster(node) and not eff_hidden:
+        if bg_blurs and not child_under_star and not eff_hidden:
             has_visible_nonzero_fill = any(
                 (p.get("opacity", 1) if isinstance(p.get("opacity", 1), (int, float)) else 1) > 0
                 for p in v_fills
@@ -840,8 +849,8 @@ def analyze(
                 entry["note"] = "不满足原生背景模糊导出条件，需抽离底板或局部标 *"
                 aep_risks["non_editable_background_blurs"].append(entry)
 
-        # Effect removal candidates (Strategy D, visible layers only — hidden layers are handled by hidden_nodes)
-        if not eff_hidden:
+        # Effect removal candidates (Strategy D, visible non-starred-interior layers only)
+        if not eff_hidden and not under_forced_raster:
             for idx, eff in enumerate(effects_list):
                 if not isinstance(eff, dict):
                     continue
@@ -930,6 +939,7 @@ def analyze(
                 non_identity,
                 this_blocks_backdrop,
                 active_mask,
+                child_under_star,
             )
             c_render = c_info["renderRect"]
             if c_is_mask:
@@ -947,19 +957,26 @@ def analyze(
                 grade_descendants += c_info["gradeCount"]
                 has_text_descendant = has_text_descendant or c_info["hasText"]
 
-        # Complex static blend/blur stack detection (for non-root, non-starred containers without TEXT)
+        # Complex static blend/blur stack detection (for non-root, non-starred containers without TEXT).
+        # A `*` forced-raster node exports as 1 flattened PNG, so its interior blends/blurs/grades do NOT bubble up.
         own_is_blend = 1 if (not eff_hidden and effective_blend and effective_blend in BLEND_CN) else 0
         own_is_blur = 1 if (not eff_hidden and any(e.get("type") in ("LAYER_BLUR", "GLASS") for e in v_effects)) else 0
         own_is_grade = 1 if (not eff_hidden and has_grade) else 0
-        total_blends = own_is_blend + blend_descendants
-        total_blurs = own_is_blur + blur_descendants
-        total_grades = own_is_grade + grade_descendants
+        if is_star or under_forced_raster:
+            total_blends = own_is_blend if (is_star and not under_forced_raster) else 0
+            total_blurs = 0
+            total_grades = 0
+            has_text_descendant = False
+        else:
+            total_blends = own_is_blend + blend_descendants
+            total_blurs = own_is_blur + blur_descendants
+            total_grades = own_is_grade + grade_descendants
 
         if (
             not is_root
             and not eff_hidden
+            and not child_under_star
             and ntype in CONTAINER_TYPES
-            and not is_forced_raster(node)
             and len(children) >= 3
             and total_blends >= 3
             and not has_text_descendant
@@ -976,8 +993,8 @@ def analyze(
                 "suggestion": "无文本的多层混合/模糊/调色堆叠：若属纯静态底纹/纹理，建议收拢局部闭环组标 *，避免 AEP 预合成爆炸与跨遮罩色偏",
             })
 
-        # Clip audit: oversized clips & redundant clips
-        if not is_root and not eff_hidden and node.get("clipsContent") is True and geom is not None:
+        # Clip audit: oversized clips & redundant clips (skip interiors of `*` groups, but still check `*` node itself)
+        if not is_root and not eff_hidden and not under_forced_raster and node.get("clipsContent") is True and geom is not None:
             gw = geom[2] - geom[0]
             gh = geom[3] - geom[1]
             ref_clip = eff_clip or root_viewport
@@ -993,7 +1010,8 @@ def analyze(
                     "note": "裁剪画框远超有效可见区，导出 AEP 会生成巨型预合成并偏移锚点，建议收缩画框或合图收口",
                 })
             elif (
-                visible_children_union is not None
+                not is_star
+                and visible_children_union is not None
                 and rect_contains(geom, visible_children_union, eps=0.5)
                 and not v_fills
                 and not v_strokes
@@ -1012,28 +1030,29 @@ def analyze(
         if node.get("clipsContent") is True and own_render is not None and geom is not None:
             final_render = rect_union(geom, own_render)
 
-        if can_expand_node(node, parent, raw_fills, raw_strokes, v_fills, v_strokes, v_effects):
-            item = {
-                "id": nid,
-                "name": name,
-                "type": ntype,
-                "depth": depth,
-                "parentId": str(parent.get("id", "")),
-                "childCount": len(children),
-            }
-            expandable_containers.append(item)
-            if len(children) == 1:
-                single_child_wrappers.append(item)
-        elif is_autolayout_pure_wrapper(node, parent, v_fills, v_strokes, v_effects):
-            autolayout_wrappers.append({
-                "id": nid,
-                "name": name,
-                "type": ntype,
-                "depth": depth,
-                "parentId": str(parent.get("id", "")),
-                "childCount": len(children),
-                "note": "纯排版 Auto Layout 壳：先 set_layout_mode(NONE) 冻结坐标后再展开",
-            })
+        if not eff_hidden and not under_forced_raster:
+            if can_expand_node(node, parent, raw_fills, raw_strokes, v_fills, v_strokes, v_effects):
+                item = {
+                    "id": nid,
+                    "name": name,
+                    "type": ntype,
+                    "depth": depth,
+                    "parentId": str(parent.get("id", "")),
+                    "childCount": len(children),
+                }
+                expandable_containers.append(item)
+                if len(children) == 1:
+                    single_child_wrappers.append(item)
+            elif is_autolayout_pure_wrapper(node, parent, v_fills, v_strokes, v_effects):
+                autolayout_wrappers.append({
+                    "id": nid,
+                    "name": name,
+                    "type": ntype,
+                    "depth": depth,
+                    "parentId": str(parent.get("id", "")),
+                    "childCount": len(children),
+                    "note": "纯排版 Auto Layout 壳：先 set_layout_mode(NONE) 冻结坐标后再展开",
+                })
 
         node_meta[nid] = {
             "id": nid,
@@ -1112,6 +1131,10 @@ def analyze(
                     offscreen_blocks["safe_to_delete"].append(entry)
                     collect_subtree_ids(node)
                 return
+            # Do not descend into an already-hidden subtree to cherry-pick offscreen fragments;
+            # the whole hidden container is classified atomically by find_hidden below.
+            if not meta["visible"]:
+                return
         for c in children_map.get(nid, []):
             find_offscreen(c)
 
@@ -1123,8 +1146,11 @@ def analyze(
         autolayout_wrappers = [x for x in autolayout_wrappers if x["id"] not in offscreen_subtree_ids]
 
     # Top-down hidden layer classification (skipping subtrees already slated for safe offscreen deletion).
-    # Mask-related hidden nodes are split into `mask_source_protected` (self/subtree has isMask) and
-    # `mask_scope_protected` (hidden sibling inside a parent that has a mask); both are excluded from auto-delete.
+    # Only hidden nodes with an external mask relationship to the visible canvas are protected:
+    #   - `mask_source_protected`: hidden node itself is `isMask: true` inside a visible parent
+    #   - `mask_scope_protected`: hidden sibling inside a visible parent that has a mask
+    # A self-contained hidden container (e.g. a discarded legacy folder) whose internal mask only
+    # masks hidden descendants inside itself has ZERO effect on visible layers -> `safe_to_delete`.
     hidden_nodes: dict[str, list[dict[str, Any]]] = {
         "safe_to_delete": [],
         "mask_source_protected": [],
@@ -1145,15 +1171,17 @@ def analyze(
                 "subtreeNodeCount": meta["subtreeSize"],
             }
             if meta["isMask"]:
-                entry["reasons"] = ["自身为蒙版节点（isMask: true）"]
-                hidden_nodes["mask_source_protected"].append(entry)
-            elif meta["subtreeHasMask"]:
-                entry["reasons"] = ["子树内包含蒙版节点"]
+                entry["reasons"] = ["自身为可见容器内的蒙版节点（isMask: true）"]
                 hidden_nodes["mask_source_protected"].append(entry)
             elif meta["inMaskScope"] or meta["parentHasMask"]:
-                entry["reasons"] = ["所在同级存在蒙版作用域关系（非蒙版源本身，默认保护不自动删除）"]
+                entry["reasons"] = ["所在可见同级存在蒙版作用域关系（非蒙版源本身，默认保护不自动删除）"]
+                if meta["subtreeHasMask"]:
+                    entry["containsInternalMask"] = True
                 hidden_nodes["mask_scope_protected"].append(entry)
             else:
+                if meta["subtreeHasMask"]:
+                    entry["containsInternalMask"] = True
+                    entry["note"] = "自身为独立隐藏容器，内部蒙版仅作用于已隐藏子树，对可见画布无影响"
                 hidden_nodes["safe_to_delete"].append(entry)
             return
         for c in children_map.get(nid, []):

@@ -176,10 +176,10 @@ def sample_tree() -> dict:
                             {"id": "1:81", "name": "禁用态底框", "type": "RECTANGLE", "x": 0, "y": 0, "width": 120, "height": 40}
                         ],
                     },
-                    # 9) Hidden container whose subtree contains a mask -> hidden_nodes.mask_protected
+                    # 9) Self-contained hidden container whose internal mask only masks its own hidden descendants -> safe_to_delete (containsInternalMask=True)
                     {
                         "id": "1:82",
-                        "name": "隐藏蒙版组",
+                        "name": "废弃旧版隐藏蒙版组",
                         "type": "GROUP",
                         "visible": False,
                         "x": 100,
@@ -189,9 +189,14 @@ def sample_tree() -> dict:
                         "children": [
                             {"id": "1:83", "name": "内部遮罩", "type": "RECTANGLE", "isMask": True, "x": 0, "y": 0, "width": 120, "height": 60},
                             {"id": "1:84", "name": "被罩图", "type": "RECTANGLE", "x": 0, "y": 0, "width": 120, "height": 60},
+                            {"id": "1:85", "name": "内部屏外遮罩", "type": "RECTANGLE", "isMask": True, "x": 0, "y": 2000, "width": 120, "height": 60},
+                            {"id": "1:86", "name": "内部屏外子图", "type": "RECTANGLE", "x": 0, "y": 2000, "width": 120, "height": 60},
+                            {"id": "1:87", "name": "内部空壳", "type": "GROUP", "x": 0, "y": 0, "width": 50, "height": 50, "children": [
+                                {"id": "1:88", "name": "子图", "type": "RECTANGLE", "x": 0, "y": 0, "width": 50, "height": 50},
+                            ]},
                         ],
                     },
-                    # 10) Mask group with a hidden mask sibling and a hidden masked child -> both mask_protected
+                    # 10) Mask group with a hidden mask sibling, a hidden masked child, and a hidden sub-mask-group -> all protected
                     {
                         "id": "1:90",
                         "name": "主视觉_遮罩组",
@@ -204,6 +209,20 @@ def sample_tree() -> dict:
                             {"id": "1:91", "name": "主遮罩", "type": "RECTANGLE", "isMask": True, "x": 0, "y": 0, "width": 200, "height": 200},
                             {"id": "1:92", "name": "隐藏被罩图层", "type": "RECTANGLE", "visible": False, "x": 10, "y": 10, "width": 100, "height": 100},
                             {"id": "1:93", "name": "隐藏蒙版节点", "type": "RECTANGLE", "isMask": True, "visible": False, "x": 0, "y": 0, "width": 200, "height": 200},
+                            {
+                                "id": "1:94",
+                                "name": "蒙版内隐藏备选组",
+                                "type": "GROUP",
+                                "visible": False,
+                                "x": 10,
+                                "y": 10,
+                                "width": 100,
+                                "height": 100,
+                                "children": [
+                                    {"id": "1:95", "name": "内部小遮罩", "type": "RECTANGLE", "isMask": True, "x": 10, "y": 10, "width": 100, "height": 100},
+                                    {"id": "1:96", "name": "内部小图", "type": "RECTANGLE", "x": 10, "y": 10, "width": 100, "height": 100},
+                                ],
+                            },
                         ],
                     },
                 ],
@@ -259,19 +278,27 @@ def main() -> None:
     assert ("1:60", "BACKGROUND_BLUR") in skip_reasons and "PROGRESSIVE" in skip_reasons[("1:60", "BACKGROUND_BLUR")]
     assert ("1:61", "DROP_SHADOW") in skip_reasons and "style" in skip_reasons[("1:61", "DROP_SHADOW")]
 
-    # Hidden layer detection: ordinary hidden layers delete, mask-related hidden layers protected in two tiers
+    # Hidden layer detection: self-contained discarded hidden containers (even with internal masks) go to safe_to_delete,
+    # and do NOT leak offscreen fragments / false caution / expandable wrappers from inside them;
+    # only hidden nodes with an external mask relationship to the visible canvas are protected.
     hn = report["hidden_nodes"]
-    assert [x["id"] for x in hn["safe_to_delete"]] == ["1:80"], f"Expected only 1:80 auto-deletable hidden, got {hn['safe_to_delete']}"
-    assert {x["id"] for x in hn["mask_source_protected"]} == {"1:82", "1:93"}, f"Unexpected mask_source_protected: {hn['mask_source_protected']}"
-    assert {x["id"] for x in hn["mask_scope_protected"]} == {"1:92"}, f"Unexpected mask_scope_protected: {hn['mask_scope_protected']}"
+    assert {x["id"] for x in hn["safe_to_delete"]} == {"1:80", "1:82"}, f"Expected 1:80 and 1:82 safe_to_delete, got {hn['safe_to_delete']}"
+    entry_82 = next(x for x in hn["safe_to_delete"] if x["id"] == "1:82")
+    assert entry_82.get("containsInternalMask") is True
+    assert {x["id"] for x in hn["mask_source_protected"]} == {"1:93"}, f"Unexpected mask_source_protected: {hn['mask_source_protected']}"
+    assert {x["id"] for x in hn["mask_scope_protected"]} == {"1:92", "1:94"}, f"Unexpected mask_scope_protected: {hn['mask_scope_protected']}"
+    # Ensure dead children inside 1:82 (1:85, 1:86, 1:87) did NOT leak into offscreen/caution/expandable
+    assert "1:85" not in all_offscreen and "1:86" not in all_offscreen
+    assert "1:87" not in exp_ids
 
     # changed_bbox spatial lookup
     hit_ids = {x["id"] for x in report["changed_bbox_hits"]}
     assert "1:60" in hit_ids and "1:61" in hit_ids and "1:70" not in hit_ids
 
     test_figwright_styles_clips_and_abs_bounds()
+    test_forced_raster_subtree_truncation()
 
-    print("PASS: analyze_tree.py offscreen/shadow-bleed, hidden/mask-protected, globalVars.styles, leaf/stack AEP risks, clip_audit, --abs-bounds, _canExpand/* guard, Chinese naming audit, and changed_bbox lookup")
+    print("PASS: analyze_tree.py offscreen/shadow-bleed, hidden/mask-protected, self-contained hidden cleanup, starred subtree truncation, globalVars.styles, leaf/stack AEP risks, clip_audit, --abs-bounds, _canExpand/* guard, Chinese naming audit, and changed_bbox lookup")
 
 
 def test_figwright_styles_clips_and_abs_bounds() -> None:
@@ -450,6 +477,119 @@ def test_figwright_styles_clips_and_abs_bounds() -> None:
     r_with_abs = mod.analyze(payload, abs_bounds_map=abs_map)
     assert [x["id"] for x in r_with_abs["offscreen_blocks"]["safe_to_delete"]] == ["2:60"]
     assert r_with_abs["offscreen_blocks"]["caution"] == []
+
+
+def test_forced_raster_subtree_truncation() -> None:
+    """Verify `*` forced-raster groups count as 1 precomp and truncate internal risks/blend bubbling."""
+    payload = {
+        "globalVars": {
+            "styles": {
+                "fill_graded": [{"type": "IMAGE", "scaleMode": "FILL", "filtersApplied": True}],
+                "fx_blur": [{"type": "LAYER_BLUR", "visible": True, "radius": 30}],
+                "fx_glass": [{"type": "GLASS", "visible": True, "radius": 4}],
+            }
+        },
+        "nodes": [
+            {
+                "id": "3:0",
+                "name": "测试页",
+                "type": "FRAME",
+                "x": 0,
+                "y": 0,
+                "width": 1000,
+                "height": 800,
+                "clipsContent": True,
+                "children": [
+                    {
+                        "id": "3:10",
+                        "name": "背景区",
+                        "type": "FRAME",
+                        "x": 0,
+                        "y": 0,
+                        "width": 1000,
+                        "height": 800,
+                        "clipsContent": True,
+                        "children": [
+                            # Starred static stack with 4 blends, 1 blur, 1 glass, 1 graded image, 1 mask, 1 inner expandable group
+                            {
+                                "id": "3:20",
+                                "name": "*背景_底纹",
+                                "type": "FRAME",
+                                "x": 0,
+                                "y": 0,
+                                "width": 1000,
+                                "height": 800,
+                                "clipsContent": True,
+                                "children": [
+                                    {"id": "3:21", "name": "底纹_01（正片叠底）", "type": "RECTANGLE", "x": 0, "y": 0, "width": 1000, "height": 800, "blendMode": "MULTIPLY", "fill": "fill_graded"},
+                                    {"id": "3:22", "name": "底纹_02（叠加）", "type": "RECTANGLE", "x": 0, "y": 0, "width": 1000, "height": 800, "blendMode": "OVERLAY", "effect": "fx_blur"},
+                                    {"id": "3:23", "name": "底纹_03（柔光）", "type": "RECTANGLE", "x": 0, "y": 0, "width": 1000, "height": 800, "blendMode": "SOFT_LIGHT", "effect": "fx_glass"},
+                                    {
+                                        "id": "3:24",
+                                        "name": "底纹_内部遮罩组",
+                                        "type": "GROUP",
+                                        "x": 0,
+                                        "y": 0,
+                                        "width": 500,
+                                        "height": 500,
+                                        "children": [
+                                            {"id": "3:25", "name": "内部遮罩", "type": "RECTANGLE", "isMask": True, "x": 0, "y": 0, "width": 500, "height": 500},
+                                            {"id": "3:26", "name": "内部被罩图（强光）", "type": "RECTANGLE", "x": 0, "y": 0, "width": 500, "height": 500, "blendMode": "HARD_LIGHT"},
+                                        ],
+                                    },
+                                    {
+                                        "id": "3:27",
+                                        "name": "底纹_内部空壳",
+                                        "type": "GROUP",
+                                        "x": 0,
+                                        "y": 0,
+                                        "width": 100,
+                                        "height": 100,
+                                        "children": [
+                                            {"id": "3:28", "name": "内部碎片", "type": "RECTANGLE", "x": 0, "y": 0, "width": 100, "height": 100},
+                                        ],
+                                    },
+                                ],
+                            },
+                            # Only 1 unstarred blend sibling (overflowing 3:10 so 3:10 clip is real) + 1 normal sibling -> parent 背景区 must NOT be flagged complex_blend_stacks!
+                            {"id": "3:30", "name": "背景_暗纹（正片叠底）", "type": "RECTANGLE", "x": -50, "y": 0, "width": 1100, "height": 800, "blendMode": "MULTIPLY"},
+                            {"id": "3:31", "name": "背景_装饰图", "type": "RECTANGLE", "x": 0, "y": 0, "width": 200, "height": 200},
+                        ],
+                    },
+                    # Starred oversized clip itself is STILL caught by clip_audit.oversized_clips
+                    {
+                        "id": "3:40",
+                        "name": "*超长静态合图",
+                        "type": "FRAME",
+                        "x": 0,
+                        "y": 0,
+                        "width": 1000,
+                        "height": 2200,
+                        "clipsContent": True,
+                        "children": [
+                            {"id": "3:41", "name": "超长底图", "type": "RECTANGLE", "x": 0, "y": 0, "width": 1000, "height": 2200},
+                        ],
+                    },
+                ],
+            }
+        ],
+    }
+
+    r = mod.analyze(payload)
+    # Effective precomps: 3:10 (背景区) + 3:20 (*背景_底纹 as 1) + 3:30 + 3:31 + 3:40 (*超长静态合图 as 1) = 5
+    assert r["summary"]["estimatedPrecompsWithSingleLayer"] == 5, f"Expected 5 effective precomps, got {r['summary']}"
+    assert r["summary"]["effectiveVisibleNodes"] == 6, f"Expected 6 effective visible nodes (incl root), got {r['summary']}"
+    # Interior of `*` must not leak into risks, blend bubbling, effect_candidates, or expandable_containers
+    ar = r["aep_risks"]
+    assert ar["complex_blend_stacks"] == [], f"Starred interior leaked into complex_blend_stacks: {ar['complex_blend_stacks']}"
+    assert ar["leaf_raster_effects"] == [], f"Starred interior leaked into leaf_raster_effects: {ar['leaf_raster_effects']}"
+    assert ar["editable_image_grades"] == [], f"Starred interior leaked into editable_image_grades: {ar['editable_image_grades']}"
+    assert ar["mask_scopes"] == [], f"Starred interior leaked into mask_scopes: {ar['mask_scopes']}"
+    assert r["effect_candidates"]["unsafe_skip"] == [], f"Starred interior leaked into unsafe_skip: {r['effect_candidates']}"
+    assert r["expandable_containers"] == [], f"Starred interior leaked into expandable_containers: {r['expandable_containers']}"
+    # Oversized clip on `*` root itself is still caught!
+    assert [x["id"] for x in r["clip_audit"]["oversized_clips"]] == ["3:40"]
+    assert r["clip_audit"]["redundant_clips"] == []
 
 
 if __name__ == "__main__":

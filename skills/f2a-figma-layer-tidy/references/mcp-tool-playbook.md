@@ -66,8 +66,8 @@ python "<SKILL_DIR>/scripts/analyze_tree.py" "<dir>/tree.json" > "<dir>/diagnosi
   ```
   1 秒列出渲染框与差异区域相交的全部节点，用于零贡献效果整批验证失败后的快速二分定位，以及像素漂移根因排查。
 - **核心输出字段一览**：
-  - `offscreen_blocks`（`safe_to_delete` / `needs_unlock_autolayout` / `caution`）与 `hidden_nodes`（`safe_to_delete` 直接与屏外合入同一次 `delete_nodes`；`mask_source_protected` 与 `mask_scope_protected` 自动隔离保护不删）；
-  - `aep_risks` 新增 `leaf_raster_effects`（`GLASS`/`LAYER_BLUR` 等叶子特效）与 `complex_blend_stacks`（无文本的多层混合/模糊/调色静态堆栈）；
+  - `offscreen_blocks`（`safe_to_delete` / `needs_unlock_autolayout` / `caution`，自动跳过整块待删的隐藏子树内部碎片）与 `hidden_nodes`（`safe_to_delete` 含内部带局部蒙版但不影响可见画布的独立废弃隐藏容器，直接与屏外合入同一次 `delete_nodes`；`mask_source_protected` 与 `mask_scope_protected` 保护与可见画布存在蒙版关系的隐藏层）；
+  - `aep_risks` 新增 `leaf_raster_effects`（`GLASS`/`LAYER_BLUR` 等叶子特效）与 `complex_blend_stacks`（无文本的多层混合/模糊/调色静态堆栈）；已标 `*` 强制合图组在预合成估算与风险/混合冒泡中均按 1 个静态栅格叶子截断统计，不重复上报其内部已被吞并的子层；
   - `clip_audit` 报告 `oversized_clips`（远超视口 1.25× 的遗留长页裁剪画框）与 `redundant_clips`（蒙版裁切后已无实际溢出的冗余裁剪 Frame）。
 - **整理后确定性复检门禁（Step 4.5）**：在阶段 4 批量改名后、Step 5 像素终检前，再次调用 `get_design_context(detail: "full")` 落盘 `<dir>/after-tree.json` 并跑 `analyze_tree.py` 输出 `<dir>/after-diagnosis.json`，确认屏外/无蒙版隐藏/自动命名/重名/可见缺失混合模式后缀/容器模糊陷阱/纯排版 Auto Layout 与单子层空壳全部清零。
 
