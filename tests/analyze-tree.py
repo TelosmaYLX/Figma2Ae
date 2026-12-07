@@ -285,6 +285,8 @@ def main() -> None:
     assert [x["id"] for x in ar["mixed_radius_clips"]] == ["1:60"]
     # Both 1:60 (container BACKGROUND_BLUR) and 1:70 (container INNER_SHADOW) are container_raster_traps
     assert {x["id"] for x in ar["container_raster_traps"]} == {"1:60", "1:70"}
+    assert [x["id"] for x in ar["starred_backdrop_blends"]] == ["1:41"]
+    assert ar["starred_backdrop_blends"][0]["blendModes"] == ["SOFT_LIGHT"]
     assert [x["id"] for x in ar["background_blurs"]] == ["1:60"]
     assert ar["background_blurs"][0]["progressive"] is True
     assert ar["background_blurs"][0]["isContainerWithChildren"] is True
@@ -315,8 +317,9 @@ def main() -> None:
 
     test_figwright_styles_clips_and_abs_bounds()
     test_forced_raster_subtree_truncation()
+    test_starred_backdrop_blends()
 
-    print("PASS: analyze_tree.py offscreen/abs-bounds, hidden/mask-scope, starred truncation, globalVars.styles, container raster traps, redundant clips, naming audit, and changed_bbox lookup")
+    print("PASS: analyze_tree.py offscreen/abs-bounds, hidden/mask-scope, starred truncation & backdrop blends, globalVars.styles, container raster traps, redundant clips, naming audit, and changed_bbox lookup")
 
 
 def test_figwright_styles_clips_and_abs_bounds() -> None:
@@ -563,7 +566,9 @@ def test_forced_raster_subtree_truncation() -> None:
     assert r["effect_candidates"]["unsafe_skip"] == []
     assert r["expandable_containers"] == []
     assert r["redundant_clips"] == []
-    # Interior of `*` must NOT trigger naming_audit failures
+    # Interior of `*` must NOT trigger naming_audit failures, while the starred container itself
+    # is still audited for backdrop-dependent blends (3:20 starts with MULTIPLY without a NORMAL base)
+    assert [x["id"] for x in ar["starred_backdrop_blends"]] == ["3:20"]
     na = r["naming_audit"]
     assert na["auto_named"] == []
     assert na["illegal_chars"] == []
@@ -571,6 +576,173 @@ def test_forced_raster_subtree_truncation() -> None:
     assert na["duplicate_siblings"] == []
     assert na["missing_blend_suffix"] == []
     assert [x["id"] for x in na["starred"]] == ["3:20"]
+
+
+def test_starred_backdrop_blends() -> None:
+    """Verify starred PASS_THROUGH groups without leading NORMAL backing are flagged, while self-contained or isolated ones are not."""
+    payload = {
+        "nodes": [
+            {
+                "id": "4:0",
+                "name": "home-2",
+                "type": "FRAME",
+                "x": 0,
+                "y": 0,
+                "width": 750,
+                "height": 1624,
+                "clipsContent": True,
+                "children": [
+                    # 1) Single-blend masked atmosphere group (like *装饰_灯笼) -> FLAGGED
+                    {
+                        "id": "4:10",
+                        "name": "*装饰_灯笼",
+                        "type": "GROUP",
+                        "x": 0,
+                        "y": 0,
+                        "width": 750,
+                        "height": 713,
+                        "children": [
+                            {"id": "4:11", "name": "图层 9 1", "type": "RECTANGLE", "isMask": True, "maskType": "ALPHA", "x": 0, "y": 0, "width": 750, "height": 713},
+                            {"id": "4:12", "name": "图层 9 2", "type": "RECTANGLE", "blendMode": "SOFT_LIGHT", "x": 0, "y": 0, "width": 750, "height": 713},
+                        ],
+                    },
+                    # 2) Multi-blend masked atmosphere group (like *装饰_猪猪侠) -> FLAGGED with hasMultipleBlendModes=True
+                    {
+                        "id": "4:20",
+                        "name": "*装饰_猪猪侠",
+                        "type": "GROUP",
+                        "x": 0,
+                        "y": 0,
+                        "width": 750,
+                        "height": 1624,
+                        "children": [
+                            {"id": "4:21", "name": "image 279", "type": "RECTANGLE", "isMask": True, "maskType": "ALPHA", "x": 0, "y": 0, "width": 750, "height": 1624},
+                            {"id": "4:22", "name": "隐形占位", "type": "RECTANGLE", "fills": [{"type": "SOLID", "visible": False, "color": "#FFFFFF"}], "x": 0, "y": 0, "width": 100, "height": 100},
+                            {"id": "4:23", "name": "猪头1", "type": "RECTANGLE", "blendMode": "OVERLAY", "x": 0, "y": 200, "width": 300, "height": 300},
+                            {"id": "4:24", "name": "圆点", "type": "BOOLEAN_OPERATION", "blendMode": "SOFT_LIGHT", "x": 400, "y": 220, "width": 100, "height": 60},
+                        ],
+                    },
+                    # 3) Self-contained starred group with leading NORMAL image base (like 06dc4b3 *Finish) -> NOT flagged
+                    {
+                        "id": "4:30",
+                        "name": "*卡面插画",
+                        "type": "GROUP",
+                        "x": 0,
+                        "y": 400,
+                        "width": 420,
+                        "height": 544,
+                        "children": [
+                            {
+                                "id": "4:31",
+                                "name": "遮罩组",
+                                "type": "GROUP",
+                                "x": 0,
+                                "y": 400,
+                                "width": 420,
+                                "height": 544,
+                                "children": [
+                                    {"id": "4:32", "name": "蒙版", "type": "RECTANGLE", "isMask": True, "x": 0, "y": 400, "width": 420, "height": 544},
+                                    {"id": "4:33", "name": "插画底图", "type": "RECTANGLE", "fills": [{"type": "IMAGE", "scaleMode": "FILL"}], "x": 0, "y": 400, "width": 420, "height": 544},
+                                    {"id": "4:34", "name": "高光", "type": "RECTANGLE", "blendMode": "SOFT_LIGHT", "x": 0, "y": 400, "width": 420, "height": 544},
+                                ],
+                            }
+                        ],
+                    },
+                    # 4) Isolated starred group (blendMode NORMAL) -> NOT flagged
+                    {
+                        "id": "4:40",
+                        "name": "*隔离组",
+                        "type": "GROUP",
+                        "blendMode": "NORMAL",
+                        "x": 0,
+                        "y": 0,
+                        "width": 200,
+                        "height": 200,
+                        "children": [
+                            {"id": "4:41", "name": "光效", "type": "RECTANGLE", "blendMode": "SCREEN", "x": 0, "y": 0, "width": 200, "height": 200},
+                        ],
+                    },
+                    # 5) Semi-transparent starred group (opacity < 1 isolates in Figma) -> NOT flagged
+                    {
+                        "id": "4:50",
+                        "name": "*半透明组",
+                        "type": "GROUP",
+                        "opacity": 0.5,
+                        "x": 0,
+                        "y": 0,
+                        "width": 200,
+                        "height": 200,
+                        "children": [
+                            {"id": "4:51", "name": "光效", "type": "RECTANGLE", "blendMode": "OVERLAY", "x": 0, "y": 0, "width": 200, "height": 200},
+                        ],
+                    },
+                    # 6) Starred frame with own visible fill (acts as backdrop) -> NOT flagged
+                    {
+                        "id": "4:60",
+                        "name": "*带底色卡片",
+                        "type": "FRAME",
+                        "fills": [{"type": "SOLID", "color": "#222244"}],
+                        "x": 0,
+                        "y": 0,
+                        "width": 200,
+                        "height": 200,
+                        "children": [
+                            {"id": "4:61", "name": "高光", "type": "RECTANGLE", "blendMode": "SOFT_LIGHT", "x": 0, "y": 0, "width": 200, "height": 200},
+                        ],
+                    },
+                    # 7) Nested pass-through wrapper inside starred group -> FLAGGED
+                    {
+                        "id": "4:70",
+                        "name": "*嵌套氛围",
+                        "type": "GROUP",
+                        "x": 0,
+                        "y": 0,
+                        "width": 200,
+                        "height": 200,
+                        "children": [
+                            {
+                                "id": "4:71",
+                                "name": "内层壳",
+                                "type": "GROUP",
+                                "x": 0,
+                                "y": 0,
+                                "width": 200,
+                                "height": 200,
+                                "children": [
+                                    {"id": "4:72", "name": "光晕", "type": "RECTANGLE", "blendMode": "SCREEN", "x": 0, "y": 0, "width": 200, "height": 200},
+                                ],
+                            }
+                        ],
+                    },
+                    # 8) Hidden starred backdrop group -> NOT flagged
+                    {
+                        "id": "4:80",
+                        "name": "*隐藏氛围",
+                        "type": "GROUP",
+                        "visible": False,
+                        "x": 0,
+                        "y": 0,
+                        "width": 200,
+                        "height": 200,
+                        "children": [
+                            {"id": "4:81", "name": "光晕", "type": "RECTANGLE", "blendMode": "SOFT_LIGHT", "x": 0, "y": 0, "width": 200, "height": 200},
+                        ],
+                    },
+                ],
+            }
+        ]
+    }
+
+    r = mod.analyze(payload)
+    sb = r["aep_risks"]["starred_backdrop_blends"]
+    assert [x["id"] for x in sb] == ["4:10", "4:20", "4:70"], f"Unexpected starred_backdrop_blends: {sb}"
+    by_id = {x["id"]: x for x in sb}
+    assert by_id["4:10"]["blendModes"] == ["SOFT_LIGHT"]
+    assert by_id["4:10"]["hasMultipleBlendModes"] is False
+    assert by_id["4:20"]["blendModes"] == ["OVERLAY", "SOFT_LIGHT"]
+    assert by_id["4:20"]["blendLayerCount"] == 2
+    assert by_id["4:20"]["hasMultipleBlendModes"] is True
+    assert by_id["4:70"]["blendModes"] == ["SCREEN"]
 
 
 if __name__ == "__main__":

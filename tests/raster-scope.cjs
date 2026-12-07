@@ -141,6 +141,50 @@ async function check() {
   assert.deepEqual(auto.images.map(im => im.blend), ['NORMAL','OVERLAY'],
     'Only the unmarked group may split its outer blend; the marked child stays together');
 
+  // A starred pass-through group with NO normal backing before its first blend depends on
+  // the external backdrop: single blend stays one PNG carrying that blend mode, while
+  // multiple backdrop-dependent blends split into blend passes under a collapsed wrapper.
+  const lanternMask = gradient();
+  const lanternImg = image('Lantern');
+  lanternImg.blendMode = 'SOFT_LIGHT';
+  const lanternGroup = group('*Lantern', [lanternMask, lanternImg]);
+  const lanternScene = node('FRAME', 'Top bg', {children:[solid('Sky'), lanternGroup]});
+  for (const target of ['ae','aep','psd','web']) {
+    for (const mergeBlends of [false,true]) {
+      const res = await setup(lanternScene).run(true,true,true,false,{target,mergeBlends,precompLayers:target!=='psd',skipReferences:true});
+      assert.equal(res.images.length, 1, `${target} merge=${mergeBlends}: single masked blend stays one PNG`);
+      assert.equal(res.images[0].sourceId, lanternGroup.id);
+      if (target === 'psd') {
+        assert.equal(res.images[0].blend, 'SOFT_LIGHT');
+      } else {
+        const wrap = res.ship.containers.find(c => c.sourceId === lanternGroup.id);
+        assert.ok(wrap, `${target}: wrapper container expected`);
+        assert.equal(wrap.blend, 'SOFT_LIGHT', `${target}: wrapper carries SOFT_LIGHT directly`);
+        assert.equal(res.images[0].blend, 'NORMAL');
+      }
+      assert.deepEqual(res.ship.nodes.map(n => n.name), ['Sky']);
+    }
+  }
+
+  const decoMask = gradient();
+  const decoOverlay = image('Pig overlay'); decoOverlay.blendMode = 'OVERLAY';
+  const decoSoft = solid('Pig dots', {blendMode:'SOFT_LIGHT'});
+  const decoGroup = group('*Pig deco', [decoMask, decoOverlay, decoSoft]);
+  const decoScene = node('FRAME', 'Deco scene', {children:[solid('Sky'), decoGroup]});
+  const decoRes = await setup(decoScene).run(true,true,true,false,{target:'aep',mergeBlends:true,precompLayers:true,skipReferences:true});
+  const decoWrap = decoRes.ship.containers.find(c => c.sourceId === decoGroup.id);
+  assert.ok(decoWrap && decoWrap.collapseForBlends, 'Multi-blend starred group must collapse for external blends');
+  assert.deepEqual(decoRes.images.map(im => im.blend), ['OVERLAY','SOFT_LIGHT']);
+  assert.ok(decoRes.images.every(im => im.path.at(-1) === decoWrap.id));
+  assert.deepEqual(decoRes.ship.nodes.map(n => n.name), ['Sky']);
+
+  // An unmarked auto-raster group containing a pure backdrop-blend starred child preserves
+  // both the starred child's blend and the sibling's blend instead of flattening to NORMAL.
+  const nestedAuto = group('Auto outer', [lanternGroup, solid('Outer overlay', {blendMode:'OVERLAY'})]);
+  const nestedAutoScene = node('FRAME', 'Nested scene', {children:[solid('Sky'), nestedAuto]});
+  const nestedAutoRes = await setup(nestedAutoScene).run(true,true,true,false,{target:'aep',rasterAllGroups:true,skipReferences:true});
+  assert.deepEqual(nestedAutoRes.images.map(im => im.blend), ['SOFT_LIGHT','OVERLAY']);
+
   // Background blur stays on its own PNG. Keep the copied backdrop and unrelated foreground
   // intact while Figma renders the node, without merging them into the exported image layer.
   const blurred=solid('底框',{effects:[{type:'BACKGROUND_BLUR',visible:true,radius:8},drop]});

@@ -21,7 +21,8 @@ Reports:
     and missing blend-mode Chinese suffixes
   - Actionable AEP compatibility risks: multi-image fills, mixed-radius clips,
     container raster traps (including container `BACKGROUND_BLUR`, which swallows
-    children under F2A's default `preserveBackgroundBlur: false`), background blur
+    children under F2A's default `preserveBackgroundBlur: false`), starred pass-through
+    groups with backdrop-dependent blends (`starred_backdrop_blends`), background blur
     details, editable image grades, unisolated mask scopes, and redundant clips
   - Zero-contribution effect candidates (hidden fast-remove, batch-verifiable
     candidates, and `unsafe_skip` for shared effect styles, PROGRESSIVE blurs, and
@@ -190,6 +191,82 @@ def node_blend(node: dict[str, Any]) -> str:
     if isinstance(b, str) and b:
         return b
     return "PASS_THROUGH" if node.get("type") in CONTAINER_TYPES else "NORMAL"
+
+
+def starred_backdrop_blend_info(
+    node: dict[str, Any],
+    styles: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Detect a `*`-marked PASS_THROUGH container with no leading NORMAL backing before a blend child."""
+    if node.get("type") not in CONTAINER_TYPES:
+        return None
+    if node_blend(node) != "PASS_THROUGH":
+        return None
+    if abs(node_opacity(node) - 1.0) > 1e-6:
+        return None
+    if (
+        visible_list(resolve_field(node, "fill", "fills", styles))
+        or visible_list(resolve_field(node, "stroke", "strokes", styles))
+        or visible_list(resolve_field(node, "effect", "effects", styles))
+    ):
+        return None
+
+    atoms: list[tuple[str, dict[str, Any], str]] = []
+
+    def has_paint_or_effect(m: dict[str, Any]) -> bool:
+        return bool(
+            visible_list(resolve_field(m, "fill", "fills", styles))
+            or visible_list(resolve_field(m, "stroke", "strokes", styles))
+            or visible_list(resolve_field(m, "effect", "effects", styles))
+            or abs(node_opacity(m) - 1.0) > 1e-6
+        )
+
+    def has_only_hidden_fills(m: dict[str, Any]) -> bool:
+        if m.get("type") in CONTAINER_TYPES:
+            return False
+        raw_f = resolve_field(m, "fill", "fills", styles)
+        raw_s = resolve_field(m, "stroke", "strokes", styles)
+        raw_e = resolve_field(m, "effect", "effects", styles)
+        if not isinstance(raw_f, list) or len(raw_f) == 0:
+            return False
+        return not visible_list(raw_f) and not visible_list(raw_s) and not visible_list(raw_e)
+
+    def walk(m: dict[str, Any]) -> None:
+        if not is_visible(m) or node_opacity(m) <= 0 or m.get("isMask") is True:
+            return
+        m_blend = node_blend(m)
+        if m_blend not in ("NORMAL", "PASS_THROUGH"):
+            if not has_only_hidden_fills(m):
+                atoms.append(("BLEND", m, m_blend))
+            return
+        if m.get("type") in CONTAINER_TYPES and m_blend == "PASS_THROUGH" and not has_paint_or_effect(m):
+            if not is_forced_raster(m) or starred_backdrop_blend_info(m, styles) is not None:
+                for c in m.get("children") or []:
+                    walk(c)
+                return
+        if not has_only_hidden_fills(m):
+            atoms.append(("NORMAL", m, "NORMAL"))
+
+    for c in node.get("children") or []:
+        walk(c)
+
+    if not atoms or atoms[0][0] != "BLEND":
+        return None
+
+    blend_atoms = [a for a in atoms if a[0] == "BLEND"]
+    unique_modes: list[str] = []
+    for _, _, bm in blend_atoms:
+        if bm not in unique_modes:
+            unique_modes.append(bm)
+    return {
+        "blendModes": unique_modes,
+        "blendLayerCount": len(blend_atoms),
+        "hasMultipleBlendModes": len(unique_modes) > 1,
+        "blendLayers": [
+            {"id": str(m.get("id", "")), "name": str(m.get("name") or ""), "blendMode": bm}
+            for _, m, bm in blend_atoms[:8]
+        ],
+    }
 
 
 def resolve_field(
@@ -580,6 +657,7 @@ def analyze(
         "multi_image_fills": [],
         "mixed_radius_clips": [],
         "container_raster_traps": [],
+        "starred_backdrop_blends": [],
         "background_blurs": [],
         "editable_image_grades": [],
         "mask_scopes": [],
@@ -675,6 +753,20 @@ def analyze(
                 naming_audit["auto_named"].append({"id": nid, "name": name, "type": ntype, "depth": depth})
             if is_star:
                 naming_audit["starred"].append({"id": nid, "name": name, "type": ntype, "depth": depth})
+                sb_info = starred_backdrop_blend_info(node, styles)
+                if sb_info is not None:
+                    aep_risks["starred_backdrop_blends"].append({
+                        "id": nid,
+                        "name": name,
+                        "type": ntype,
+                        "depth": depth,
+                        **sb_info,
+                        "suggestion": (
+                            "带 * 的透明穿透组内部无前置 NORMAL 底图，首层绘制即为外部混合模式："
+                            "建议去掉 * 改为常规穿透组（或仅在内部补齐自闭环底图后再标 *），"
+                            "避免多混合模式拆出多余 pass 或误锁混合边界"
+                        ),
+                    })
             if root_prefix(node):
                 naming_audit["root_marked"].append({"id": nid, "name": name, "type": ntype})
             if ILLEGAL_CHAR_RE.search(name) or name.endswith((" ", ".")):

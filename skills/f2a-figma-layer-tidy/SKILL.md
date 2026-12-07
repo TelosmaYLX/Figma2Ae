@@ -92,7 +92,7 @@ description: "基于 F2A `.aep` 导出规则与动效师工作流的 Figma 图�
 1. **无可动前景的不可导效果容器**：如纯静态模糊投影/纹理组，直接对该静态组标 `*` 收口。
 2. **叶子不可导质感 + 相邻静态装饰底板**：普通单层叶子（`INNER_SHADOW`/`LAYER_BLUR`/`GLASS`/`NOISE`/`TEXTURE`/`SHADER`/`TEXT_PATH`/特殊渐变/倾斜 `CROP`）F2A 会自动单层转 PNG，保持独立即可；仅当它与相邻纯静态纹理/边框共同构成复合卡片底板时，可将静态底板归组标 `*xxx_底框`，前景 `TEXT`/图标保持独立。
 3. **单节点 ≥2 个可见 `IMAGE` 填充**（F2A 只读第一张）：按堆叠顺序拆为多个单图节点，或纯静态直接标 `*`。
-4. **自闭环的纯静态多层混合堆栈 / 复杂共享蒙版重叠纹理**：仅对**内部自闭环（有不透明底或无需透底混合）**且无位移动效需求的静态纹理组归组标 `*`；依赖外部背景做滤色/柔光混合的透明氛围层**勿随空容器标 `*`**（F2A 会锁死 `*` 组边界）。
+4. **自闭环的纯静态多层混合堆栈 / 复杂共享蒙版重叠纹理**：仅对**内部自闭环（有不透明或 `NORMAL` 底图、无需透底混合）**且无位移动效需求的静态纹理组归组标 `*`；依赖外部背景做滤色/柔光/叠加混合、内部无前置 `NORMAL` 底图的透明氛围组**勿随空容器标 `*`**（会触发 `aep_risks.starred_backdrop_blends`，且多混合模式组会在导出时被迫拆 pass）。
 5. **无动画价值的超碎静态矢量群**（数十上百个装饰碎路径只需整体运动）：归组标 `*`（仅纯同色无效果/渐变时考虑 `flatten_nodes`）。
 
 > **决策优先级**：① 策略 B 保前合后 → ② 策略 C 最小静态闭环标 `*` → ③ 不确定时选更保守侧（保留分层）并写明理由；屏外与无蒙版隐藏层按策略 0 直接清理。
@@ -145,6 +145,7 @@ description: "基于 F2A `.aep` 导出规则与动效师工作流的 Figma 图�
 - **硬阻断项（须清零后再进 Step 5）**：
   - 未经像素门禁撤回保留的 `offscreen_blocks.safe_to_delete == 0`、`hidden_nodes.safe_to_delete == 0`
   - `aep_risks.container_raster_traps == 0`（除非用户明确指定 `preserveBackgroundBlur` 插件模式而保留容器背景模糊）
+  - `aep_risks.starred_backdrop_blends == 0`（严禁对内部无 `NORMAL` 底图、依赖外部背景混合的透明穿透组标 `*`）
   - `effect_candidates.hidden_effects_fast_remove == 0`
   - 有效可见层（已自动跳过隐藏层与 `*` 组内部）的 `naming_audit.auto_named == 0`、`illegal_chars == 0`、`reserved_suffixes == 0`、`duplicate_siblings == 0`、`missing_blend_suffix == 0`
 - **软复核项（按需收口或写明保留理由，不硬卡死流程）**：

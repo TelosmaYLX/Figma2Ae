@@ -13,7 +13,7 @@
 2. **控制前缀与合图边界（`[root] ` 与 `*`）**：
    - **`[root] `（`_rootPrefix`）**：标识 F2A 实时发送时的坐标基准画框，重命名时严禁误删；
    - **`*`（`_isForcedRaster`）**：紧跟在可选 `[root] ` 之后（如 `*氛围_光斑`、`[root] *静态海报`）。标 `*` 的图层会连同所有子图层整体栅格化为单张 PNG；
-   - **星号组边界锁定（`_rasterBlendPasses`）**：显式标 `*` 的组会固定为单张完整合图，不再拆出内部混合 pass。因此**仅对内部自闭环（有不透明底或无需透底混合）的静态组标 `*`**，避免锁死依赖下方背景的透明光效层；
+   - **星号组边界与透底混合（`_rasterBlendPasses`）**：显式标 `*` 且内部有前置 `NORMAL` 底图的组会保持单张 `NORMAL` 合图，不再拆出内部混合 pass；若 `*` 标记的 `PASS_THROUGH` 组内部无任何前置 `NORMAL` 底图、首层绘制即为非 `NORMAL` 混合（如透明渐变蒙版 + 柔光/叠加装饰层），F2A 会保留单混合 PNG 的混合模式或按多混合模式拆 pass 透传，避免丢失外部混合。整理阶段仍应**仅对内部自闭环的静态组标 `*`**，`analyze_tree.py` 会将无底图的 `*` 透底混合组报入 `aep_risks.starred_backdrop_blends`；
    - **“使用原图”例外（`_markedImageHasOriginal`）**：选「使用原图」倍率时，纯单图无效果无描边的矩形/椭圆即使标 `*` 也会尽量保留原生图片资产。
 3. **默认效果开关差异（关键边界）**：
    - `preserveBackgroundBlur` 与 `preserveImageFilters` 在插件 UI 均**默认关闭**；

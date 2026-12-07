@@ -1025,7 +1025,7 @@ async function _bakeBlendStacks(root, organize) {
   }
   function outsideBlend(n) {
     if (mixed(n)) return true;
-    if (mode(n) !== 'PASS_THROUGH' || _isForcedRaster(n)) return false;
+    if (mode(n) !== 'PASS_THROUGH') return false;
     if (_webTarget && _webMaskedBlendHasBacking(n)) return false;
     if (_isContainer(n) && n.opacity === 1 && !paints(n).length && !effects(n)) {
       var passes = _rasterBlendPasses(n);
@@ -1317,35 +1317,50 @@ function _rasterBlendPasses(root, members) {
     for (i = 0; i < fx.length; i++) if (fx[i].visible !== false) return true;
     return typeof n.opacity === 'number' && n.opacity !== 1;
   }
-  // An explicit * fixes the compositing boundary even when its children use backdrop blends.
-  if (!members && (_isForcedRaster(root) || !_isContainer(root) || root.blendMode !== 'PASS_THROUGH' || hasPaintOrEffect(root))) return [{}];
-  var atoms = [], anyBlend = false, bounds = root.absoluteRenderBounds || root.absoluteBoundingBox;
+  if (!members && (!_isContainer(root) || root.blendMode !== 'PASS_THROUGH' || hasPaintOrEffect(root))) return [{}];
+  var atoms = [], anyBlend = false, bounds = root.absoluteRenderBounds || root.absoluteBoundingBox, i;
   function children(n, canClose) {
     var maskAllowsBackdrop = true;
     var list = n === root && members ? members : n.children;
-    for (var i = 0; i < list.length; i++) {
-      var child = list[i];
+    for (var ci = 0; ci < list.length; ci++) {
+      var child = list[ci];
       if (_isHidden(child)) continue;
       if (child.isMask === true) maskAllowsBackdrop = _rasterOpaqueBackdrop(child, bounds, true);
       else walk(child, canClose && maskAllowsBackdrop);
     }
   }
   function walk(n, canClose) {
-    if (_isHidden(n) || n.isMask === true) return;
+    if (_isHidden(n) || n.opacity === 0 || n.isMask === true) return;
     var blend = n.blendMode || 'NORMAL';
     if (blend !== 'NORMAL' && blend !== 'PASS_THROUGH') {
       atoms.push({ node: n, blend: blend }); anyBlend = true; return;
     }
-    if (_isContainer(n) && blend === 'PASS_THROUGH' && !_isForcedRaster(n) && !hasPaintOrEffect(n)) {
-      children(n, canClose);
-    } else atoms.push({ node: n, blend: 'NORMAL', canClose: canClose });
+    if (_isContainer(n) && blend === 'PASS_THROUGH' && !hasPaintOrEffect(n)) {
+      if (!_isForcedRaster(n)) {
+        children(n, canClose);
+        return;
+      }
+      var nested = _rasterBlendPasses(n);
+      if (nested.length > 1 || (nested.length === 1 && nested[0].atoms)) {
+        children(n, canClose);
+        return;
+      }
+    }
+    atoms.push({ node: n, blend: 'NORMAL', canClose: canClose });
   }
   children(root, true);
   if (!anyBlend) return [{}];
-  // Only a backdrop BEFORE the first blend makes the group self-contained. In particular,
-  // the redemption rows' transparent glows must keep using the external AE background.
-  for (var i = 0; i < atoms.length && atoms[i].blend === 'NORMAL'; i++)
-    if (atoms[i].canClose && _rasterOpaqueBackdrop(atoms[i].node, bounds)) return [{}];
+  // An explicit * keeps internal blends over its own NORMAL backing intact (including
+  // image bases whose opacity cannot be proven), while a * group whose first drawing
+  // child is already blended still depends on the external backdrop.
+  if (!members && _isForcedRaster(root)) {
+    if (atoms[0].blend === 'NORMAL') return [{}];
+  } else {
+    // Only a backdrop BEFORE the first blend makes the group self-contained. In particular,
+    // the redemption rows' transparent glows must keep using the external AE background.
+    for (i = 0; i < atoms.length && atoms[i].blend === 'NORMAL'; i++)
+      if (atoms[i].canClose && _rasterOpaqueBackdrop(atoms[i].node, bounds)) return [{}];
+  }
   var all = [], passes = [], normal = [];
   for (i = 0; i < atoms.length; i++) all.push(atoms[i].node);
   function flush() { if (normal.length) { passes.push({ atoms: all, keep: normal, blend: 'NORMAL' }); normal = []; } }
