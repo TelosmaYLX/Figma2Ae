@@ -259,16 +259,197 @@ def main() -> None:
     assert ("1:60", "BACKGROUND_BLUR") in skip_reasons and "PROGRESSIVE" in skip_reasons[("1:60", "BACKGROUND_BLUR")]
     assert ("1:61", "DROP_SHADOW") in skip_reasons and "style" in skip_reasons[("1:61", "DROP_SHADOW")]
 
-    # Hidden layer detection: ordinary hidden layers delete, mask-related hidden layers protected
+    # Hidden layer detection: ordinary hidden layers delete, mask-related hidden layers protected in two tiers
     hn = report["hidden_nodes"]
     assert [x["id"] for x in hn["safe_to_delete"]] == ["1:80"], f"Expected only 1:80 auto-deletable hidden, got {hn['safe_to_delete']}"
-    assert {x["id"] for x in hn["mask_protected"]} == {"1:82", "1:92", "1:93"}, f"Unexpected mask_protected: {hn['mask_protected']}"
+    assert {x["id"] for x in hn["mask_source_protected"]} == {"1:82", "1:93"}, f"Unexpected mask_source_protected: {hn['mask_source_protected']}"
+    assert {x["id"] for x in hn["mask_scope_protected"]} == {"1:92"}, f"Unexpected mask_scope_protected: {hn['mask_scope_protected']}"
 
     # changed_bbox spatial lookup
     hit_ids = {x["id"] for x in report["changed_bbox_hits"]}
     assert "1:60" in hit_ids and "1:61" in hit_ids and "1:70" not in hit_ids
 
-    print("PASS: analyze_tree.py offscreen/shadow-bleed, hidden/mask-protected, _canExpand/* guard, Auto Layout wrappers, Chinese naming audit, AEP risks, progressive-blur/style effect safety, and changed_bbox lookup")
+    test_figwright_styles_clips_and_abs_bounds()
+
+    print("PASS: analyze_tree.py offscreen/shadow-bleed, hidden/mask-protected, globalVars.styles, leaf/stack AEP risks, clip_audit, --abs-bounds, _canExpand/* guard, Chinese naming audit, and changed_bbox lookup")
+
+
+def test_figwright_styles_clips_and_abs_bounds() -> None:
+    """Verify Figwright globalVars.styles refs, clip_audit, leaf/stack risks, hidden filtering, and --abs-bounds."""
+    payload = {
+        "globalVars": {
+            "styles": {
+                "fill_opaque_hex": [{"type": "SOLID", "color": "#FFFFFF"}],
+                "fill_transparent_hex": [{"type": "SOLID", "color": "#D9D9D900"}],
+                "fill_graded_img": [{"type": "IMAGE", "scaleMode": "FILL", "filtersApplied": True}],
+                "effect_glass": [{"type": "GLASS", "visible": True, "radius": 4}],
+                "effect_blur_75": [{"type": "LAYER_BLUR", "visible": True, "radius": 75}],
+                "effect_bg_blur": [{"type": "BACKGROUND_BLUR", "visible": True, "radius": 16}],
+                "effect_hidden_blur": [{"type": "LAYER_BLUR", "visible": False, "radius": 20}],
+            }
+        },
+        "nodes": [
+            {
+                "id": "2:0",
+                "name": "测试页",
+                "type": "FRAME",
+                "x": 0,
+                "y": 0,
+                "width": 1000,
+                "height": 800,
+                "clipsContent": True,
+                "children": [
+                    # 1) Oversized clip frame containing a complex static blend stack + graded image
+                    {
+                        "id": "2:10",
+                        "name": "背景_超长底纹",
+                        "type": "FRAME",
+                        "x": 0,
+                        "y": 0,
+                        "width": 1000,
+                        "height": 2400,
+                        "clipsContent": True,
+                        "children": [
+                            {"id": "2:11", "name": "底纹_01（正片叠底）", "type": "RECTANGLE", "x": 0, "y": 0, "width": 1000, "height": 800, "blendMode": "MULTIPLY", "fill": "fill_graded_img"},
+                            {"id": "2:12", "name": "底纹_02（叠加）", "type": "RECTANGLE", "x": 0, "y": 0, "width": 1000, "height": 800, "blendMode": "OVERLAY"},
+                            {"id": "2:13", "name": "底纹_03（柔光）", "type": "RECTANGLE", "x": 0, "y": 0, "width": 1000, "height": 800, "blendMode": "SOFT_LIGHT"},
+                        ],
+                    },
+                    # 2) Redundant clip frame with GLASS leaf + masked oversized texture
+                    {
+                        "id": "2:20",
+                        "name": "倒计时_数字框",
+                        "type": "FRAME",
+                        "x": 100,
+                        "y": 100,
+                        "width": 80,
+                        "height": 80,
+                        "clipsContent": True,
+                        "children": [
+                            {"id": "2:21", "name": "数字框_玻璃底", "type": "VECTOR", "x": 0, "y": 0, "width": 80, "height": 80, "fill": "fill_transparent_hex", "effect": "effect_glass"},
+                            {
+                                "id": "2:22",
+                                "name": "数字框_纹理组",
+                                "type": "GROUP",
+                                "x": 0,
+                                "y": 0,
+                                "width": 80,
+                                "height": 80,
+                                "children": [
+                                    {"id": "2:23", "name": "纹理_蒙版", "type": "VECTOR", "isMask": True, "x": 0, "y": 0, "width": 80, "height": 80},
+                                    {"id": "2:24", "name": "纹理_溢出图", "type": "RECTANGLE", "x": -40, "y": -40, "width": 200, "height": 200},
+                                ],
+                            },
+                            {"id": "2:25", "name": "数字框_数值", "type": "TEXT", "x": 10, "y": 10, "width": 60, "height": 60},
+                        ],
+                    },
+                    # 3) Container with LAYER_BLUR referenced via globalVars.styles -> container_raster_traps
+                    {
+                        "id": "2:30",
+                        "name": "主标题_模糊投影组",
+                        "type": "GROUP",
+                        "x": 200,
+                        "y": 200,
+                        "width": 300,
+                        "height": 100,
+                        "effect": "effect_blur_75",
+                        "children": [
+                            {"id": "2:31", "name": "投影_底图", "type": "RECTANGLE", "x": 200, "y": 200, "width": 300, "height": 100},
+                        ],
+                    },
+                    # 4) Opaque hex fill + BACKGROUND_BLUR via globalVars.styles -> verify_candidate
+                    {
+                        "id": "2:40",
+                        "name": "不透明模糊板",
+                        "type": "RECTANGLE",
+                        "x": 200,
+                        "y": 350,
+                        "width": 100,
+                        "height": 50,
+                        "fill": "fill_opaque_hex",
+                        "effect": "effect_bg_blur",
+                    },
+                    # 5) Hidden group with child having blend mode + hidden effect -> hidden ancestor reflected in visible=False and excluded from effect_candidates
+                    {
+                        "id": "2:50",
+                        "name": "隐藏杂项组",
+                        "type": "GROUP",
+                        "visible": False,
+                        "x": 10,
+                        "y": 10,
+                        "width": 50,
+                        "height": 50,
+                        "children": [
+                            {"id": "2:51", "name": "子层_未标混合", "type": "RECTANGLE", "x": 10, "y": 10, "width": 50, "height": 50, "blendMode": "LIGHTEN", "effect": "effect_hidden_blur"},
+                        ],
+                    },
+                    # 6) Rotated truly-offscreen node (moves from caution -> safe_to_delete with --abs-bounds)
+                    {
+                        "id": "2:60",
+                        "name": "旋转屏外图",
+                        "type": "RECTANGLE",
+                        "x": 100,
+                        "y": 1200,
+                        "width": 200,
+                        "height": 200,
+                        "rotation": -180,
+                        "flipped": True,
+                    },
+                    # 7) Rotated node whose raw x/y looks offscreen, but abs-bounds proves it sits inside viewport
+                    {
+                        "id": "2:70",
+                        "name": "旋转视口内图",
+                        "type": "RECTANGLE",
+                        "x": 1100,
+                        "y": 200,
+                        "width": 300,
+                        "height": 200,
+                        "rotation": -180,
+                    },
+                ],
+            }
+        ],
+    }
+
+    # Without abs-bounds: both 2:60 and 2:70 sit in caution (neither deleted blindly)
+    r_no_abs = mod.analyze(payload)
+    assert r_no_abs["summary"]["resolvedStyleTableSize"] == 7
+    assert r_no_abs["offscreen_blocks"]["safe_to_delete"] == []
+    assert {x["id"] for x in r_no_abs["offscreen_blocks"]["caution"]} == {"2:60", "2:70"}
+
+    # Style resolution checks
+    ar = r_no_abs["aep_risks"]
+    assert [x["id"] for x in ar["container_raster_traps"]] == ["2:30"]
+    assert [x["id"] for x in ar["leaf_raster_effects"]] == ["2:21"]
+    assert [x["id"] for x in ar["complex_blend_stacks"]] == ["2:10"]
+    assert [x["id"] for x in ar["editable_image_grades"]] == ["2:11"]
+    assert ar["editable_image_grades"][0]["filtersApplied"] is True
+
+    # Clip audit: oversized + mask-clamped redundant clip
+    ca = r_no_abs["clip_audit"]
+    assert [x["id"] for x in ca["oversized_clips"]] == ["2:10"]
+    assert [x["id"] for x in ca["redundant_clips"]] == ["2:20"]
+
+    # Effect candidates: opaque #FFFFFF + BACKGROUND_BLUR caught; GLASS in unsafe_skip; hidden group child 2:51 excluded
+    ec = r_no_abs["effect_candidates"]
+    assert [x["id"] for x in ec["verify_candidates"]] == ["2:40"]
+    assert [x["id"] for x in ec["unsafe_skip"]] == ["2:21"]
+    assert ec["hidden_effects_fast_remove"] == []
+
+    # Missing blend suffix marks child of hidden group as visible=False
+    mbs = r_no_abs["naming_audit"]["missing_blend_suffix"]
+    assert len(mbs) == 1 and mbs[0]["id"] == "2:51" and mbs[0]["visible"] is False
+
+    # With abs-bounds (simulating get_nodes_info response): 2:60 moves to safe_to_delete, 2:70 is confirmed in-viewport
+    abs_payload = [
+        {"id": "2:0", "absoluteBoundingBox": {"x": 500, "y": 1000, "width": 1000, "height": 800}},
+        {"id": "2:60", "absoluteBoundingBox": {"x": 600, "y": 2100, "width": 200, "height": 200}},
+        {"id": "2:70", "absoluteBoundingBox": {"x": 1300, "y": 1200, "width": 300, "height": 200}},
+    ]
+    abs_map = mod.load_abs_bounds_map(abs_payload)
+    r_with_abs = mod.analyze(payload, abs_bounds_map=abs_map)
+    assert [x["id"] for x in r_with_abs["offscreen_blocks"]["safe_to_delete"]] == ["2:60"]
+    assert r_with_abs["offscreen_blocks"]["caution"] == []
 
 
 if __name__ == "__main__":

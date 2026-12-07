@@ -1,21 +1,26 @@
 """Deterministic Figma design-tree analyzer for F2A layer tidying.
 
-Consumes JSON exported by F2A MCP `get_design_context(detail="full")` (or `get_node_info`)
-and reports:
+Consumes JSON exported by F2A MCP `get_design_context(detail="full")` (resolving
+`globalVars.styles` deduped `fill`/`stroke`/`effect` references) or `get_node_info`,
+with optional `--abs-bounds <get_nodes_info.json>` for exact rotated/flipped bounds.
+
+Reports:
   - Offscreen subtrees (respecting clip chains, shadows/blurs, OUTSIDE strokes,
-    unclipped descendant overflow, and rotated/flipped bounding boxes)
-  - Hidden layers (`visible: false`): auto-deletable whole blocks vs mask-related
-    hidden nodes (`mask_protected`, never auto-deleted)
-  - Expandable transparent containers (matching F2A `code.js` `_canExpand` + `*` guard)
-    and Auto Layout pure-layout wrappers
+    unclipped descendant overflow, rotated/flipped bounding boxes, and optional
+    exact `absoluteBoundingBox` merge)
+  - Hidden layers (`visible: false`): `safe_to_delete` vs `mask_source_protected`
+    (self/subtree has mask) vs `mask_scope_protected` (hidden sibling in mask scope)
+  - Expandable transparent containers (matching F2A `code.js` `_canExpand` + `*` guard),
+    single-child wrappers, and Auto Layout pure-layout wrappers
   - Chinese naming audit (auto-generated names, `*`/`[root]` markers, illegal Windows/AE
     characters, reserved F2A suffixes, duplicate siblings, missing blend-mode suffixes)
   - AEP compatibility risks aligned with current F2A capabilities (multi-image fills,
-    mixed-radius clips, container raster traps, editable BACKGROUND_BLUR & image grades,
-    TILE fills, unisolated mask scopes)
-  - Zero-contribution effect candidates (splitting fast-remove hidden effects,
-    batch-verifiable candidates, and unsafe-to-toggle effects such as PROGRESSIVE blurs,
-    effect styles, or GLASS/NOISE/TEXTURE/SHADER)
+    mixed-radius clips, container raster traps, leaf raster effects like GLASS/LAYER_BLUR,
+    complex static blend stacks, editable BACKGROUND_BLUR & image grades, TILE fills,
+    unisolated mask scopes)
+  - Clip audit (`oversized_clips` vs viewport/parent clip, `redundant_clips` with no overflow)
+  - Zero-contribution effect candidates (fast-remove hidden effects, batch-verifiable
+    candidates, and `unsafe_skip` for PROGRESSIVE blurs, effect styles, GLASS/NOISE/etc.)
   - Optional spatial intersection lookup against `compare_pixels.py`'s `changed_bbox`
 
 Standard library only (Python 3.9+).
@@ -24,7 +29,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import re
 import sys
 from pathlib import Path
@@ -65,7 +69,7 @@ UNSUPPORTED_PAINTS = {
     "VIDEO": "视频",
     "SHADER": "着色器",
 }
-CONTAINER_RASTER_EFFECTS = {
+RASTER_EFFECTS = {
     "INNER_SHADOW": "内阴影",
     "LAYER_BLUR": "图层模糊",
     "GLASS": "玻璃",
@@ -121,6 +125,17 @@ def rect_intersects(a: Rect | None, b: Rect | None, eps: float = 0.0) -> bool:
     )
 
 
+def rect_contains(outer: Rect | None, inner: Rect | None, eps: float = 0.5) -> bool:
+    if outer is None or inner is None:
+        return False
+    return (
+        inner[0] >= outer[0] - eps
+        and inner[1] >= outer[1] - eps
+        and inner[2] <= outer[2] + eps
+        and inner[3] <= outer[3] + eps
+    )
+
+
 def rect_union(a: Rect | None, b: Rect | None) -> Rect | None:
     if a is None:
         return b
@@ -172,14 +187,57 @@ def node_blend(node: dict[str, Any]) -> str:
     return "PASS_THROUGH" if node.get("type") in CONTAINER_TYPES else "NORMAL"
 
 
+def resolve_field(
+    node: dict[str, Any],
+    singular: str,
+    plural: str,
+    styles: dict[str, Any],
+) -> Any:
+    """Resolve `fills`/`strokes`/`effects` from either inline arrays or Figwright `globalVars.styles` refs."""
+    val = node.get(plural)
+    if val is not None:
+        return val
+    ref = node.get(singular)
+    if isinstance(ref, str) and ref in styles:
+        return styles[ref]
+    return ref
+
+
 def visible_list(items: Any) -> list[dict[str, Any]]:
     if not isinstance(items, list):
         return []
     return [item for item in items if isinstance(item, dict) and item.get("visible", True) is not False]
 
 
-def has_opaque_fill(node: dict[str, Any]) -> bool:
-    fills = visible_list(node.get("fills"))
+def color_alpha(color: Any) -> float:
+    if isinstance(color, dict):
+        a = color.get("a", 1.0)
+        return float(a) if isinstance(a, (int, float)) else 1.0
+    if isinstance(color, str):
+        s = color.strip()
+        if s.startswith("#"):
+            hex_part = s[1:]
+            if len(hex_part) == 8:
+                try:
+                    return int(hex_part[6:8], 16) / 255.0
+                except ValueError:
+                    return 1.0
+            if len(hex_part) == 4:
+                try:
+                    return int(hex_part[3] * 2, 16) / 255.0
+                except ValueError:
+                    return 1.0
+            return 1.0
+        m = re.match(r"rgba\(\s*[\d.]+\s*,\s*[\d.]+\s*,\s*[\d.]+\s*,\s*([\d.]+)\s*\)", s, re.I)
+        if m:
+            try:
+                return float(m.group(1))
+            except ValueError:
+                return 1.0
+    return 1.0
+
+
+def has_opaque_fill(fills: list[dict[str, Any]]) -> bool:
     for p in fills:
         if p.get("blendMode") not in (None, "NORMAL"):
             continue
@@ -188,21 +246,19 @@ def has_opaque_fill(node: dict[str, Any]) -> bool:
             continue
         ptype = p.get("type")
         if ptype == "SOLID":
-            color = p.get("color")
-            if isinstance(color, dict) and isinstance(color.get("a"), (int, float)) and color["a"] < 0.999:
+            if color_alpha(p.get("color")) < 0.999:
                 continue
             return True
         if isinstance(ptype, str) and ptype.startswith("GRADIENT_"):
             stops = p.get("gradientStops") or []
-            if stops and all(
-                not isinstance(s.get("color"), dict) or s["color"].get("a", 1) >= 0.999
-                for s in stops
-            ):
+            if stops and all(color_alpha(s.get("color")) >= 0.999 for s in stops):
                 return True
     return False
 
 
 def has_image_adjustments(paint: dict[str, Any]) -> bool:
+    if paint.get("filtersApplied") is True:
+        return True
     filters = paint.get("filters")
     if not isinstance(filters, dict):
         return False
@@ -236,8 +292,8 @@ def has_non_identity_transform(node: dict[str, Any]) -> bool:
     return False
 
 
-def stroke_outset(node: dict[str, Any]) -> float:
-    if not visible_list(node.get("strokes")):
+def stroke_outset(node: dict[str, Any], v_strokes: list[dict[str, Any]]) -> float:
+    if not v_strokes:
         return 0.0
     align = node.get("strokeAlign", "CENTER")
     if align == "INSIDE":
@@ -258,9 +314,9 @@ def stroke_outset(node: dict[str, Any]) -> float:
     return eff_w if align == "OUTSIDE" else eff_w * 0.5
 
 
-def effect_outset(node: dict[str, Any]) -> tuple[float, float, float, float]:
+def effect_outset(v_effects: list[dict[str, Any]]) -> tuple[float, float, float, float]:
     left = top = right = bottom = 0.0
-    for e in visible_list(node.get("effects")):
+    for e in v_effects:
         etype = e.get("type")
         if etype == "DROP_SHADOW":
             radius = float(e.get("radius", 0) or 0)
@@ -279,7 +335,7 @@ def effect_outset(node: dict[str, Any]) -> tuple[float, float, float, float]:
             top = max(top, r)
             right = max(right, r)
             bottom = max(bottom, r)
-        elif etype in ("TEXTURE", "GLASS"):
+        elif etype == "TEXTURE":
             r = float(e.get("radius", 0) or 0)
             left = max(left, r)
             top = max(top, r)
@@ -288,17 +344,58 @@ def effect_outset(node: dict[str, Any]) -> tuple[float, float, float, float]:
     return (left, top, right, bottom)
 
 
-def load_root(payload: Any) -> dict[str, Any]:
+def load_payload(payload: Any) -> tuple[dict[str, Any], dict[str, Any]]:
+    styles: dict[str, Any] = {}
     if isinstance(payload, dict):
+        gv = payload.get("globalVars")
+        if isinstance(gv, dict) and isinstance(gv.get("styles"), dict):
+            styles = gv["styles"]
         if isinstance(payload.get("nodes"), list) and payload["nodes"]:
-            return payload["nodes"][0]
+            return payload["nodes"][0], styles
         if isinstance(payload.get("node"), dict):
-            return payload["node"]
+            return payload["node"], styles
         if "id" in payload and "type" in payload:
-            return payload
+            return payload, styles
     if isinstance(payload, list) and payload and isinstance(payload[0], dict):
-        return payload[0]
+        return payload[0], styles
     raise ValueError("Unsupported JSON structure: expected get_design_context or get_node_info root node.")
+
+
+def load_root(payload: Any) -> dict[str, Any]:
+    """Backwards-compatible helper returning only the root node."""
+    root, _ = load_payload(payload)
+    return root
+
+
+def load_abs_bounds_map(payload: Any) -> dict[str, dict[str, float]]:
+    """Collect `{nodeId: absoluteBoundingBox}` recursively from a `get_nodes_info` payload."""
+    out: dict[str, dict[str, float]] = {}
+
+    def walk(obj: Any) -> None:
+        if isinstance(obj, list):
+            for item in obj:
+                walk(item)
+        elif isinstance(obj, dict):
+            nid = obj.get("id")
+            bb = obj.get("absoluteBoundingBox")
+            if isinstance(nid, str) and isinstance(bb, dict) and all(
+                isinstance(bb.get(k), (int, float)) for k in ("x", "y", "width", "height")
+            ):
+                out[nid] = {
+                    "x": float(bb["x"]),
+                    "y": float(bb["y"]),
+                    "width": float(bb["width"]),
+                    "height": float(bb["height"]),
+                }
+            for child in obj.get("children") or []:
+                walk(child)
+            if isinstance(obj.get("nodes"), list):
+                walk(obj["nodes"])
+            if isinstance(obj.get("node"), dict):
+                walk(obj["node"])
+
+    walk(payload)
+    return out
 
 
 def own_geometry_rect(
@@ -306,21 +403,27 @@ def own_geometry_rect(
     origin_x: float,
     origin_y: float,
     root_abs_origin: tuple[float, float] | None,
-) -> Rect | None:
-    # Direct absoluteBoundingBox (from get_node_info) is exact in canvas space.
-    abs_bb = node.get("absoluteBoundingBox")
-    if isinstance(abs_bb, dict) and all(isinstance(abs_bb.get(k), (int, float)) for k in ("x", "y", "width", "height")):
-        ox, oy = root_abs_origin or (0.0, 0.0)
+    abs_bounds_map: dict[str, dict[str, float]],
+) -> tuple[Rect | None, bool]:
+    """Returns `(rect_in_root_coords, has_exact_abs_bounds)`."""
+    nid = str(node.get("id", ""))
+    abs_bb = abs_bounds_map.get(nid) or node.get("absoluteBoundingBox")
+    if (
+        root_abs_origin is not None
+        and isinstance(abs_bb, dict)
+        and all(isinstance(abs_bb.get(k), (int, float)) for k in ("x", "y", "width", "height"))
+    ):
+        ox, oy = root_abs_origin
         x = float(abs_bb["x"]) - ox
         y = float(abs_bb["y"]) - oy
-        return (x, y, x + float(abs_bb["width"]), y + float(abs_bb["height"]))
+        return (x, y, x + float(abs_bb["width"]), y + float(abs_bb["height"])), True
 
     x = node.get("x")
     y = node.get("y")
     w = node.get("width")
     h = node.get("height")
     if not all(isinstance(v, (int, float)) for v in (x, y, w, h)):
-        return None
+        return None, False
 
     bb = node.get("boundingBox")
     if isinstance(bb, dict) and all(isinstance(bb.get(k), (int, float)) for k in ("x", "y", "width", "height")):
@@ -337,10 +440,18 @@ def own_geometry_rect(
         rbx = origin_x + float(x) + float(rb["x"])
         rby = origin_y + float(y) + float(rb["y"])
         rect = rect_union(rect, (rbx, rby, rbx + float(rb["width"]), rby + float(rb["height"]))) or rect
-    return rect
+    return rect, False
 
 
-def can_expand_node(node: dict[str, Any], parent: dict[str, Any] | None) -> bool:
+def can_expand_node(
+    node: dict[str, Any],
+    parent: dict[str, Any] | None,
+    raw_fills: Any,
+    raw_strokes: Any,
+    v_fills: list[dict[str, Any]],
+    v_strokes: list[dict[str, Any]],
+    v_effects: list[dict[str, Any]],
+) -> bool:
     if parent is None:
         return False
     if node.get("type") not in ("FRAME", "GROUP"):
@@ -357,9 +468,9 @@ def can_expand_node(node: dict[str, Any], parent: dict[str, Any] | None) -> bool
         return False
     if is_auto_layout(node) or is_auto_layout(parent):
         return False
-    if visible_list(node.get("fills")) or visible_list(node.get("strokes")) or visible_list(node.get("effects")):
+    if v_fills or v_strokes or v_effects:
         return False
-    if node.get("fills") == "mixed" or node.get("strokes") == "mixed":
+    if raw_fills == "mixed" or raw_strokes == "mixed":
         return False
     children = node.get("children") or []
     if any(c.get("isMask") is True for c in children):
@@ -370,7 +481,13 @@ def can_expand_node(node: dict[str, Any], parent: dict[str, Any] | None) -> bool
     return True
 
 
-def is_autolayout_pure_wrapper(node: dict[str, Any], parent: dict[str, Any] | None) -> bool:
+def is_autolayout_pure_wrapper(
+    node: dict[str, Any],
+    parent: dict[str, Any] | None,
+    v_fills: list[dict[str, Any]],
+    v_strokes: list[dict[str, Any]],
+    v_effects: list[dict[str, Any]],
+) -> bool:
     if parent is None or node.get("type") != "FRAME":
         return False
     if not is_auto_layout(node) or node.get("clipsContent") is True or node.get("isMask") is True:
@@ -379,7 +496,7 @@ def is_autolayout_pure_wrapper(node: dict[str, Any], parent: dict[str, Any] | No
         return False
     if abs(node_opacity(node) - 1.0) > 1e-6 or node_blend(node) != "PASS_THROUGH":
         return False
-    if visible_list(node.get("fills")) or visible_list(node.get("strokes")) or visible_list(node.get("effects")):
+    if v_fills or v_strokes or v_effects:
         return False
     children = node.get("children") or []
     if any(c.get("isMask") is True for c in children):
@@ -387,12 +504,16 @@ def is_autolayout_pure_wrapper(node: dict[str, Any], parent: dict[str, Any] | No
     return True
 
 
-def is_pure_text_container(node: dict[str, Any]) -> bool:
+def is_pure_text_container(node: dict[str, Any], styles: dict[str, Any]) -> bool:
     if node.get("type") not in CONTAINER_TYPES or node.get("clipsContent") is True:
         return False
     if abs(node_opacity(node) - 1.0) > 1e-6 or node_blend(node) not in ("PASS_THROUGH", "NORMAL"):
         return False
-    if visible_list(node.get("fills")) or visible_list(node.get("strokes")) or visible_list(node.get("effects")):
+    if (
+        visible_list(resolve_field(node, "fill", "fills", styles))
+        or visible_list(resolve_field(node, "stroke", "strokes", styles))
+        or visible_list(resolve_field(node, "effect", "effects", styles))
+    ):
         return False
     has_text = False
     has_other = False
@@ -406,7 +527,11 @@ def is_pure_text_container(node: dict[str, Any]) -> bool:
         if m.get("type") == "TEXT":
             has_text = True
         elif not is_self:
-            if visible_list(m.get("fills")) or visible_list(m.get("strokes")) or m.get("isMask") is True:
+            if (
+                visible_list(resolve_field(m, "fill", "fills", styles))
+                or visible_list(resolve_field(m, "stroke", "strokes", styles))
+                or m.get("isMask") is True
+            ):
                 has_other = True
         for c in m.get("children") or []:
             walk(c, False)
@@ -415,8 +540,22 @@ def is_pure_text_container(node: dict[str, Any]) -> bool:
     return has_text and not has_other
 
 
-def analyze(root: dict[str, Any], changed_bbox: Rect | None = None, max_name_len: int = 24) -> dict[str, Any]:
-    abs_root = root.get("absoluteBoundingBox")
+def analyze(
+    payload_or_root: dict[str, Any],
+    changed_bbox: Rect | None = None,
+    max_name_len: int = 24,
+    styles: dict[str, Any] | None = None,
+    abs_bounds_map: dict[str, dict[str, float]] | None = None,
+) -> dict[str, Any]:
+    if styles is None and isinstance(payload_or_root, dict) and ("nodes" in payload_or_root or "globalVars" in payload_or_root):
+        root, styles = load_payload(payload_or_root)
+    else:
+        root = payload_or_root
+        styles = styles or {}
+    abs_bounds = abs_bounds_map or {}
+
+    root_id = str(root.get("id", ""))
+    abs_root = abs_bounds.get(root_id) or root.get("absoluteBoundingBox")
     root_abs_origin: tuple[float, float] | None = None
     if isinstance(abs_root, dict) and isinstance(abs_root.get("x"), (int, float)) and isinstance(abs_root.get("y"), (int, float)):
         root_abs_origin = (float(abs_root["x"]), float(abs_root["y"]))
@@ -440,6 +579,7 @@ def analyze(root: dict[str, Any], changed_bbox: Rect | None = None, max_name_len
         "hiddenCount": 0,
         "autoLayoutCount": 0,
         "autoNamedCount": 0,
+        "resolvedStyleTableSize": len(styles),
     }
 
     expandable_containers: list[dict[str, Any]] = []
@@ -460,11 +600,17 @@ def analyze(root: dict[str, Any], changed_bbox: Rect | None = None, max_name_len
         "multi_image_fills": [],
         "mixed_radius_clips": [],
         "container_raster_traps": [],
+        "leaf_raster_effects": [],
+        "complex_blend_stacks": [],
         "editable_background_blurs": [],
         "non_editable_background_blurs": [],
         "editable_image_grades": [],
         "tiled_fills": [],
         "mask_scopes": [],
+    }
+    clip_audit: dict[str, list[dict[str, Any]]] = {
+        "oversized_clips": [],
+        "redundant_clips": [],
     }
     effect_candidates: dict[str, list[dict[str, Any]]] = {
         "hidden_effects_fast_remove": [],
@@ -480,17 +626,24 @@ def analyze(root: dict[str, Any], changed_bbox: Rect | None = None, max_name_len
         origin_y: float,
         eff_clip: Rect | None,
         ancestor_hidden: bool,
-        ancestor_al: bool,
         ancestor_non_identity: bool,
         ancestor_blocks_backdrop: bool,
         in_mask_scope: bool,
-    ) -> Rect | None:
+    ) -> dict[str, Any]:
         nid = str(node.get("id", ""))
         ntype = str(node.get("type", ""))
         name = str(node.get("name") or "")
         vis = is_visible(node)
         eff_hidden = ancestor_hidden or not vis
         is_root = parent is None
+
+        raw_fills = resolve_field(node, "fill", "fills", styles)
+        raw_strokes = resolve_field(node, "stroke", "strokes", styles)
+        raw_effects = resolve_field(node, "effect", "effects", styles)
+        v_fills = visible_list(raw_fills)
+        v_strokes = visible_list(raw_strokes)
+        effects_list = raw_effects if isinstance(raw_effects, list) else []
+        v_effects = [e for e in effects_list if isinstance(e, dict) and e.get("visible", True) is not False]
 
         summary["totalNodes"] += 1
         summary["maxDepth"] = max(summary["maxDepth"], depth)
@@ -500,20 +653,19 @@ def analyze(root: dict[str, Any], changed_bbox: Rect | None = None, max_name_len
             summary["instanceCount"] += 1
         if ntype in CONTAINER_TYPES and not is_root:
             summary["containerCount"] += 1
-            if not eff_hidden and not is_pure_text_container(node):
+            if not eff_hidden and not is_pure_text_container(node, styles):
                 summary["estimatedPrecompsWithSingleLayer"] += 1
         elif not is_root and not eff_hidden and not node.get("isMask"):
             summary["estimatedPrecompsWithSingleLayer"] += 1
         if is_auto_layout(node):
             summary["autoLayoutCount"] += 1
 
-        # Own geometry in root-relative coordinates
         if is_root:
             geom: Rect | None = root_viewport
+            has_exact_abs = root_abs_origin is not None
             child_ox, child_oy = 0.0, 0.0
         else:
-            geom = own_geometry_rect(node, origin_x, origin_y, root_abs_origin)
-            # GROUP shares nearest non-GROUP ancestor coordinate origin in Figma.
+            geom, has_exact_abs = own_geometry_rect(node, origin_x, origin_y, root_abs_origin, abs_bounds)
             if ntype == "GROUP":
                 child_ox, child_oy = origin_x, origin_y
             else:
@@ -523,16 +675,16 @@ def analyze(root: dict[str, Any], changed_bbox: Rect | None = None, max_name_len
 
         own_render = geom
         if own_render is not None:
-            s_out = stroke_outset(node)
-            el, et, er, eb = effect_outset(node)
+            s_out = stroke_outset(node, v_strokes)
+            el, et, er, eb = effect_outset(v_effects)
             own_render = rect_expand(own_render, max(s_out, el), max(s_out, et), max(s_out, er), max(s_out, eb))
 
-        # Child clip region
         child_clip = eff_clip
         if node.get("clipsContent") is True and geom is not None:
             child_clip = rect_intersect(eff_clip, geom)
 
         non_identity = ancestor_non_identity or (not is_root and has_non_identity_transform(node))
+
         # Naming checks
         if not is_root and AUTO_NAME_RE.match(name.strip()):
             summary["autoNamedCount"] += 1
@@ -554,7 +706,7 @@ def analyze(root: dict[str, Any], changed_bbox: Rect | None = None, max_name_len
         default_blend = "PASS_THROUGH" if ntype in CONTAINER_TYPES else "NORMAL"
         paint_blends = [
             p["blendMode"]
-            for p in visible_list(node.get("fills")) + visible_list(node.get("strokes"))
+            for p in v_fills + v_strokes
             if isinstance(p.get("blendMode"), str) and p["blendMode"] not in ("NORMAL", "PASS_THROUGH")
         ]
         effective_blend = n_blend if n_blend != default_blend else (paint_blends[0] if paint_blends else None)
@@ -566,12 +718,12 @@ def analyze(root: dict[str, Any], changed_bbox: Rect | None = None, max_name_len
                     "id": nid,
                     "name": name,
                     "type": ntype,
+                    "visible": not eff_hidden,
                     "blendMode": effective_blend,
                     "expectedSuffix": expected_suffix,
                     "source": "node" if n_blend != default_blend else "paint",
                 })
 
-        # Duplicate siblings check inside this container
         children = node.get("children") or []
         children_map[nid] = children
         if children:
@@ -588,9 +740,8 @@ def analyze(root: dict[str, Any], changed_bbox: Rect | None = None, max_name_len
                         "nodeIds": ids,
                     })
 
-        # Mask scope check
         mask_indices = [idx for idx, c in enumerate(children) if c.get("isMask") is True and is_visible(c)]
-        if mask_indices:
+        if mask_indices and not eff_hidden:
             aep_risks["mask_scopes"].append({
                 "parentId": nid,
                 "parentName": name,
@@ -600,22 +751,24 @@ def analyze(root: dict[str, Any], changed_bbox: Rect | None = None, max_name_len
             })
 
         # Paints & fills audit
-        v_fills = visible_list(node.get("fills"))
-        v_strokes = visible_list(node.get("strokes"))
         img_fills = [p for p in v_fills if p.get("type") == "IMAGE"]
-        if len(img_fills) >= 2:
+        if len(img_fills) >= 2 and not eff_hidden:
             aep_risks["multi_image_fills"].append({"id": nid, "name": name, "type": ntype, "imageFillCount": len(img_fills)})
+        has_grade = False
         for p in img_fills:
             if has_image_adjustments(p):
-                aep_risks["editable_image_grades"].append({
-                    "id": nid,
-                    "name": name,
-                    "type": ntype,
-                    "filters": p.get("filters"),
-                    "note": "AE 交付可开启 preserveImageFilters 原生保留，Web/Lottie 交付需栅格化",
-                })
+                has_grade = True
+                if not eff_hidden:
+                    aep_risks["editable_image_grades"].append({
+                        "id": nid,
+                        "name": name,
+                        "type": ntype,
+                        "filters": p.get("filters"),
+                        "filtersApplied": p.get("filtersApplied") is True,
+                        "note": "AE 交付可开启 preserveImageFilters 原生保留，Web/Lottie 交付需栅格化",
+                    })
                 break
-        if any(p.get("scaleMode") == "TILE" for p in img_fills):
+        if any(p.get("scaleMode") == "TILE" for p in img_fills) and not eff_hidden:
             aep_risks["tiled_fills"].append({
                 "id": nid,
                 "name": name,
@@ -623,8 +776,7 @@ def analyze(root: dict[str, Any], changed_bbox: Rect | None = None, max_name_len
                 "note": "F2A 已自动走 fillOnly 单独渲染平铺填充，无需拆分容器",
             })
 
-        # Mixed-radius clip check
-        if node.get("clipsContent") is True and has_mixed_radii(node):
+        if node.get("clipsContent") is True and has_mixed_radii(node) and not eff_hidden:
             aep_risks["mixed_radius_clips"].append({
                 "id": nid,
                 "name": name,
@@ -633,27 +785,37 @@ def analyze(root: dict[str, Any], changed_bbox: Rect | None = None, max_name_len
                 "note": "F2A AEP 裁剪遮罩仅取 topLeftRadius，需改用独立圆角遮罩或局部处理",
             })
 
-        # Effects audit (AEP compatibility + Strategy D candidates)
-        raw_effects = node.get("effects") if isinstance(node.get("effects"), list) else []
+        # Effects audit
         style_ids = node.get("styleIds") if isinstance(node.get("styleIds"), dict) else {}
         has_effect_style = bool(style_ids.get("effect"))
-        opaque_self = has_opaque_fill(node)
+        opaque_self = has_opaque_fill(v_fills)
 
-        vis_effects = [e for e in raw_effects if isinstance(e, dict) and e.get("visible", True) is not False]
         unsupported_paints = [UNSUPPORTED_PAINTS[p["type"]] for p in v_fills + v_strokes if p.get("type") in UNSUPPORTED_PAINTS]
-        container_trap_fx = [CONTAINER_RASTER_EFFECTS[e["type"]] for e in vis_effects if e.get("type") in CONTAINER_RASTER_EFFECTS]
-        if ntype in CONTAINER_TYPES and children and (unsupported_paints or container_trap_fx) and not is_forced_raster(node):
+        raster_fx_names = [RASTER_EFFECTS[e["type"]] for e in v_effects if e.get("type") in RASTER_EFFECTS]
+        if ntype in CONTAINER_TYPES and children and (unsupported_paints or raster_fx_names) and not is_forced_raster(node) and not eff_hidden:
             aep_risks["container_raster_traps"].append({
                 "id": nid,
                 "name": name,
                 "type": ntype,
-                "reasons": unsupported_paints + container_trap_fx,
+                "reasons": unsupported_paints + raster_fx_names,
                 "childCount": len(children),
-                "suggestion": "抽离容器背景为独立底层 *底框，释放前景子图层可动画能力",
+                "suggestion": "容器级不可导效果会连带栅格化全部子层：含可动前景则抽离 *底框，纯静态投影/纹理组则直接标 * 收敛",
+            })
+        elif ntype not in CONTAINER_TYPES and raster_fx_names and not is_forced_raster(node) and not eff_hidden:
+            aep_risks["leaf_raster_effects"].append({
+                "id": nid,
+                "name": name,
+                "type": ntype,
+                "effects": [
+                    {"type": e.get("type"), "radius": e.get("radius")}
+                    for e in v_effects
+                    if e.get("type") in RASTER_EFFECTS
+                ],
+                "note": "叶子级不可原生写入 AEP 的特效（导出时自动转 PNG；若属静态组合底框如 GLASS+纹理+边框，建议局部归组标 *）",
             })
 
-        bg_blurs = [e for e in vis_effects if e.get("type") == "BACKGROUND_BLUR"]
-        if bg_blurs and not is_forced_raster(node):
+        bg_blurs = [e for e in v_effects if e.get("type") == "BACKGROUND_BLUR"]
+        if bg_blurs and not is_forced_raster(node) and not eff_hidden:
             has_visible_nonzero_fill = any(
                 (p.get("opacity", 1) if isinstance(p.get("opacity", 1), (int, float)) else 1) > 0
                 for p in v_fills
@@ -678,58 +840,58 @@ def analyze(root: dict[str, Any], changed_bbox: Rect | None = None, max_name_len
                 entry["note"] = "不满足原生背景模糊导出条件，需抽离底板或局部标 *"
                 aep_risks["non_editable_background_blurs"].append(entry)
 
-        # Effect removal candidates (Strategy D)
-        for idx, eff in enumerate(raw_effects):
-            if not isinstance(eff, dict):
-                continue
-            etype = str(eff.get("type") or "")
-            e_vis = eff.get("visible", True) is not False
-            if has_effect_style:
-                effect_candidates["unsafe_skip"].append({
-                    "id": nid, "name": name, "effectIndex": idx, "type": etype,
-                    "reason": "绑定了共享 effect style，写回会解绑样式",
-                })
-                continue
-            if etype not in SET_EFFECTS_SUPPORTED:
-                effect_candidates["unsafe_skip"].append({
-                    "id": nid, "name": name, "effectIndex": idx, "type": etype,
-                    "reason": "MCP set_effects schema 不支持该效果类型",
-                })
-                continue
-            if is_progressive_blur(eff):
-                effect_candidates["unsafe_skip"].append({
-                    "id": nid, "name": name, "effectIndex": idx, "type": etype,
-                    "reason": "PROGRESSIVE 渐进模糊经 set_effects 写回会丢失渐变参数，禁止切换验证",
-                })
-                continue
-            if not e_vis:
-                effect_candidates["hidden_effects_fast_remove"].append({
-                    "id": nid, "name": name, "effectIndex": idx, "type": etype,
-                })
-                continue
+        # Effect removal candidates (Strategy D, visible layers only — hidden layers are handled by hidden_nodes)
+        if not eff_hidden:
+            for idx, eff in enumerate(effects_list):
+                if not isinstance(eff, dict):
+                    continue
+                etype = str(eff.get("type") or "")
+                e_vis = eff.get("visible", True) is not False
+                if has_effect_style:
+                    effect_candidates["unsafe_skip"].append({
+                        "id": nid, "name": name, "effectIndex": idx, "type": etype,
+                        "reason": "绑定了共享 effect style，写回会解绑样式",
+                    })
+                    continue
+                if etype not in SET_EFFECTS_SUPPORTED:
+                    effect_candidates["unsafe_skip"].append({
+                        "id": nid, "name": name, "effectIndex": idx, "type": etype,
+                        "reason": "MCP set_effects schema 不支持该效果类型",
+                    })
+                    continue
+                if is_progressive_blur(eff):
+                    effect_candidates["unsafe_skip"].append({
+                        "id": nid, "name": name, "effectIndex": idx, "type": etype,
+                        "reason": "PROGRESSIVE 渐进模糊经 set_effects 写回会丢失渐变参数，禁止切换验证",
+                    })
+                    continue
+                if not e_vis:
+                    effect_candidates["hidden_effects_fast_remove"].append({
+                        "id": nid, "name": name, "effectIndex": idx, "type": etype, "layerVisible": True,
+                    })
+                    continue
 
-            reasons: list[str] = []
-            radius = float(eff.get("radius", 0) or 0)
-            if etype in ("LAYER_BLUR", "BACKGROUND_BLUR") and radius <= 0:
-                reasons.append("模糊半径为 0")
-            if etype == "BACKGROUND_BLUR" and opaque_self and node_opacity(node) >= 0.999:
-                reasons.append("节点自身含不透明填充，可能完全遮盖背景模糊")
-            if etype in ("DROP_SHADOW", "INNER_SHADOW"):
-                col = eff.get("color") or {}
-                if isinstance(col, dict) and float(col.get("a", 1) or 0) <= 0:
-                    reasons.append("阴影透明度为 0")
-                off = eff.get("offset") or {}
-                if radius <= 0 and float(eff.get("spread", 0) or 0) <= 0 and float(off.get("x", 0) or 0) == 0 and float(off.get("y", 0) or 0) == 0:
-                    reasons.append("阴影半径/扩散/偏移全为 0")
-            if eff_hidden or node_opacity(node) <= 0:
-                reasons.append("所在图层隐藏或透明度为 0")
-            if reasons:
-                effect_candidates["verify_candidates"].append({
-                    "id": nid, "name": name, "effectIndex": idx, "type": etype,
-                    "radius": radius, "reasons": reasons,
-                })
+                reasons: list[str] = []
+                radius = float(eff.get("radius", 0) or 0)
+                if etype in ("LAYER_BLUR", "BACKGROUND_BLUR") and radius <= 0:
+                    reasons.append("模糊半径为 0")
+                if etype == "BACKGROUND_BLUR" and opaque_self and node_opacity(node) >= 0.999:
+                    reasons.append("节点自身含不透明填充，可能完全遮盖背景模糊")
+                if etype in ("DROP_SHADOW", "INNER_SHADOW"):
+                    if color_alpha(eff.get("color")) <= 0:
+                        reasons.append("阴影透明度为 0")
+                    off = eff.get("offset") or {}
+                    if radius <= 0 and float(eff.get("spread", 0) or 0) <= 0 and float(off.get("x", 0) or 0) == 0 and float(off.get("y", 0) or 0) == 0:
+                        reasons.append("阴影半径/扩散/偏移全为 0")
+                if node_opacity(node) <= 0:
+                    reasons.append("所在图层透明度为 0")
+                if reasons:
+                    effect_candidates["verify_candidates"].append({
+                        "id": nid, "name": name, "effectIndex": idx, "type": etype,
+                        "radius": radius, "reasons": reasons,
+                    })
 
-        # Recurse children (bottom-up for render bounds & expandable containers)
+        # Recurse children
         this_blocks_backdrop = ancestor_blocks_backdrop or (
             not is_root
             and ntype in CONTAINER_TYPES
@@ -739,17 +901,25 @@ def analyze(root: dict[str, Any], changed_bbox: Rect | None = None, max_name_len
                 or node.get("clipsContent") is True
                 or bool(v_fills)
                 or bool(v_strokes)
-                or bool(vis_effects)
+                or bool(v_effects)
                 or bool(mask_indices)
             )
         )
 
         subtree_render = own_render
+        visible_children_union: Rect | None = None
+        blend_descendants = 0
+        blur_descendants = 0
+        grade_descendants = 0
+        has_text_descendant = ntype == "TEXT"
         active_mask = in_mask_scope
+        active_mask_rect: Rect | None = None
+        subtree_approx = non_identity and not has_exact_abs
         for c in children:
-            if is_visible(c) and (c.get("isMask") is True or (c.get("type") in CONTAINER_TYPES and c.get("clipsContent") is True)):
-                active_mask = c.get("isMask") is True
-            c_render = first_pass(
+            c_is_mask = is_visible(c) and c.get("isMask") is True
+            if c_is_mask:
+                active_mask = True
+            c_info = first_pass(
                 c,
                 node,
                 depth + 1,
@@ -757,22 +927,92 @@ def analyze(root: dict[str, Any], changed_bbox: Rect | None = None, max_name_len
                 child_oy,
                 child_clip,
                 eff_hidden,
-                ancestor_al or is_auto_layout(node),
                 non_identity,
                 this_blocks_backdrop,
                 active_mask,
             )
+            c_render = c_info["renderRect"]
+            if c_is_mask:
+                active_mask_rect = c_render
+            elif active_mask_rect is not None and c_render is not None:
+                c_render = rect_intersect(c_render, active_mask_rect)
             if node.get("clipsContent") is not True:
                 subtree_render = rect_union(subtree_render, c_render)
+                if c_info["subtreeApprox"]:
+                    subtree_approx = True
+            if is_visible(c):
+                visible_children_union = rect_union(visible_children_union, c_render)
+                blend_descendants += c_info["blendCount"]
+                blur_descendants += c_info["blurCount"]
+                grade_descendants += c_info["gradeCount"]
+                has_text_descendant = has_text_descendant or c_info["hasText"]
 
-        # Effective render bounds of this node (clamped by own clip if clipsContent is true)
+        # Complex static blend/blur stack detection (for non-root, non-starred containers without TEXT)
+        own_is_blend = 1 if (not eff_hidden and effective_blend and effective_blend in BLEND_CN) else 0
+        own_is_blur = 1 if (not eff_hidden and any(e.get("type") in ("LAYER_BLUR", "GLASS") for e in v_effects)) else 0
+        own_is_grade = 1 if (not eff_hidden and has_grade) else 0
+        total_blends = own_is_blend + blend_descendants
+        total_blurs = own_is_blur + blur_descendants
+        total_grades = own_is_grade + grade_descendants
+
+        if (
+            not is_root
+            and not eff_hidden
+            and ntype in CONTAINER_TYPES
+            and not is_forced_raster(node)
+            and len(children) >= 3
+            and total_blends >= 3
+            and not has_text_descendant
+        ):
+            aep_risks["complex_blend_stacks"].append({
+                "id": nid,
+                "name": name,
+                "type": ntype,
+                "depth": depth,
+                "childCount": len(children),
+                "blendLayerCount": total_blends,
+                "blurLayerCount": total_blurs,
+                "gradedImageCount": total_grades,
+                "suggestion": "无文本的多层混合/模糊/调色堆叠：若属纯静态底纹/纹理，建议收拢局部闭环组标 *，避免 AEP 预合成爆炸与跨遮罩色偏",
+            })
+
+        # Clip audit: oversized clips & redundant clips
+        if not is_root and not eff_hidden and node.get("clipsContent") is True and geom is not None:
+            gw = geom[2] - geom[0]
+            gh = geom[3] - geom[1]
+            ref_clip = eff_clip or root_viewport
+            rw = max(1.0, ref_clip[2] - ref_clip[0])
+            rh = max(1.0, ref_clip[3] - ref_clip[1])
+            if gw > rw * 1.25 + 20 or gh > rh * 1.25 + 20:
+                clip_audit["oversized_clips"].append({
+                    "id": nid,
+                    "name": name,
+                    "type": ntype,
+                    "size": [round(gw, 1), round(gh, 1)],
+                    "effectiveClipSize": [round(rw, 1), round(rh, 1)],
+                    "note": "裁剪画框远超有效可见区，导出 AEP 会生成巨型预合成并偏移锚点，建议收缩画框或合图收口",
+                })
+            elif (
+                visible_children_union is not None
+                and rect_contains(geom, visible_children_union, eps=0.5)
+                and not v_fills
+                and not v_strokes
+                and not node.get("cornerRadius")
+                and not has_mixed_radii(node)
+            ):
+                clip_audit["redundant_clips"].append({
+                    "id": nid,
+                    "name": name,
+                    "type": ntype,
+                    "size": [round(gw, 1), round(gh, 1)],
+                    "note": "所有可见子层均未超出该画框边界且无圆角/底色，可关闭 clipsContent 避免多余裁剪遮罩",
+                })
+
         final_render = own_render if node.get("clipsContent") is True else subtree_render
         if node.get("clipsContent") is True and own_render is not None and geom is not None:
-            # Own drop shadow / outside stroke can still extend beyond own clip box
             final_render = rect_union(geom, own_render)
 
-        # Bottom-up expandable container collection
-        if can_expand_node(node, parent):
+        if can_expand_node(node, parent, raw_fills, raw_strokes, v_fills, v_strokes, v_effects):
             item = {
                 "id": nid,
                 "name": name,
@@ -784,7 +1024,7 @@ def analyze(root: dict[str, Any], changed_bbox: Rect | None = None, max_name_len
             expandable_containers.append(item)
             if len(children) == 1:
                 single_child_wrappers.append(item)
-        elif is_autolayout_pure_wrapper(node, parent):
+        elif is_autolayout_pure_wrapper(node, parent, v_fills, v_strokes, v_effects):
             autolayout_wrappers.append({
                 "id": nid,
                 "name": name,
@@ -810,22 +1050,30 @@ def analyze(root: dict[str, Any], changed_bbox: Rect | None = None, max_name_len
             "parentHasMask": bool(parent and any(s.get("isMask") is True for s in (parent.get("children") or []))),
             "visible": vis,
             "nonIdentity": non_identity,
+            "hasExactAbs": has_exact_abs,
+            "subtreeApprox": subtree_approx,
             "effClip": eff_clip,
             "geom": geom,
             "renderRect": final_render,
             "subtreeSize": 1 + sum(node_meta[str(c.get("id", ""))]["subtreeSize"] for c in children),
         }
-        return final_render
+        return {
+            "renderRect": final_render,
+            "subtreeApprox": subtree_approx,
+            "blendCount": total_blends,
+            "blurCount": total_blurs,
+            "gradeCount": total_grades,
+            "hasText": has_text_descendant,
+        }
 
-    first_pass(root, None, 0, 0.0, 0.0, root_viewport, False, False, False, False, False)
+    first_pass(root, None, 0, 0.0, 0.0, root_viewport, False, False, False, False)
 
-    # Top-down offscreen whole-block detection (prefer removing outermost offscreen subtrees)
+    # Top-down offscreen whole-block detection
     offscreen_blocks: dict[str, list[dict[str, Any]]] = {
         "safe_to_delete": [],
         "needs_unlock_autolayout": [],
         "caution": [],
     }
-
     offscreen_subtree_ids: set[str] = set()
 
     def collect_subtree_ids(node: dict[str, Any]) -> None:
@@ -845,13 +1093,14 @@ def analyze(root: dict[str, Any], changed_bbox: Rect | None = None, max_name_len
                     "id": nid,
                     "name": meta["name"],
                     "type": meta["type"],
+                    "visible": meta["visible"],
                     "parentId": meta["parentId"],
                     "subtreeNodeCount": meta["subtreeSize"],
                     "renderRect": [round(v, 2) for v in r],
                     "effectiveClip": [round(v, 2) for v in clip],
                 }
-                if meta["nonIdentity"]:
-                    entry["reason"] = "祖先或自身含旋转/翻转变换，删除前请复核 absoluteBoundingBox"
+                if meta["subtreeApprox"]:
+                    entry["reason"] = "祖先、自身或未裁剪子层含旋转/翻转变换，请用 get_nodes_info 复核 absoluteBoundingBox（或传入 --abs-bounds）"
                     offscreen_blocks["caution"].append(entry)
                 elif meta["isMask"]:
                     entry["reason"] = "自身为蒙版节点，需确认其未作用在视口内兄弟层"
@@ -862,24 +1111,24 @@ def analyze(root: dict[str, Any], changed_bbox: Rect | None = None, max_name_len
                 else:
                     offscreen_blocks["safe_to_delete"].append(entry)
                     collect_subtree_ids(node)
-                return  # Whole subtree is offscreen; do not descend further.
+                return
         for c in children_map.get(nid, []):
             find_offscreen(c)
 
     find_offscreen(root)
 
-    # Exclude subtrees already slated for whole-block offscreen deletion from wrapper expansion lists.
     if offscreen_subtree_ids:
         expandable_containers = [x for x in expandable_containers if x["id"] not in offscreen_subtree_ids]
         single_child_wrappers = [x for x in single_child_wrappers if x["id"] not in offscreen_subtree_ids]
         autolayout_wrappers = [x for x in autolayout_wrappers if x["id"] not in offscreen_subtree_ids]
 
-    # Top-down hidden layer classification (skipping subtrees already slated for offscreen deletion).
-    # Any hidden layer involved in a mask relationship (isMask itself, subtree contains a mask, or
-    # sits inside a mask scope / sibling mask chain) is protected from automatic deletion.
+    # Top-down hidden layer classification (skipping subtrees already slated for safe offscreen deletion).
+    # Mask-related hidden nodes are split into `mask_source_protected` (self/subtree has isMask) and
+    # `mask_scope_protected` (hidden sibling inside a parent that has a mask); both are excluded from auto-delete.
     hidden_nodes: dict[str, list[dict[str, Any]]] = {
         "safe_to_delete": [],
-        "mask_protected": [],
+        "mask_source_protected": [],
+        "mask_scope_protected": [],
     }
 
     def find_hidden(node: dict[str, Any]) -> None:
@@ -888,13 +1137,6 @@ def analyze(root: dict[str, Any], changed_bbox: Rect | None = None, max_name_len
             return
         meta = node_meta[nid]
         if meta["parentId"] is not None and not meta["visible"]:
-            reasons: list[str] = []
-            if meta["isMask"]:
-                reasons.append("自身为蒙版节点（isMask: true）")
-            elif meta["subtreeHasMask"]:
-                reasons.append("子树内包含蒙版节点")
-            if meta["inMaskScope"] or meta["parentHasMask"]:
-                reasons.append("所在同级存在蒙版作用域关系")
             entry = {
                 "id": nid,
                 "name": meta["name"],
@@ -902,12 +1144,18 @@ def analyze(root: dict[str, Any], changed_bbox: Rect | None = None, max_name_len
                 "parentId": meta["parentId"],
                 "subtreeNodeCount": meta["subtreeSize"],
             }
-            if reasons:
-                entry["reasons"] = reasons
-                hidden_nodes["mask_protected"].append(entry)
+            if meta["isMask"]:
+                entry["reasons"] = ["自身为蒙版节点（isMask: true）"]
+                hidden_nodes["mask_source_protected"].append(entry)
+            elif meta["subtreeHasMask"]:
+                entry["reasons"] = ["子树内包含蒙版节点"]
+                hidden_nodes["mask_source_protected"].append(entry)
+            elif meta["inMaskScope"] or meta["parentHasMask"]:
+                entry["reasons"] = ["所在同级存在蒙版作用域关系（非蒙版源本身，默认保护不自动删除）"]
+                hidden_nodes["mask_scope_protected"].append(entry)
             else:
                 hidden_nodes["safe_to_delete"].append(entry)
-            return  # Whole hidden subtree handled as one unit.
+            return
         for c in children_map.get(nid, []):
             find_hidden(c)
 
@@ -937,6 +1185,7 @@ def analyze(root: dict[str, Any], changed_bbox: Rect | None = None, max_name_len
         "autolayout_wrappers": autolayout_wrappers,
         "naming_audit": naming_audit,
         "aep_risks": aep_risks,
+        "clip_audit": clip_audit,
         "effect_candidates": effect_candidates,
         "changed_bbox_hits": changed_bbox_hits if changed_bbox is not None else None,
     }
@@ -955,6 +1204,12 @@ def main() -> None:
     )
     parser.add_argument("input", help="Path to get_design_context JSON file, or '-' for stdin")
     parser.add_argument(
+        "--abs-bounds",
+        type=Path,
+        default=None,
+        help="Optional get_nodes_info JSON path supplying exact absoluteBoundingBox for rotated/flipped nodes",
+    )
+    parser.add_argument(
         "--changed-bbox",
         type=parse_bbox,
         default=None,
@@ -970,8 +1225,17 @@ def main() -> None:
 
     raw_text = sys.stdin.read() if args.input == "-" else Path(args.input).read_text(encoding="utf-8")
     payload = json.loads(raw_text)
-    root = load_root(payload)
-    report = analyze(root, changed_bbox=args.changed_bbox, max_name_len=args.max_name_len)
+    abs_map = (
+        load_abs_bounds_map(json.loads(args.abs_bounds.read_text(encoding="utf-8")))
+        if args.abs_bounds
+        else None
+    )
+    report = analyze(
+        payload,
+        changed_bbox=args.changed_bbox,
+        max_name_len=args.max_name_len,
+        abs_bounds_map=abs_map,
+    )
     print(json.dumps(report, ensure_ascii=False, indent=2))
 
 

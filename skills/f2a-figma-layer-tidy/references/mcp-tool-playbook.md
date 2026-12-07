@@ -49,18 +49,27 @@ F2A 内置了上游 Talk-to-Figma 工具、F2A 自研批量图层整理工具（
 - 降级方案（无 `save_screenshots` 时）：用 `export_node_as_image(format: "PNG", scale: 1)` 落盘保存。
 
 ### 2.2 确定性本地树诊断（`analyze_tree.py`）
-在完成可见区实例分离后，执行**唯一一次** `get_design_context({ nodeId: rootId, detail: "full" })` 并落盘为 `<dir>/tree.json`，随后运行（仅依赖 Python 标准库）：
+在完成可见区实例分离后，执行**唯一一次** `get_design_context({ nodeId: rootId, detail: "full" })` 并落盘为 `<dir>/tree.json`，随后运行（仅依赖 Python 标准库，自动解析 Figwright `globalVars.styles` 的 `fill`/`stroke`/`effect` 去重引用与 `filtersApplied`）：
 
 ```powershell
 python "<SKILL_DIR>/scripts/analyze_tree.py" "<dir>/tree.json" > "<dir>/diagnosis.json"
 ```
 
+- **旋转/翻转屏外精准复核（`--abs-bounds`）**：若 `offscreen_blocks.caution` 非空，调用 1 次 `get_nodes_info({ nodeIds: [rootId, ...cautionIds] })` 落盘为 `<dir>/abs-bounds.json`，重跑：
+  ```powershell
+  python "<SKILL_DIR>/scripts/analyze_tree.py" "<dir>/tree.json" --abs-bounds "<dir>/abs-bounds.json" > "<dir>/diagnosis.json"
+  ```
+  脚本会合并精确 `absoluteBoundingBox`，把真正位于视口外的旋转/翻转节点确定性地移入 `safe_to_delete`，同时避免误删视口内旋转图层。
 - **空间反查模式**：当 `compare_pixels.py` 返回非 0 差异和 `changed_bbox: [x1, y1, x2, y2]` 时，执行：
   ```powershell
   python "<SKILL_DIR>/scripts/analyze_tree.py" "<dir>/tree.json" --changed-bbox "x1,y1,x2,y2"
   ```
   1 秒列出渲染框与差异区域相交的全部节点，用于零贡献效果整批验证失败后的快速二分定位，以及像素漂移根因排查。
-- **隐藏图层与屏外块一键输出**：`diagnosis.json` 会直接给出 `offscreen_blocks.safe_to_delete` 与 `hidden_nodes.safe_to_delete`（可直接合入同一次 `delete_nodes` 整批清除），同时自动将存在蒙版关系的隐藏图层隔离进 `hidden_nodes.mask_protected` 防止误删。
+- **核心输出字段一览**：
+  - `offscreen_blocks`（`safe_to_delete` / `needs_unlock_autolayout` / `caution`）与 `hidden_nodes`（`safe_to_delete` 直接与屏外合入同一次 `delete_nodes`；`mask_source_protected` 与 `mask_scope_protected` 自动隔离保护不删）；
+  - `aep_risks` 新增 `leaf_raster_effects`（`GLASS`/`LAYER_BLUR` 等叶子特效）与 `complex_blend_stacks`（无文本的多层混合/模糊/调色静态堆栈）；
+  - `clip_audit` 报告 `oversized_clips`（远超视口 1.25× 的遗留长页裁剪画框）与 `redundant_clips`（蒙版裁切后已无实际溢出的冗余裁剪 Frame）。
+- **整理后确定性复检门禁（Step 4.5）**：在阶段 4 批量改名后、Step 5 像素终检前，再次调用 `get_design_context(detail: "full")` 落盘 `<dir>/after-tree.json` 并跑 `analyze_tree.py` 输出 `<dir>/after-diagnosis.json`，确认屏外/无蒙版隐藏/自动命名/重名/可见缺失混合模式后缀/容器模糊陷阱/纯排版 Auto Layout 与单子层空壳全部清零。
 
 ### 2.3 确定性像素校验（`compare_pixels.py`）
 ```powershell
@@ -76,7 +85,7 @@ python "<SKILL_DIR>/scripts/compare_pixels.py" "<dir>/before.png" "<dir>/after.p
 | --- | --- | --- | --- |
 | 分离前浅层摸排（查顶层/屏外实例） | `get_design_context(detail: "compact", depth: 3)` + `search_nodes(type: "INSTANCE", root: rootId)` | `scan_nodes_by_types` | 先删整块在屏外的实例，再分离可见区实例 |
 | 分离后唯一 1 次全树读取 | `get_design_context(nodeId: rootId, detail: "full")` + `analyze_tree.py` | `get_node_info` / `get_nodes_info` | 实例分离后再读 `full`，一次拿全结构、坐标、裁剪、填充、效果、混合模式、样式绑定，不再多次 `search_nodes` |
-| 精准核查单个节点（如旋转/翻转屏外复核或读取原始 `effects`） | `get_node` / `get_design_nodes` | `get_node_info` | 批量查多个节点优先用 `get_design_nodes` 减少往返 |
+| 精准核查旋转/翻转包围盒或单个节点原始 `effects` | `get_nodes_info`（供 `--abs-bounds`）/ `get_design_nodes` | `get_node_info` / `get_node` | 仅在 `offscreen_blocks.caution` 非空时调用 1 次 `get_nodes_info([rootId, ...cautionIds])` 传给 `analyze_tree.py --abs-bounds` |
 | 查缺失字体 | `get_fonts` | `get_node_info` | 计划用「可编辑文字」导出时必查 |
 | 查矢量网络 | `get_vector` | `get_node_info` | 排查多 region 矢量或镂空布尔 |
 
@@ -168,5 +177,5 @@ python "<SKILL_DIR>/scripts/compare_pixels.py" "<dir>/before.png" "<dir>/after.p
 
 1. **删备份**：`delete_nodes({ nodeIds: [backupId] })`，再 `search_nodes({ name: "_备份_" })` 确认页面无残留备份。
 2. **复查**：再导 `after-clean.png` 与 `after.png` 跑 `compare_pixels.py` 确认仍为 `max_abs_diff == 0`。
-3. **清临时文件**：删除 `artifacts/tidy-verify/<nodeId-clean>/` 整个目录（含所有 PNG、`diff.png`、`tree.json`、`diagnosis.json`），用 `Test-Path` 确认已不存在。
+3. **清临时文件**：删除 `artifacts/tidy-verify/<nodeId-clean>/` 整个目录（含所有 PNG、`diff.png`、`tree.json`、`abs-bounds.json`、`diagnosis.json`、`after-tree.json`、`after-diagnosis.json`），用 `Test-Path` 确认已不存在。
 4. **复原临时状态**：复原或删除任何临时测试节点/锁/显隐状态。
