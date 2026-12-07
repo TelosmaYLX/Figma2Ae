@@ -5,24 +5,26 @@ Consumes JSON exported by F2A MCP `get_design_context(detail="full")` (resolving
 with optional `--abs-bounds <get_nodes_info.json>` for exact rotated/flipped bounds.
 
 Reports:
-  - Offscreen subtrees (respecting clip chains, shadows/blurs, OUTSIDE strokes,
-    unclipped descendant overflow, rotated/flipped bounding boxes, and optional
-    exact `absoluteBoundingBox` merge)
+  - Offscreen subtrees (clip chains, shadow/blur/stroke outset, unclipped overflow,
+    rotated/flipped caution, and `--abs-bounds` merge)
   - Hidden layers (`visible: false`): `safe_to_delete` (including self-contained
     discarded hidden containers whose internal masks cannot affect visible layers)
-    vs `mask_source_protected` (self `isMask: true` in visible parent) vs
-    `mask_scope_protected` (hidden sibling in visible masked parent)
-  - Expandable transparent containers (matching F2A `code.js` `_canExpand` + `*` guard),
-    single-child wrappers, and Auto Layout pure-layout wrappers
-  - Chinese naming audit (auto-generated names, `*`/`[root]` markers, illegal Windows/AE
-    characters, reserved F2A suffixes, duplicate siblings, missing blend-mode suffixes)
-  - AEP compatibility risks aligned with current F2A capabilities (multi-image fills,
-    mixed-radius clips, container raster traps, leaf raster effects like GLASS/LAYER_BLUR,
-    complex static blend stacks, editable BACKGROUND_BLUR & image grades, TILE fills,
-    unisolated mask scopes)
-  - Clip audit (`oversized_clips` vs viewport/parent clip, `redundant_clips` with no overflow)
-  - Zero-contribution effect candidates (fast-remove hidden effects, batch-verifiable
-    candidates, and `unsafe_skip` for PROGRESSIVE blurs, effect styles, GLASS/NOISE/etc.)
+    vs `mask_source_protected` (hidden `isMask: true` in visible parent) vs
+    `mask_scope_protected` (hidden sibling inside an active visible mask scope)
+  - Expandable transparent containers (matching F2A `_canExpand` + `*` guard),
+    single-child wrappers, and Auto Layout pure-layout wrappers (note: Figma
+    `get_design_context` omits `locked`, so locked wrappers are skipped at runtime
+    by `expand_containers`)
+  - Naming audit on effective visible layers (skips hidden subtrees and `*` forced-raster
+    interiors): auto-generated names, `*`/`[root]` markers, path-unsafe characters,
+    overlong names, duplicate visible siblings, and missing blend-mode Chinese suffixes
+  - Actionable AEP compatibility risks: multi-image fills, mixed-radius clips,
+    container raster traps (including container `BACKGROUND_BLUR`, which swallows
+    children under F2A's default `preserveBackgroundBlur: false`), background blur
+    details, editable image grades, unisolated mask scopes, and redundant clips
+  - Zero-contribution effect candidates (hidden fast-remove, batch-verifiable
+    candidates, and `unsafe_skip` for shared effect styles, PROGRESSIVE blurs, and
+    unsupported `set_effects` types)
   - Optional spatial intersection lookup against `compare_pixels.py`'s `changed_bbox`
 
 Standard library only (Python 3.9+).
@@ -42,19 +44,7 @@ AUTO_NAME_RE = re.compile(
     re.IGNORECASE,
 )
 ROOT_PREFIX_RE = re.compile(r"^\[root\] ?")
-ILLEGAL_CHAR_RE = re.compile(r'[<>:"/\\|?%\x00-\x1f]')
-RESERVED_SUFFIXES = (
-    "_投影",
-    " 背景模糊",
-    "_叠加合并",
-    "_填充",
-    "_原图对照",
-    " 内容",
-    " 蒙版",
-    " matte",
-    " crop",
-    " stroke",
-)
+ILLEGAL_CHAR_RE = re.compile(r'[<>:"/\\|?\x00-\x1f]')
 IMAGE_ADJUSTMENT_KEYS = (
     "exposure",
     "contrast",
@@ -195,7 +185,7 @@ def resolve_field(
     plural: str,
     styles: dict[str, Any],
 ) -> Any:
-    """Resolve `fills`/`strokes`/`effects` from either inline arrays or Figwright `globalVars.styles` refs."""
+    """Resolve `fills`/`strokes`/`effects` from inline arrays or Figwright `globalVars.styles` refs."""
     val = node.get(plural)
     if val is not None:
         return val
@@ -486,11 +476,16 @@ def can_expand_node(
 def is_autolayout_pure_wrapper(
     node: dict[str, Any],
     parent: dict[str, Any] | None,
+    raw_fills: Any,
+    raw_strokes: Any,
     v_fills: list[dict[str, Any]],
     v_strokes: list[dict[str, Any]],
     v_effects: list[dict[str, Any]],
+    parent_stays_autolayout: bool,
 ) -> bool:
     if parent is None or node.get("type") != "FRAME":
+        return False
+    if parent_stays_autolayout:
         return False
     if not is_auto_layout(node) or node.get("clipsContent") is True or node.get("isMask") is True:
         return False
@@ -500,46 +495,15 @@ def is_autolayout_pure_wrapper(
         return False
     if v_fills or v_strokes or v_effects:
         return False
+    if raw_fills == "mixed" or raw_strokes == "mixed":
+        return False
     children = node.get("children") or []
     if any(c.get("isMask") is True for c in children):
         return False
+    siblings = parent.get("children") or []
+    if any(s.get("isMask") is True for s in siblings):
+        return False
     return True
-
-
-def is_pure_text_container(node: dict[str, Any], styles: dict[str, Any]) -> bool:
-    if node.get("type") not in CONTAINER_TYPES or node.get("clipsContent") is True:
-        return False
-    if abs(node_opacity(node) - 1.0) > 1e-6 or node_blend(node) not in ("PASS_THROUGH", "NORMAL"):
-        return False
-    if (
-        visible_list(resolve_field(node, "fill", "fills", styles))
-        or visible_list(resolve_field(node, "stroke", "strokes", styles))
-        or visible_list(resolve_field(node, "effect", "effects", styles))
-    ):
-        return False
-    has_text = False
-    has_other = False
-
-    def walk(m: dict[str, Any], is_self: bool) -> None:
-        nonlocal has_text, has_other
-        if not is_visible(m):
-            return
-        if not is_self and node_blend(node) == "NORMAL" and node_blend(m) not in ("NORMAL", "PASS_THROUGH"):
-            has_other = True
-        if m.get("type") == "TEXT":
-            has_text = True
-        elif not is_self:
-            if (
-                visible_list(resolve_field(m, "fill", "fills", styles))
-                or visible_list(resolve_field(m, "stroke", "strokes", styles))
-                or m.get("isMask") is True
-            ):
-                has_other = True
-        for c in m.get("children") or []:
-            walk(c, False)
-
-    walk(node, True)
-    return has_text and not has_other
 
 
 def analyze(
@@ -577,7 +541,6 @@ def analyze(
         "effectiveVisibleNodes": 0,
         "maxDepth": 0,
         "containerCount": 0,
-        "estimatedPrecompsWithSingleLayer": 0,
         "instanceCount": 0,
         "hiddenCount": 0,
         "autoLayoutCount": 0,
@@ -588,6 +551,7 @@ def analyze(
     expandable_containers: list[dict[str, Any]] = []
     single_child_wrappers: list[dict[str, Any]] = []
     autolayout_wrappers: list[dict[str, Any]] = []
+    redundant_clips: list[dict[str, Any]] = []
 
     naming_audit: dict[str, list[dict[str, Any]]] = {
         "auto_named": [],
@@ -595,7 +559,6 @@ def analyze(
         "root_marked": [],
         "illegal_chars": [],
         "too_long": [],
-        "reserved_suffixes": [],
         "duplicate_siblings": [],
         "missing_blend_suffix": [],
     }
@@ -603,17 +566,9 @@ def analyze(
         "multi_image_fills": [],
         "mixed_radius_clips": [],
         "container_raster_traps": [],
-        "leaf_raster_effects": [],
-        "complex_blend_stacks": [],
-        "editable_background_blurs": [],
-        "non_editable_background_blurs": [],
+        "background_blurs": [],
         "editable_image_grades": [],
-        "tiled_fills": [],
         "mask_scopes": [],
-    }
-    clip_audit: dict[str, list[dict[str, Any]]] = {
-        "oversized_clips": [],
-        "redundant_clips": [],
     }
     effect_candidates: dict[str, list[dict[str, Any]]] = {
         "hidden_effects_fast_remove": [],
@@ -633,6 +588,7 @@ def analyze(
         ancestor_blocks_backdrop: bool,
         in_mask_scope: bool,
         under_forced_raster: bool = False,
+        parent_stays_autolayout: bool = False,
     ) -> dict[str, Any]:
         nid = str(node.get("id", ""))
         ntype = str(node.get("type", ""))
@@ -642,6 +598,7 @@ def analyze(
         is_root = parent is None
         is_star = is_forced_raster(node)
         child_under_star = under_forced_raster or is_star
+        effective_node = not eff_hidden and not under_forced_raster
 
         raw_fills = resolve_field(node, "fill", "fills", styles)
         raw_strokes = resolve_field(node, "stroke", "strokes", styles)
@@ -657,15 +614,10 @@ def analyze(
             summary["hiddenCount"] += 1
         if ntype == "INSTANCE":
             summary["instanceCount"] += 1
-        if not eff_hidden and not under_forced_raster:
+        if effective_node:
             summary["effectiveVisibleNodes"] += 1
         if ntype in CONTAINER_TYPES and not is_root:
             summary["containerCount"] += 1
-            if not eff_hidden and not under_forced_raster:
-                if is_star or not is_pure_text_container(node, styles):
-                    summary["estimatedPrecompsWithSingleLayer"] += 1
-        elif not is_root and not eff_hidden and not under_forced_raster and not node.get("isMask"):
-            summary["estimatedPrecompsWithSingleLayer"] += 1
         if is_auto_layout(node):
             summary["autoLayoutCount"] += 1
 
@@ -693,24 +645,6 @@ def analyze(
             child_clip = rect_intersect(eff_clip, geom)
 
         non_identity = ancestor_non_identity or (not is_root and has_non_identity_transform(node))
-
-        # Naming checks
-        if not is_root and AUTO_NAME_RE.match(name.strip()):
-            summary["autoNamedCount"] += 1
-            naming_audit["auto_named"].append({"id": nid, "name": name, "type": ntype, "depth": depth})
-        if is_forced_raster(node):
-            naming_audit["starred"].append({"id": nid, "name": name, "type": ntype, "depth": depth})
-        if root_prefix(node):
-            naming_audit["root_marked"].append({"id": nid, "name": name, "type": ntype})
-        if ILLEGAL_CHAR_RE.search(name) or name.endswith((" ", ".")):
-            naming_audit["illegal_chars"].append({"id": nid, "name": name, "type": ntype})
-        clean_len = len(name[len(root_prefix(node)):].lstrip("*"))
-        if clean_len > max_name_len:
-            naming_audit["too_long"].append({"id": nid, "name": name, "length": clean_len, "type": ntype})
-        if any(name.endswith(suf) for suf in RESERVED_SUFFIXES):
-            naming_audit["reserved_suffixes"].append({"id": nid, "name": name, "type": ntype})
-
-        # Blend mode suffix audit
         n_blend = node_blend(node)
         default_blend = "PASS_THROUGH" if ntype in CONTAINER_TYPES else "NORMAL"
         paint_blends = [
@@ -719,25 +653,40 @@ def analyze(
             if isinstance(p.get("blendMode"), str) and p["blendMode"] not in ("NORMAL", "PASS_THROUGH")
         ]
         effective_blend = n_blend if n_blend != default_blend else (paint_blends[0] if paint_blends else None)
-        if effective_blend and effective_blend in BLEND_CN and not is_root:
-            cn = BLEND_CN[effective_blend]
-            expected_suffix = f"（{cn}）"
-            if not name.endswith(expected_suffix):
-                naming_audit["missing_blend_suffix"].append({
-                    "id": nid,
-                    "name": name,
-                    "type": ntype,
-                    "visible": not eff_hidden,
-                    "blendMode": effective_blend,
-                    "expectedSuffix": expected_suffix,
-                    "source": "node" if n_blend != default_blend else "paint",
-                })
+
+        # Naming checks apply ONLY to effective visible layers (skip hidden nodes and `*` interiors)
+        if effective_node:
+            if not is_root and AUTO_NAME_RE.match(name.strip()):
+                summary["autoNamedCount"] += 1
+                naming_audit["auto_named"].append({"id": nid, "name": name, "type": ntype, "depth": depth})
+            if is_star:
+                naming_audit["starred"].append({"id": nid, "name": name, "type": ntype, "depth": depth})
+            if root_prefix(node):
+                naming_audit["root_marked"].append({"id": nid, "name": name, "type": ntype})
+            if ILLEGAL_CHAR_RE.search(name) or name.endswith((" ", ".")):
+                naming_audit["illegal_chars"].append({"id": nid, "name": name, "type": ntype})
+            clean_len = len(name[len(root_prefix(node)):].lstrip("*"))
+            if clean_len > max_name_len:
+                naming_audit["too_long"].append({"id": nid, "name": name, "length": clean_len, "type": ntype})
+            if effective_blend and effective_blend in BLEND_CN and not is_root:
+                cn = BLEND_CN[effective_blend]
+                expected_suffix = f"（{cn}）"
+                if not name.endswith(expected_suffix):
+                    naming_audit["missing_blend_suffix"].append({
+                        "id": nid,
+                        "name": name,
+                        "type": ntype,
+                        "blendMode": effective_blend,
+                        "expectedSuffix": expected_suffix,
+                        "source": "node" if n_blend != default_blend else "paint",
+                    })
 
         children = node.get("children") or []
         children_map[nid] = children
-        if children:
+        visible_children = [c for c in children if is_visible(c)]
+        if visible_children and not eff_hidden and not child_under_star:
             by_name: dict[str, list[str]] = {}
-            for c in children:
+            for c in visible_children:
                 cname = str(c.get("name") or "")
                 by_name.setdefault(cname, []).append(str(c.get("id", "")))
             for cname, ids in by_name.items():
@@ -759,14 +708,12 @@ def analyze(
                 "hasSiblingsBeforeFirstMask": mask_indices[0] > 0,
             })
 
-        # Paints & fills audit (descendants of `*` forced-raster groups are already baked into 1 PNG)
+        # Paints & fills audit (skip hidden nodes and `*` forced-raster groups/interiors)
         img_fills = [p for p in v_fills if p.get("type") == "IMAGE"]
         if len(img_fills) >= 2 and not eff_hidden and not child_under_star:
             aep_risks["multi_image_fills"].append({"id": nid, "name": name, "type": ntype, "imageFillCount": len(img_fills)})
-        has_grade = False
         for p in img_fills:
             if has_image_adjustments(p):
-                has_grade = True
                 if not eff_hidden and not child_under_star:
                     aep_risks["editable_image_grades"].append({
                         "id": nid,
@@ -774,16 +721,8 @@ def analyze(
                         "type": ntype,
                         "filters": p.get("filters"),
                         "filtersApplied": p.get("filtersApplied") is True,
-                        "note": "AE 交付可开启 preserveImageFilters 原生保留，Web/Lottie 交付需栅格化",
                     })
                 break
-        if any(p.get("scaleMode") == "TILE" for p in img_fills) and not eff_hidden and not child_under_star:
-            aep_risks["tiled_fills"].append({
-                "id": nid,
-                "name": name,
-                "type": ntype,
-                "note": "F2A 已自动走 fillOnly 单独渲染平铺填充，无需拆分容器",
-            })
 
         if node.get("clipsContent") is True and has_mixed_radii(node) and not eff_hidden and not child_under_star:
             aep_risks["mixed_radius_clips"].append({
@@ -791,7 +730,7 @@ def analyze(
                 "name": name,
                 "type": ntype,
                 "cornerRadii": node.get("cornerRadii"),
-                "note": "F2A AEP 裁剪遮罩仅取 topLeftRadius，需改用独立圆角遮罩或局部处理",
+                "note": "F2A 裁剪遮罩仅取 topLeftRadius，需改用独立圆角遮罩或局部处理",
             })
 
         # Effects audit
@@ -801,56 +740,40 @@ def analyze(
 
         unsupported_paints = [UNSUPPORTED_PAINTS[p["type"]] for p in v_fills + v_strokes if p.get("type") in UNSUPPORTED_PAINTS]
         raster_fx_names = [RASTER_EFFECTS[e["type"]] for e in v_effects if e.get("type") in RASTER_EFFECTS]
-        if ntype in CONTAINER_TYPES and children and (unsupported_paints or raster_fx_names) and not child_under_star and not eff_hidden:
+        bg_blurs = [e for e in v_effects if e.get("type") == "BACKGROUND_BLUR"]
+
+        # Under F2A's default export (preserveBackgroundBlur: false), container BACKGROUND_BLUR also swallows all children.
+        trap_reasons = unsupported_paints + raster_fx_names
+        if bg_blurs:
+            trap_reasons = trap_reasons + ["背景模糊（默认导出会吞并子层）"]
+        if ntype in CONTAINER_TYPES and visible_children and trap_reasons and not child_under_star and not eff_hidden:
             aep_risks["container_raster_traps"].append({
                 "id": nid,
                 "name": name,
                 "type": ntype,
-                "reasons": unsupported_paints + raster_fx_names,
-                "childCount": len(children),
-                "suggestion": "容器级不可导效果会连带栅格化全部子层：含可动前景则抽离 *底框，纯静态投影/纹理组则直接标 * 收敛",
-            })
-        elif ntype not in CONTAINER_TYPES and raster_fx_names and not child_under_star and not eff_hidden:
-            aep_risks["leaf_raster_effects"].append({
-                "id": nid,
-                "name": name,
-                "type": ntype,
-                "effects": [
-                    {"type": e.get("type"), "radius": e.get("radius")}
-                    for e in v_effects
-                    if e.get("type") in RASTER_EFFECTS
-                ],
-                "note": "叶子级不可原生写入 AEP 的特效（导出时自动转 PNG；若属静态组合底框如 GLASS+纹理+边框，建议局部归组标 *）",
+                "reasons": trap_reasons,
+                "childCount": len(visible_children),
+                "suggestion": "容器级不可导效果会连带栅格化全部子层：含可动前景则抽离底层 *底框，纯静态组则直接标 *",
             })
 
-        bg_blurs = [e for e in v_effects if e.get("type") == "BACKGROUND_BLUR"]
         if bg_blurs and not child_under_star and not eff_hidden:
             has_visible_nonzero_fill = any(
                 (p.get("opacity", 1) if isinstance(p.get("opacity", 1), (int, float)) else 1) > 0
                 for p in v_fills
             )
-            editable_ok = (
-                ntype != "TEXT"
-                and not node.get("isMask")
-                and not in_mask_scope
-                and has_visible_nonzero_fill
-            )
-            entry = {
+            aep_risks["background_blurs"].append({
                 "id": nid,
                 "name": name,
                 "type": ntype,
+                "isContainerWithChildren": ntype in CONTAINER_TYPES and bool(visible_children),
                 "progressive": any(is_progressive_blur(e) for e in bg_blurs),
+                "hasVisibleFill": has_visible_nonzero_fill,
+                "inMaskScope": in_mask_scope or bool(node.get("isMask")),
                 "ancestorBlocksBackdrop": ancestor_blocks_backdrop,
-            }
-            if editable_ok:
-                entry["note"] = "AE 交付开启 preserveBackgroundBlur 可原生保留；Web/Lottie 交付需抽离底板标 *"
-                aep_risks["editable_background_blurs"].append(entry)
-            else:
-                entry["note"] = "不满足原生背景模糊导出条件，需抽离底板或局部标 *"
-                aep_risks["non_editable_background_blurs"].append(entry)
+            })
 
-        # Effect removal candidates (Strategy D, visible non-starred-interior layers only)
-        if not eff_hidden and not under_forced_raster:
+        # Effect removal candidates (Strategy D, effective visible non-starred-interior layers only)
+        if effective_node:
             for idx, eff in enumerate(effects_list):
                 if not isinstance(eff, dict):
                     continue
@@ -876,7 +799,7 @@ def analyze(
                     continue
                 if not e_vis:
                     effect_candidates["hidden_effects_fast_remove"].append({
-                        "id": nid, "name": name, "effectIndex": idx, "type": etype, "layerVisible": True,
+                        "id": nid, "name": name, "effectIndex": idx, "type": etype,
                     })
                     continue
 
@@ -900,6 +823,12 @@ def analyze(
                         "radius": radius, "reasons": reasons,
                     })
 
+        # Determine wrapper eligibility before recursing so children know if an Auto Layout parent will stay Auto Layout
+        this_is_al_wrapper = effective_node and is_autolayout_pure_wrapper(
+            node, parent, raw_fills, raw_strokes, v_fills, v_strokes, v_effects, parent_stays_autolayout
+        )
+        child_parent_stays_al = is_auto_layout(node) and not this_is_al_wrapper
+
         # Recurse children
         this_blocks_backdrop = ancestor_blocks_backdrop or (
             not is_root
@@ -917,10 +846,6 @@ def analyze(
 
         subtree_render = own_render
         visible_children_union: Rect | None = None
-        blend_descendants = 0
-        blur_descendants = 0
-        grade_descendants = 0
-        has_text_descendant = ntype == "TEXT"
         active_mask = in_mask_scope
         active_mask_rect: Rect | None = None
         subtree_approx = non_identity and not has_exact_abs
@@ -940,6 +865,7 @@ def analyze(
                 this_blocks_backdrop,
                 active_mask,
                 child_under_star,
+                child_parent_stays_al,
             )
             c_render = c_info["renderRect"]
             if c_is_mask:
@@ -952,85 +878,34 @@ def analyze(
                     subtree_approx = True
             if is_visible(c):
                 visible_children_union = rect_union(visible_children_union, c_render)
-                blend_descendants += c_info["blendCount"]
-                blur_descendants += c_info["blurCount"]
-                grade_descendants += c_info["gradeCount"]
-                has_text_descendant = has_text_descendant or c_info["hasText"]
 
-        # Complex static blend/blur stack detection (for non-root, non-starred containers without TEXT).
-        # A `*` forced-raster node exports as 1 flattened PNG, so its interior blends/blurs/grades do NOT bubble up.
-        own_is_blend = 1 if (not eff_hidden and effective_blend and effective_blend in BLEND_CN) else 0
-        own_is_blur = 1 if (not eff_hidden and any(e.get("type") in ("LAYER_BLUR", "GLASS") for e in v_effects)) else 0
-        own_is_grade = 1 if (not eff_hidden and has_grade) else 0
-        if is_star or under_forced_raster:
-            total_blends = own_is_blend if (is_star and not under_forced_raster) else 0
-            total_blurs = 0
-            total_grades = 0
-            has_text_descendant = False
-        else:
-            total_blends = own_is_blend + blend_descendants
-            total_blurs = own_is_blur + blur_descendants
-            total_grades = own_is_grade + grade_descendants
-
+        # Redundant clip check: clipping frame with no visual style/radius whose visible children do not overflow
         if (
             not is_root
-            and not eff_hidden
-            and not child_under_star
-            and ntype in CONTAINER_TYPES
-            and len(children) >= 3
-            and total_blends >= 3
-            and not has_text_descendant
+            and effective_node
+            and not is_star
+            and node.get("clipsContent") is True
+            and geom is not None
+            and visible_children_union is not None
+            and rect_contains(geom, visible_children_union, eps=0.5)
+            and not v_fills
+            and not v_strokes
+            and not node.get("cornerRadius")
+            and not has_mixed_radii(node)
         ):
-            aep_risks["complex_blend_stacks"].append({
+            redundant_clips.append({
                 "id": nid,
                 "name": name,
                 "type": ntype,
-                "depth": depth,
-                "childCount": len(children),
-                "blendLayerCount": total_blends,
-                "blurLayerCount": total_blurs,
-                "gradedImageCount": total_grades,
-                "suggestion": "无文本的多层混合/模糊/调色堆叠：若属纯静态底纹/纹理，建议收拢局部闭环组标 *，避免 AEP 预合成爆炸与跨遮罩色偏",
+                "size": [round(geom[2] - geom[0], 1), round(geom[3] - geom[1], 1)],
+                "note": "所有可见子层均未超出该画框边界且无圆角/底色，可关闭 clipsContent 避免多余裁剪遮罩",
             })
-
-        # Clip audit: oversized clips & redundant clips (skip interiors of `*` groups, but still check `*` node itself)
-        if not is_root and not eff_hidden and not under_forced_raster and node.get("clipsContent") is True and geom is not None:
-            gw = geom[2] - geom[0]
-            gh = geom[3] - geom[1]
-            ref_clip = eff_clip or root_viewport
-            rw = max(1.0, ref_clip[2] - ref_clip[0])
-            rh = max(1.0, ref_clip[3] - ref_clip[1])
-            if gw > rw * 1.25 + 20 or gh > rh * 1.25 + 20:
-                clip_audit["oversized_clips"].append({
-                    "id": nid,
-                    "name": name,
-                    "type": ntype,
-                    "size": [round(gw, 1), round(gh, 1)],
-                    "effectiveClipSize": [round(rw, 1), round(rh, 1)],
-                    "note": "裁剪画框远超有效可见区，导出 AEP 会生成巨型预合成并偏移锚点，建议收缩画框或合图收口",
-                })
-            elif (
-                not is_star
-                and visible_children_union is not None
-                and rect_contains(geom, visible_children_union, eps=0.5)
-                and not v_fills
-                and not v_strokes
-                and not node.get("cornerRadius")
-                and not has_mixed_radii(node)
-            ):
-                clip_audit["redundant_clips"].append({
-                    "id": nid,
-                    "name": name,
-                    "type": ntype,
-                    "size": [round(gw, 1), round(gh, 1)],
-                    "note": "所有可见子层均未超出该画框边界且无圆角/底色，可关闭 clipsContent 避免多余裁剪遮罩",
-                })
 
         final_render = own_render if node.get("clipsContent") is True else subtree_render
         if node.get("clipsContent") is True and own_render is not None and geom is not None:
             final_render = rect_union(geom, own_render)
 
-        if not eff_hidden and not under_forced_raster:
+        if effective_node:
             if can_expand_node(node, parent, raw_fills, raw_strokes, v_fills, v_strokes, v_effects):
                 item = {
                     "id": nid,
@@ -1043,7 +918,7 @@ def analyze(
                 expandable_containers.append(item)
                 if len(children) == 1:
                     single_child_wrappers.append(item)
-            elif is_autolayout_pure_wrapper(node, parent, v_fills, v_strokes, v_effects):
+            elif this_is_al_wrapper:
                 autolayout_wrappers.append({
                     "id": nid,
                     "name": name,
@@ -1066,7 +941,6 @@ def analyze(
             "subtreeHasMask": (node.get("isMask") is True) or any(
                 node_meta[str(c.get("id", ""))]["subtreeHasMask"] for c in children
             ),
-            "parentHasMask": bool(parent and any(s.get("isMask") is True for s in (parent.get("children") or []))),
             "visible": vis,
             "nonIdentity": non_identity,
             "hasExactAbs": has_exact_abs,
@@ -1079,10 +953,6 @@ def analyze(
         return {
             "renderRect": final_render,
             "subtreeApprox": subtree_approx,
-            "blendCount": total_blends,
-            "blurCount": total_blurs,
-            "gradeCount": total_grades,
-            "hasText": has_text_descendant,
         }
 
     first_pass(root, None, 0, 0.0, 0.0, root_viewport, False, False, False, False)
@@ -1144,13 +1014,14 @@ def analyze(
         expandable_containers = [x for x in expandable_containers if x["id"] not in offscreen_subtree_ids]
         single_child_wrappers = [x for x in single_child_wrappers if x["id"] not in offscreen_subtree_ids]
         autolayout_wrappers = [x for x in autolayout_wrappers if x["id"] not in offscreen_subtree_ids]
+        redundant_clips = [x for x in redundant_clips if x["id"] not in offscreen_subtree_ids]
 
     # Top-down hidden layer classification (skipping subtrees already slated for safe offscreen deletion).
     # Only hidden nodes with an external mask relationship to the visible canvas are protected:
     #   - `mask_source_protected`: hidden node itself is `isMask: true` inside a visible parent
-    #   - `mask_scope_protected`: hidden sibling inside a visible parent that has a mask
-    # A self-contained hidden container (e.g. a discarded legacy folder) whose internal mask only
-    # masks hidden descendants inside itself has ZERO effect on visible layers -> `safe_to_delete`.
+    #   - `mask_scope_protected`: hidden sibling placed inside an active visible mask scope
+    # Hidden siblings BEFORE the first visible mask, or self-contained hidden containers whose internal
+    # masks only mask hidden descendants inside themselves, have ZERO effect on visible layers -> `safe_to_delete`.
     hidden_nodes: dict[str, list[dict[str, Any]]] = {
         "safe_to_delete": [],
         "mask_source_protected": [],
@@ -1173,8 +1044,8 @@ def analyze(
             if meta["isMask"]:
                 entry["reasons"] = ["自身为可见容器内的蒙版节点（isMask: true）"]
                 hidden_nodes["mask_source_protected"].append(entry)
-            elif meta["inMaskScope"] or meta["parentHasMask"]:
-                entry["reasons"] = ["所在可见同级存在蒙版作用域关系（非蒙版源本身，默认保护不自动删除）"]
+            elif meta["inMaskScope"]:
+                entry["reasons"] = ["位于可见蒙版作用域内（默认保护不自动删除）"]
                 if meta["subtreeHasMask"]:
                     entry["containsInternalMask"] = True
                 hidden_nodes["mask_scope_protected"].append(entry)
@@ -1211,9 +1082,9 @@ def analyze(
         "expandable_containers": expandable_containers,
         "single_child_wrappers": single_child_wrappers,
         "autolayout_wrappers": autolayout_wrappers,
+        "redundant_clips": redundant_clips,
         "naming_audit": naming_audit,
         "aep_risks": aep_risks,
-        "clip_audit": clip_audit,
         "effect_candidates": effect_candidates,
         "changed_bbox_hits": changed_bbox_hits if changed_bbox is not None else None,
     }
