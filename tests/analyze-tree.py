@@ -108,7 +108,7 @@ def sample_tree() -> dict:
                             }
                         ],
                     },
-                    # 5) Pure Auto Layout wrapper; visible layer with `/` illegal char, `%` allowed, `_投影` allowed
+                    # 5) Pure Auto Layout wrapper; visible layer with reserved suffix `_投影`, `%` and `/` illegal chars
                     {
                         "id": "1:50",
                         "name": "纯排版壳",
@@ -266,12 +266,13 @@ def main() -> None:
     assert [x["id"] for x in report["single_child_wrappers"]] == ["1:40"]
     assert [x["id"] for x in report["autolayout_wrappers"]] == ["1:50"]
 
-    # Naming audit: hidden layers (1:80, 1:81, 1:92, 1:93) and `*` interior (1:42) MUST be skipped; `%` and `_投影` allowed
+    # Naming audit: hidden layers (1:80, 1:81, 1:92, 1:93) and `*` interior (1:42) MUST be skipped; `%`, `/`, and reserved suffixes caught on visible layers
     na = report["naming_audit"]
     assert {x["id"] for x in na["auto_named"]} == {"1:11", "1:40"}, f"Unexpected auto_named: {na['auto_named']}"
     assert [x["id"] for x in na["starred"]] == ["1:41"]
     assert [x["id"] for x in na["root_marked"]] == ["1:0"]
-    assert [x["id"] for x in na["illegal_chars"]] == ["1:53"], f"Expected only 1:53 illegal char, got {na['illegal_chars']}"
+    assert {x["id"] for x in na["illegal_chars"]} == {"1:52", "1:53"}, f"Unexpected illegal_chars: {na['illegal_chars']}"
+    assert [x["id"] for x in na["reserved_suffixes"]] == ["1:51"], f"Unexpected reserved_suffixes: {na['reserved_suffixes']}"
     assert any(d["duplicateName"] == "列表项" for d in na["duplicate_siblings"])
     # Hidden sibling 1:92 shares name "主遮罩" with visible 1:91 -> must NOT be reported as duplicate visible sibling
     assert not any(d["duplicateName"] == "主遮罩" for d in na["duplicate_siblings"])
@@ -513,10 +514,10 @@ def test_forced_raster_subtree_truncation() -> None:
                                 "height": 800,
                                 "clipsContent": True,
                                 "children": [
-                                    # Deliberately auto-named / duplicate / missing blend suffix inside `*` -> MUST be skipped
+                                    # Deliberately auto-named / duplicate / reserved-suffix / missing blend suffix inside `*` -> MUST be skipped
                                     {"id": "3:21", "name": "Rectangle 1", "type": "RECTANGLE", "x": 0, "y": 0, "width": 1000, "height": 800, "blendMode": "MULTIPLY", "fill": "fill_graded"},
                                     {"id": "3:22", "name": "Rectangle 1", "type": "RECTANGLE", "x": 0, "y": 0, "width": 1000, "height": 800, "blendMode": "OVERLAY", "effect": "fx_blur"},
-                                    {"id": "3:23", "name": "bad/name", "type": "RECTANGLE", "x": 0, "y": 0, "width": 1000, "height": 800, "blendMode": "SOFT_LIGHT", "effect": "fx_glass"},
+                                    {"id": "3:23", "name": "bad/50%_投影", "type": "RECTANGLE", "x": 0, "y": 0, "width": 1000, "height": 800, "blendMode": "SOFT_LIGHT", "effect": "fx_glass"},
                                     {
                                         "id": "3:24",
                                         "name": "Group 1",
@@ -566,6 +567,7 @@ def test_forced_raster_subtree_truncation() -> None:
     na = r["naming_audit"]
     assert na["auto_named"] == []
     assert na["illegal_chars"] == []
+    assert na["reserved_suffixes"] == []
     assert na["duplicate_siblings"] == []
     assert na["missing_blend_suffix"] == []
     assert [x["id"] for x in na["starred"]] == ["3:20"]

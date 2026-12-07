@@ -88,7 +88,7 @@ python "<SKILL_DIR>/scripts/compare_pixels.py" "<dir>/before.png" "<dir>/after.p
 5. **`ungroup_nodes`**：解散指定 `GROUP`（全局拆空壳优先用 `expand_containers`）。
 6. **`reorder_nodes`**：调整同父级 Z 序（`0` = 最底层），严禁改变有像素交集图层的相对遮挡。
 7. **`set_clips_content`**：仅对 `redundant_clips` 关闭裁剪，有真实溢出的 Frame 严禁关闭。
-8. **`batch_rename_nodes`**：阶段 4 一次性完成全部语义改名、混合模式后缀补齐与误标 `*` 清理。
+8. **`batch_rename_nodes`**：阶段 4 一次性完成全中文规范改名、混合模式后缀补齐与误标 `*` 清理。
 9. **`set_visible` / `set_locked`**：批量显隐或锁定静态参考底图。
 
 ### 4.2 `batch` 批处理规范与常用模板

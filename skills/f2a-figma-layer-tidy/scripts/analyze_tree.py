@@ -16,8 +16,9 @@ Reports:
     `get_design_context` omits `locked`, so locked wrappers are skipped at runtime
     by `expand_containers`)
   - Naming audit on effective visible layers (skips hidden subtrees and `*` forced-raster
-    interiors): auto-generated names, `*`/`[root]` markers, path-unsafe characters,
-    overlong names, duplicate visible siblings, and missing blend-mode Chinese suffixes
+    interiors): auto-generated names, `*`/`[root]` markers, illegal Windows/AE characters
+    (including `%`), reserved F2A suffixes, overlong names, duplicate visible siblings,
+    and missing blend-mode Chinese suffixes
   - Actionable AEP compatibility risks: multi-image fills, mixed-radius clips,
     container raster traps (including container `BACKGROUND_BLUR`, which swallows
     children under F2A's default `preserveBackgroundBlur: false`), background blur
@@ -44,7 +45,19 @@ AUTO_NAME_RE = re.compile(
     re.IGNORECASE,
 )
 ROOT_PREFIX_RE = re.compile(r"^\[root\] ?")
-ILLEGAL_CHAR_RE = re.compile(r'[<>:"/\\|?\x00-\x1f]')
+ILLEGAL_CHAR_RE = re.compile(r'[<>:"/\\|?%\x00-\x1f]')
+RESERVED_SUFFIXES = (
+    "_投影",
+    " 背景模糊",
+    "_叠加合并",
+    "_填充",
+    "_原图对照",
+    " 内容",
+    " 蒙版",
+    " matte",
+    " crop",
+    " stroke",
+)
 IMAGE_ADJUSTMENT_KEYS = (
     "exposure",
     "contrast",
@@ -559,6 +572,7 @@ def analyze(
         "root_marked": [],
         "illegal_chars": [],
         "too_long": [],
+        "reserved_suffixes": [],
         "duplicate_siblings": [],
         "missing_blend_suffix": [],
     }
@@ -668,6 +682,8 @@ def analyze(
             clean_len = len(name[len(root_prefix(node)):].lstrip("*"))
             if clean_len > max_name_len:
                 naming_audit["too_long"].append({"id": nid, "name": name, "length": clean_len, "type": ntype})
+            if any(name.endswith(suf) for suf in RESERVED_SUFFIXES):
+                naming_audit["reserved_suffixes"].append({"id": nid, "name": name, "type": ntype})
             if effective_blend and effective_blend in BLEND_CN and not is_root:
                 cn = BLEND_CN[effective_blend]
                 expected_suffix = f"（{cn}）"
