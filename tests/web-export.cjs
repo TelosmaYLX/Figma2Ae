@@ -602,7 +602,7 @@ async function testServerAndUi(packet) {
   const tempRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'f2a-web-srv-'));
   const openedDirs = [];
   const openedPreviews = [];
-  const choices = [path.join(tempRoot, '导出网页'), path.join(tempRoot, '导出网页'), null];
+  const choices = [path.join(tempRoot, '导出网页'), path.join(tempRoot, '导出网页.html'), path.join(tempRoot, '导出网页', 'index.html'), null];
   const server = startServer({
     port: 0,
     quiet: true,
@@ -654,6 +654,15 @@ async function testServerAndUi(packet) {
     assert.equal(fs.existsSync(path.join(exported.directory, 'assets', '9999.png')), false, 'stale assets are replaced');
     assert.equal(fs.readFileSync(path.join(exported.directory, 'notes.txt'), 'utf8'), 'keep');
     assert.equal(fs.existsSync(path.join(tempRoot, '导出网页 (2)')), false, 'the named folder is overwritten instead of numbered');
+
+    await fsp.appendFile(exported.entry, '<!-- stale-2 -->');
+    const inPlace = await (await fetch(base + '/export-web', {
+      method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({packet}),
+    })).json();
+    assert.equal(inPlace.directory, exported.directory);
+    assert.equal(inPlace.entry, exported.entry);
+    assert.equal(fs.readFileSync(inPlace.entry, 'utf8').includes('stale-2'), false, 'selecting index.html inside the folder overwrites in place');
+    assert.equal(fs.existsSync(path.join(exported.directory, 'index')), false, 'selecting index.html must not nest an index subfolder');
 
     const cancelled = await (await fetch(base + '/export-web', {
       method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({packet}),
@@ -1324,7 +1333,10 @@ async function check() {
     const legacyParsed = JSON.parse(legacyOut.trim());
     assert.equal(legacyParsed.directory, '涂装选择');
     assert.equal(legacyParsed.title, '保存 HTML 前端页面文件夹');
-    assert.equal(legacyParsed.filter, 'HTML 页面文件夹|*');
+    assert.equal(legacyParsed.filter, 'HTML 页面文件夹 (*.html)|*.html');
+    assert.equal(legacyParsed.defaultExt, 'html');
+    assert.equal(legacyParsed.exportKind, 'web');
+    assert.equal(legacyParsed.overwritePrompt, true);
     assert.equal(legacyParsed.cancelled, null);
     assert.equal(legacyParsed.topmostReady, true);
 
@@ -1344,6 +1356,7 @@ async function check() {
       const pyParsed = JSON.parse(pyOut.trim());
       assert.equal(pyParsed.directory, '涂装选择');
       assert.equal(pyParsed.topmostReady, true);
+      assert.equal(pyParsed.overwritePrompt, true);
     }
   }
 

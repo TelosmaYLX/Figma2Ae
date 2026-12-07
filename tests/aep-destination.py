@@ -1,24 +1,28 @@
-"""Exercise the real Windows Save As filename field and cancellation."""
-import contextlib
+"""Exercise the real Windows Save As dialog, cancellation, and native overwrite prompt."""
 import ctypes
 from ctypes import wintypes
-import importlib.util
-import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 
-script = Path(__file__).resolve().parents[1] / 'scripts/aep/choose-destination.py'
-spec = importlib.util.spec_from_file_location('destination', script)
-destination = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(destination)
+root = Path(__file__).resolve().parents[1]
+ps_script = root / 'scripts/web/choose-web-destination.ps1'
+py_script = root / 'scripts/aep/choose-destination.py'
+powershell = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+
 user32 = ctypes.windll.user32
 callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 user32.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
 user32.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.IsWindowVisible.argtypes = [wintypes.HWND]
+user32.IsWindowVisible.restype = wintypes.BOOL
+user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+user32.GetWindowThreadProcessId.restype = wintypes.DWORD
 
 
 def text(hwnd):
@@ -27,67 +31,321 @@ def text(hwnd):
     return result.value
 
 
-def run(cancel):
+def class_name(hwnd):
+    result = ctypes.create_unicode_buffer(256)
+    user32.GetClassNameW(hwnd, result, len(result))
+    return result.value
+
+
+def find_visible_dialogs(title_filter=None, exclude=None):
+    exclude = exclude or set()
+    dialogs = []
+
+    @callback
+    def enum_cb(hwnd, _):
+        if hwnd in exclude or not user32.IsWindowVisible(hwnd):
+            return True
+        if class_name(hwnd) != '#32770':
+            return True
+        title = text(hwnd)
+        if title_filter is None or title == title_filter:
+            dialogs.append((hwnd, title))
+        return True
+
+    user32.EnumWindows(enum_cb, 0)
+    return dialogs
+
+
+def find_child_edit(hwnd):
+    edits = []
+
+    @callback
+    def enum_cb(child, _):
+        if class_name(child) == 'Edit':
+            edits.append(child)
+        return True
+
+    user32.EnumChildWindows(hwnd, enum_cb, 0)
+    return edits[0] if edits else None
+
+
+def find_confirm_dialog(save_hwnd):
+    save_pid = wintypes.DWORD()
+    user32.GetWindowThreadProcessId(save_hwnd, ctypes.byref(save_pid))
+    found = []
+
+    @callback
+    def enum_cb(hwnd, _):
+        if hwnd == save_hwnd or not user32.IsWindowVisible(hwnd):
+            return True
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if pid.value == save_pid.value and class_name(hwnd) == '#32770':
+            found.append(hwnd)
+        return True
+
+    user32.EnumWindows(enum_cb, 0)
+    return found[0] if found else None
+
+
+def list_buttons(hwnd):
+    buttons = []
+
+    @callback
+    def enum_cb(child, _):
+        if class_name(child) == 'Button':
+            buttons.append((child, text(child)))
+        return True
+
+    user32.EnumChildWindows(hwnd, enum_cb, 0)
+    return buttons
+
+
+def click_confirm_button(prompt_hwnd, accept):
+    buttons = list_buttons(prompt_hwnd)
+    assert len(buttons) == 2, f'Expected Yes/No buttons, got {[label for _, label in buttons]}'
+    target = None
+    for btn_hwnd, label in buttons:
+        clean = label.replace('&', '').strip().lower()
+        if accept and (clean.startswith('yes') or clean.startswith('是')):
+            target = btn_hwnd
+            break
+        if (not accept) and (clean.startswith('no') or clean.startswith('否')):
+            target = btn_hwnd
+            break
+    if target is None:
+        target = buttons[0][0] if accept else buttons[1][0]
+    user32.PostMessageW(target, 0x00F5, 0, 0)  # BM_CLICK
+    return [label for _, label in buttons]
+
+
+def capture_pair(save_hwnd, prompt_hwnd, out_path):
+    ps_code = r'''
+Add-Type -AssemblyName System.Drawing
+Add-Type -TypeDefinition @'
+using System;
+using System.Drawing;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+public static class ShotCap {
+    [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
+    [DllImport("user32.dll")] public static extern IntPtr GetWindowDpiAwarenessContext(IntPtr h);
+    [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
+    private static Bitmap CaptureTight(IntPtr hwnd, out RECT rect) {
+        GetWindowRect(hwnd, out rect);
+        int w = Math.Max(1, rect.Right - rect.Left);
+        int h = Math.Max(1, rect.Bottom - rect.Top);
+        var raw = new Bitmap(w, h, PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(raw)) {
+            IntPtr hdc = g.GetHdc();
+            try { if (!PrintWindow(hwnd, hdc, 2)) PrintWindow(hwnd, hdc, 0); }
+            finally { g.ReleaseHdc(hdc); }
+        }
+        return raw;
+    }
+    public static void Save(IntPtr bg, IntPtr fg, string path) {
+        IntPtr prev = SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(bg));
+        try {
+            RECT r1, r2;
+            using (var b1 = CaptureTight(bg, out r1))
+            using (var b2 = CaptureTight(fg, out r2)) {
+                int left = Math.Min(r1.Left, r2.Left);
+                int top = Math.Min(r1.Top, r2.Top);
+                int right = Math.Max(r1.Right, r2.Right);
+                int bottom = Math.Max(r1.Bottom, r2.Bottom);
+                using (var canvas = new Bitmap(Math.Max(1, right - left), Math.Max(1, bottom - top), PixelFormat.Format32bppArgb))
+                using (var g = Graphics.FromImage(canvas)) {
+                    g.Clear(Color.FromArgb(24, 24, 24));
+                    g.DrawImageUnscaled(b1, r1.Left - left, r1.Top - top);
+                    g.DrawImageUnscaled(b2, r2.Left - left, r2.Top - top);
+                    canvas.Save(path, ImageFormat.Png);
+                }
+            }
+        } finally {
+            if (prev != IntPtr.Zero) SetThreadDpiAwarenessContext(prev);
+        }
+    }
+}
+'@ -ReferencedAssemblies System.Drawing
+[ShotCap]::Save([IntPtr][long]$env:F2A_SHOT_BG, [IntPtr][long]$env:F2A_SHOT_FG, $env:F2A_SHOT_OUT)
+'''
+    subprocess.run(
+        [powershell, '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-Command', ps_code],
+        check=True, capture_output=True, text=True,
+        env={**os.environ, 'F2A_SHOT_BG': str(save_hwnd), 'F2A_SHOT_FG': str(prompt_hwnd), 'F2A_SHOT_OUT': str(out_path)},
+        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+
+
+def run_picker(cmd, env, title, action):
     errors = []
+    before = {h for h, _ in find_visible_dialogs(title)}
+    proc = subprocess.Popen(
+        cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+        creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
 
     def interact():
+        save_hwnd = None
         try:
-            for _ in range(50):
-                dialogs = []
-
-                @callback
-                def find(hwnd, _):
-                    pid = wintypes.DWORD()
-                    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-                    if pid.value == os.getpid() and text(hwnd) == '保存 AEP 工程文件夹':
-                        dialogs.append(hwnd)
-                    return True
-
-                user32.EnumWindows(find, 0)
-                if dialogs:
-                    hwnd = dialogs[0]
-                    if cancel:
-                        user32.PostMessageW(hwnd, 0x111, 2, 0)
-                        return
-                    edits = []
-
-                    @callback
-                    def find_edit(child, _):
-                        name = ctypes.create_unicode_buffer(256)
-                        user32.GetClassNameW(child, name, len(name))
-                        if name.value == 'Edit' and text(child) == 'Original Selection':
-                            edits.append(child)
-                        return True
-
-                    user32.EnumChildWindows(hwnd, find_edit, 0)
-                    if edits:
-                        value = ctypes.c_wchar_p('自定义 工程')
-                        user32.SendMessageW(edits[0], 0xC, 0, ctypes.cast(value, ctypes.c_void_p).value)
-                        user32.PostMessageW(hwnd, 0x111, 1, 0)
-                        return
-                time.sleep(.2)
-            raise AssertionError('Native Save As filename field not found')
-        except Exception as error:
-            errors.append(str(error))
-            for hwnd in dialogs:
-                user32.PostMessageW(hwnd, 0x111, 2, 0)
+            for _ in range(80):
+                matches = find_visible_dialogs(title, exclude=before)
+                if matches:
+                    save_hwnd = matches[0][0]
+                    break
+                time.sleep(0.1)
+            if not save_hwnd:
+                raise AssertionError(f'Save dialog {title!r} not found')
+            action(save_hwnd)
+        except Exception as exc:
+            errors.append(str(exc))
+            if save_hwnd:
+                prompt = find_confirm_dialog(save_hwnd)
+                if prompt:
+                    try:
+                        click_confirm_button(prompt, accept=False)
+                    except Exception:
+                        user32.PostMessageW(prompt, 0x0010, 0, 0)
+                user32.PostMessageW(save_hwnd, 0x0111, 2, 0)
 
     worker = threading.Thread(target=interact, daemon=True)
-    sys.argv = [str(script), 'Original Selection']
-    output = io.StringIO()
     worker.start()
-    with contextlib.redirect_stdout(output):
-        destination.main()
-    worker.join(12)
+    try:
+        stdout, stderr = proc.communicate(timeout=20)
+    except subprocess.TimeoutExpired:
+        subprocess.run(['taskkill', '/PID', str(proc.pid), '/T', '/F'],
+                       capture_output=True, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+        proc.wait(timeout=5)
+        worker.join(2)
+        raise AssertionError(f'Picker timed out (errors={errors})')
+    worker.join(5)
     assert not worker.is_alive()
     assert not errors, errors
-    result = json.loads(output.getvalue())['directory']
-    if cancel:
-        assert result is None, result
-    else:
-        assert Path(result).name == '自定义 工程', result
+    assert proc.returncode == 0, f'rc={proc.returncode} stderr={stderr}'
+    return json.loads(stdout.strip())['directory']
 
 
-run(False)
-run(True)
-print('PASS: real Windows Save As accepts a custom Unicode filename; cancel returns null')
+def wait_for_confirm(save_hwnd):
+    for _ in range(60):
+        prompt = find_confirm_dialog(save_hwnd)
+        if prompt:
+            time.sleep(0.25)
+            return prompt
+        time.sleep(0.1)
+    raise AssertionError('Native Confirm Save As prompt did not appear')
+
+
+shot_dir = None
+if '--screenshot-dir' in sys.argv:
+    idx = sys.argv.index('--screenshot-dir')
+    shot_dir = Path(sys.argv[idx + 1])
+    shot_dir.mkdir(parents=True, exist_ok=True)
+
+with tempfile.TemporaryDirectory(prefix='f2a-dest-test-') as tmp:
+    tmp_path = Path(tmp)
+
+    # 1. Custom Unicode filename via choose-destination.py
+    def rename_and_save(save_hwnd):
+        edit = find_child_edit(save_hwnd)
+        assert edit, 'Filename edit box not found'
+        val = ctypes.c_wchar_p('自定义 工程.aep')
+        user32.SendMessageW(edit, 0x000C, 0, ctypes.cast(val, ctypes.c_void_p).value)
+        user32.PostMessageW(save_hwnd, 0x0111, 1, 0)
+
+    env_aep = {**os.environ, 'PYTHONUTF8': '1', 'F2A_WEB_INITIAL_DIR': str(tmp_path)}
+    result = run_picker(
+        [sys.executable, str(py_script), 'Original Selection'],
+        env_aep, '保存 AEP 工程文件夹', rename_and_save)
+    assert Path(result).name == '自定义 工程.aep', result
+
+    # 2. Cancel returns null
+    def cancel_dialog(save_hwnd):
+        user32.PostMessageW(save_hwnd, 0x0111, 2, 0)
+
+    cancelled = run_picker(
+        [sys.executable, str(py_script), 'Original Selection'],
+        env_aep, '保存 AEP 工程文件夹', cancel_dialog)
+    assert cancelled is None, cancelled
+
+    # 3. Existing AEP folder triggers native Confirm Save As (Yes/No); No stays open so user can rename
+    existing_aep_dir = tmp_path / 'Existing_Card'
+    existing_aep_dir.mkdir()
+    (existing_aep_dir / 'Existing_Card.aep').write_text('OLD_AEP', encoding='utf-8')
+    aep_buttons = []
+
+    def decline_then_rename_aep(save_hwnd):
+        user32.PostMessageW(save_hwnd, 0x0111, 1, 0)
+        prompt = wait_for_confirm(save_hwnd)
+        if shot_dir:
+            capture_pair(save_hwnd, prompt, shot_dir / 'confirm-aep-overwrite.png')
+        aep_buttons.extend(click_confirm_button(prompt, accept=False))
+        time.sleep(0.35)
+        assert user32.IsWindowVisible(save_hwnd), 'Save dialog must stay open after clicking No'
+        edit = find_child_edit(save_hwnd)
+        val = ctypes.c_wchar_p('Existing_Card_v2.aep')
+        user32.SendMessageW(edit, 0x000C, 0, ctypes.cast(val, ctypes.c_void_p).value)
+        user32.PostMessageW(save_hwnd, 0x0111, 1, 0)
+
+    renamed = run_picker(
+        [sys.executable, str(py_script), 'Existing_Card'],
+        env_aep, '保存 AEP 工程文件夹', decline_then_rename_aep)
+    assert Path(renamed).name == 'Existing_Card_v2.aep', renamed
+    assert len(aep_buttons) == 2, aep_buttons
+
+    # 4. Existing AEP folder: clicking Yes confirms overwrite
+    def confirm_yes(save_hwnd):
+        user32.PostMessageW(save_hwnd, 0x0111, 1, 0)
+        prompt = wait_for_confirm(save_hwnd)
+        click_confirm_button(prompt, accept=True)
+
+    confirmed_aep = run_picker(
+        [sys.executable, str(py_script), 'Existing_Card'],
+        env_aep, '保存 AEP 工程文件夹', confirm_yes)
+    assert Path(confirmed_aep).name == 'Existing_Card.aep', confirmed_aep
+
+    # 5. Existing HTML folder triggers native Confirm Save As (Yes/No)
+    existing_web_dir = tmp_path / 'Landing_Page'
+    existing_web_dir.mkdir()
+    (existing_web_dir / 'index.html').write_text('<html>old</html>', encoding='utf-8')
+    env_web = {
+        **os.environ,
+        'F2A_WEB_INITIAL_DIR': str(tmp_path),
+        'F2A_WEB_INITIAL_NAME': 'Landing_Page.html',
+        'F2A_WEB_DIALOG_TITLE': '保存 HTML 前端页面文件夹',
+        'F2A_WEB_DIALOG_FILTER': 'HTML 页面文件夹 (*.html)|*.html',
+        'F2A_WEB_DEFAULT_EXT': 'html',
+        'F2A_WEB_EXPORT_KIND': 'web',
+    }
+    confirmed_web = run_picker(
+        [powershell, '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', str(ps_script)],
+        env_web, '保存 HTML 前端页面文件夹', confirm_yes)
+    assert Path(confirmed_web).name == 'Landing_Page.html', confirmed_web
+
+    # 6. Existing PSD file triggers Windows built-in SaveFileDialog OverwritePrompt (Yes/No)
+    existing_psd = tmp_path / 'Hero_Banner.psd'
+    existing_psd.write_text('OLD_PSD', encoding='utf-8')
+    env_psd = {
+        **os.environ,
+        'F2A_WEB_INITIAL_DIR': str(tmp_path),
+        'F2A_WEB_INITIAL_NAME': 'Hero_Banner.psd',
+        'F2A_WEB_DIALOG_TITLE': '保存 PSD 文件',
+        'F2A_WEB_DIALOG_FILTER': 'Photoshop 文件 (*.psd)|*.psd',
+        'F2A_WEB_DEFAULT_EXT': 'psd',
+        'F2A_WEB_EXPORT_KIND': 'psd',
+    }
+    psd_buttons = []
+
+    def confirm_psd_yes(save_hwnd):
+        user32.PostMessageW(save_hwnd, 0x0111, 1, 0)
+        prompt = wait_for_confirm(save_hwnd)
+        if shot_dir:
+            capture_pair(save_hwnd, prompt, shot_dir / 'confirm-psd-overwrite.png')
+        psd_buttons.extend(click_confirm_button(prompt, accept=True))
+
+    confirmed_psd = run_picker(
+        [powershell, '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', str(ps_script)],
+        env_psd, '保存 PSD 文件', confirm_psd_yes)
+    assert Path(confirmed_psd).name == 'Hero_Banner.psd', confirmed_psd
+    assert len(psd_buttons) == 2, psd_buttons
+
+print('PASS: real Windows Save As accepts Unicode name, cancels cleanly, and shows native Yes/No Confirm Save As prompt for existing AEP folders, HTML folders, and PSD files')

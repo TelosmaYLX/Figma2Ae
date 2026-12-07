@@ -30,6 +30,8 @@ async function choosePsdDestination(options = {}) {
       F2A_WEB_INITIAL_NAME: initialName,
       F2A_WEB_DIALOG_TITLE: '保存 PSD 文件',
       F2A_WEB_DIALOG_FILTER: 'Photoshop 文件 (*.psd)|*.psd',
+      F2A_WEB_DEFAULT_EXT: 'psd',
+      F2A_WEB_EXPORT_KIND: 'psd',
     },
   });
   return JSON.parse(stdout.trim()).directory;

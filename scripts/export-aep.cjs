@@ -19,7 +19,26 @@ function pythonPath(options = {}) {
 }
 
 async function chooseDestination(options = {}) {
-  const {stdout} = await run(pythonPath(options), [path.join(__dirname, 'aep/choose-destination.py'), options.name],
+  const initialName = outputName(options.name || 'Figma').replace(/\.aep$/i, '') + '.aep';
+  if (process.platform === 'win32') {
+    const powershell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+    const {stdout} = await run(powershell, [
+      '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass',
+      '-File', path.join(__dirname, 'web/choose-web-destination.ps1'),
+    ], {
+      windowsHide: true,
+      env: {
+        ...process.env,
+        F2A_WEB_INITIAL_NAME: initialName,
+        F2A_WEB_DIALOG_TITLE: '保存 AEP 工程文件夹',
+        F2A_WEB_DIALOG_FILTER: 'AEP 工程文件夹 (*.aep)|*.aep',
+        F2A_WEB_DEFAULT_EXT: 'aep',
+        F2A_WEB_EXPORT_KIND: 'aep',
+      },
+    });
+    return JSON.parse(stdout.trim()).directory;
+  }
+  const {stdout} = await run(pythonPath(options), [path.join(__dirname, 'aep/choose-destination.py'), initialName],
     {windowsHide: true, env: {...process.env, PYTHONUTF8: '1'}});
   return JSON.parse(stdout).directory;
 }
@@ -85,6 +104,21 @@ async function outputDirectory(parent, name) {
   }
 }
 
+async function resolveOutput(destination) {
+  const target = path.resolve(destination);
+  const parent = path.dirname(target);
+  const base = path.basename(target);
+  const baseLower = base.toLowerCase();
+  if (baseLower === path.basename(parent).toLowerCase() + '.aep' || baseLower === 'project.aep') {
+    try {
+      if ((await fs.stat(target)).isFile()) return {directory: parent, project: target, created: false};
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+  await fs.mkdir(parent, {recursive: true});
+  const {directory, created} = await outputDirectory(parent, base.replace(/\.aep$/i, ''));
+  return {directory, project: path.join(directory, path.basename(directory) + '.aep'), created};
+}
+
 async function publishAep(packet, destinationFor, options = {}) {
   const temporary = await fs.mkdtemp(path.join(path.resolve(options.tempRoot || os.tmpdir()), 'f2a-aep-'));
   try {
@@ -96,11 +130,7 @@ async function publishAep(packet, destinationFor, options = {}) {
     const destination = await destinationFor(outputName(packet.name));
     if (!destination) return {cancelled:true};
     options.signal?.throwIfAborted();
-    const target = path.resolve(destination);
-    const parent = path.dirname(target);
-    await fs.mkdir(parent, {recursive:true});
-    const {directory, created} = await outputDirectory(parent, path.basename(target).replace(/\.aep$/i, ''));
-    const project = path.join(directory, path.basename(directory) + '.aep');
+    const {directory, project, created} = await resolveOutput(destination);
     try {
       await fs.rm(path.join(directory, 'Assets'), {recursive:true, force:true});
       await fs.cp(temporary, directory, {recursive:true});

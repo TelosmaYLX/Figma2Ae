@@ -403,6 +403,9 @@ async function checkMaskedBlendsAndMinification() {
     assert.equal(dry.directory, 'Hero.psd');
     assert.equal(dry.title, '保存 PSD 文件');
     assert.equal(dry.filter, 'Photoshop 文件 (*.psd)|*.psd');
+    assert.equal(dry.defaultExt, 'psd');
+    assert.equal(dry.exportKind, 'psd');
+    assert.equal(dry.overwritePrompt, true);
     assert.equal(dry.topmostReady, true);
   }
 

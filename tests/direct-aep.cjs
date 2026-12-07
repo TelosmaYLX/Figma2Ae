@@ -81,7 +81,7 @@ async function check() {
   assert.equal(result.warnings.length,0,JSON.stringify(result.warnings));
   assert.deepEqual((await fs.readdir(directory)).sort(),['Assets','project.aep','report.json']);
   const parent=await fs.mkdtemp(path.join(output,'选择 位置-'));
-  const choices=[null,path.join(parent,'自定义 项目'),path.join(parent,'自定义 项目.aep')],opened=[],temporary=await fs.mkdtemp(path.join(output,'checks-'));
+  const choices=[null,path.join(parent,'自定义 项目'),path.join(parent,'自定义 项目.aep'),path.join(parent,'自定义 项目','自定义 项目.aep')],opened=[],temporary=await fs.mkdtemp(path.join(output,'checks-'));
   let pickerCalls=0,failOpen=false;
   const server=start({port:0,quiet:true,tempRoot:temporary,openDirectory:async directory=>{
     if(failOpen)throw new Error('Explorer failure');
@@ -156,6 +156,13 @@ async function check() {
     assert.equal((await fs.readdir(path.join(duplicate.directory,'Assets'))).length,2,'Stale assets are replaced');
     assert.equal(await fs.readFile(path.join(duplicate.directory,'notes.txt'),'utf8'),'keep');
     assert.deepEqual(await fs.readdir(parent),['自定义 项目'],'The named folder is overwritten instead of numbered');
+    const inPlace=await post({packet:{...named,duration:9}});
+    assert.equal(inPlace.status,200,await inPlace.clone().text());
+    const replacedInPlace=await inPlace.json();
+    assert.equal(replacedInPlace.directory,exported.directory);
+    assert.equal(replacedInPlace.project,exported.project);
+    assert.equal(JSON.parse(await fs.readFile(path.join(replacedInPlace.directory,'report.json'),'utf8')).duration,9);
+    assert.deepEqual(await fs.readdir(parent),['自定义 项目'],'Selecting the existing .aep inside the folder overwrites in place');
     const pickerError=await post({packet});assert.equal(pickerError.status,400);assert.match((await pickerError.json()).error,/Picker failed/);
     assert.deepEqual(await fs.readdir(temporary),[]);
     const bad=await fetch(base+'/export',{method:'POST',body:'{'});

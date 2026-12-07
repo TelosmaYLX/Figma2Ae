@@ -132,16 +132,40 @@ def main():
     if '--dry-run' in sys.argv[1:]:
         ready = _start_windows_topmost_promoter(title, start_thread=False) is not None or sys.platform != 'win32'
         name = next((arg for arg in sys.argv[1:] if arg != '--dry-run'), None)
-        print(json.dumps({'directory': name, 'title': title, 'topmostReady': ready}, ensure_ascii=False))
+        print(json.dumps({'directory': name, 'title': title, 'topmostReady': ready, 'overwritePrompt': True}, ensure_ascii=False))
         return
+    initial_name = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1] else 'Figma'
+    if not initial_name.lower().endswith('.aep'):
+        initial_name = initial_name + '.aep'
+    if sys.platform == 'win32':
+        import os
+        from pathlib import Path
+        import subprocess
+        ps_script = Path(__file__).resolve().parents[1] / 'web' / 'choose-web-destination.ps1'
+        if ps_script.is_file():
+            powershell = os.path.join(os.environ.get('SystemRoot', r'C:\Windows'), 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
+            env = {
+                **os.environ,
+                'F2A_WEB_INITIAL_NAME': initial_name,
+                'F2A_WEB_DIALOG_TITLE': title,
+                'F2A_WEB_DIALOG_FILTER': 'AEP 工程文件夹 (*.aep)|*.aep',
+                'F2A_WEB_DEFAULT_EXT': 'aep',
+                'F2A_WEB_EXPORT_KIND': 'aep',
+            }
+            creationflags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+            res = subprocess.run(
+                [powershell, '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass', '-File', str(ps_script)],
+                capture_output=True, text=True, check=True, env=env, creationflags=creationflags)
+            print(res.stdout.strip())
+            return
     root = tk.Tk()
     root.withdraw()
     root.attributes('-topmost', True)
     stop_event = _start_windows_topmost_promoter(title)
     try:
         directory = filedialog.asksaveasfilename(
-            parent=root, title=title, initialfile=sys.argv[1],
-            filetypes=[('AEP 工程文件夹', '*')], confirmoverwrite=False)
+            parent=root, title=title, initialfile=initial_name, defaultextension='.aep',
+            filetypes=[('AEP 工程文件夹', '*.aep')], confirmoverwrite=True)
         print(json.dumps({'directory': directory or None}, ensure_ascii=False))
     finally:
         if stop_event is not None:

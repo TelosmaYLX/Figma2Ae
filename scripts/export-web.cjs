@@ -24,12 +24,20 @@ async function outputDirectory(parent, name) {
 
 async function chooseWebDestination(options = {}) {
   const powershell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+  const initialName = outputName(options.name || 'Figma').replace(/\.html?$/i, '') + '.html';
   const {stdout} = await run(powershell, [
     '-NoProfile', '-NonInteractive', '-STA', '-ExecutionPolicy', 'Bypass',
     '-File', path.join(__dirname, 'web/choose-web-destination.ps1'),
   ], {
     windowsHide: true,
-    env: {...process.env, F2A_WEB_INITIAL_NAME: options.name || 'Figma'},
+    env: {
+      ...process.env,
+      F2A_WEB_INITIAL_NAME: initialName,
+      F2A_WEB_DIALOG_TITLE: '保存 HTML 前端页面文件夹',
+      F2A_WEB_DIALOG_FILTER: 'HTML 页面文件夹 (*.html)|*.html',
+      F2A_WEB_DEFAULT_EXT: 'html',
+      F2A_WEB_EXPORT_KIND: 'web',
+    },
   });
   return JSON.parse(stdout.trim()).directory;
 }
@@ -52,6 +60,19 @@ async function exportWeb(packet, directory, options = {}) {
   return writeWebBundle(packet, directory, options);
 }
 
+async function resolveOutput(destination) {
+  const target = path.resolve(destination);
+  const parent = path.dirname(target);
+  const base = path.basename(target);
+  if (base.toLowerCase() === 'index.html') {
+    try {
+      if ((await fs.stat(target)).isFile()) return {directory: parent, created: false};
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+  await fs.mkdir(parent, {recursive: true});
+  return outputDirectory(parent, base.replace(/\.html?$/i, ''));
+}
+
 async function publishWeb(packet, destinationFor, options = {}) {
   const temporary = await fs.mkdtemp(path.join(path.resolve(options.tempRoot || os.tmpdir()), 'f2a-web-'));
   try {
@@ -63,10 +84,7 @@ async function publishWeb(packet, destinationFor, options = {}) {
     const destination = await destinationFor(outputName(packet.name));
     if (!destination) return {cancelled: true};
     options.signal?.throwIfAborted();
-    const target = path.resolve(destination);
-    const parent = path.dirname(target);
-    await fs.mkdir(parent, {recursive: true});
-    const {directory, created} = await outputDirectory(parent, path.basename(target).replace(/\.html?$/i, ''));
+    const {directory, created} = await resolveOutput(destination);
     try {
       await fs.rm(path.join(directory, 'assets'), {recursive: true, force: true});
       await fs.cp(temporary, directory, {recursive: true});
