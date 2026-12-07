@@ -130,36 +130,43 @@ using System.Runtime.InteropServices;
 public static class ShotCap {
     [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
+    [DllImport("dwmapi.dll")] public static extern int DwmGetWindowAttribute(IntPtr h, int attr, out RECT r, int size);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr hdc, uint flags);
-    [DllImport("user32.dll")] public static extern IntPtr GetWindowDpiAwarenessContext(IntPtr h);
     [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr ctx);
-    private static Bitmap CaptureTight(IntPtr hwnd, out RECT rect) {
-        GetWindowRect(hwnd, out rect);
-        int w = Math.Max(1, rect.Right - rect.Left);
-        int h = Math.Max(1, rect.Bottom - rect.Top);
-        var raw = new Bitmap(w, h, PixelFormat.Format32bppArgb);
-        using (var g = Graphics.FromImage(raw)) {
-            IntPtr hdc = g.GetHdc();
-            try { if (!PrintWindow(hwnd, hdc, 2)) PrintWindow(hwnd, hdc, 0); }
-            finally { g.ReleaseHdc(hdc); }
+    private static Bitmap CaptureCropped(IntPtr hwnd, out RECT frame) {
+        RECT win;
+        GetWindowRect(hwnd, out win);
+        if (DwmGetWindowAttribute(hwnd, 9, out frame, Marshal.SizeOf(typeof(RECT))) != 0) frame = win;
+        int w = Math.Max(1, win.Right - win.Left);
+        int h = Math.Max(1, win.Bottom - win.Top);
+        using (var raw = new Bitmap(w, h, PixelFormat.Format32bppArgb)) {
+            using (var g = Graphics.FromImage(raw)) {
+                IntPtr hdc = g.GetHdc();
+                try { if (!PrintWindow(hwnd, hdc, 2)) PrintWindow(hwnd, hdc, 0); }
+                finally { g.ReleaseHdc(hdc); }
+            }
+            int cx = Math.Max(0, frame.Left - win.Left);
+            int cy = Math.Max(0, frame.Top - win.Top);
+            int cw = Math.Min(w - cx, Math.Max(1, frame.Right - frame.Left));
+            int ch = Math.Min(h - cy, Math.Max(1, frame.Bottom - frame.Top));
+            return raw.Clone(new Rectangle(cx, cy, cw, ch), PixelFormat.Format32bppArgb);
         }
-        return raw;
     }
     public static void Save(IntPtr bg, IntPtr fg, string path) {
-        IntPtr prev = SetThreadDpiAwarenessContext(GetWindowDpiAwarenessContext(bg));
+        IntPtr prev = SetThreadDpiAwarenessContext(new IntPtr(-4));
         try {
-            RECT r1, r2;
-            using (var b1 = CaptureTight(bg, out r1))
-            using (var b2 = CaptureTight(fg, out r2)) {
-                int left = Math.Min(r1.Left, r2.Left);
-                int top = Math.Min(r1.Top, r2.Top);
-                int right = Math.Max(r1.Right, r2.Right);
-                int bottom = Math.Max(r1.Bottom, r2.Bottom);
+            RECT f1, f2;
+            using (var b1 = CaptureCropped(bg, out f1))
+            using (var b2 = CaptureCropped(fg, out f2)) {
+                int left = Math.Min(f1.Left, f2.Left);
+                int top = Math.Min(f1.Top, f2.Top);
+                int right = Math.Max(f1.Right, f2.Right);
+                int bottom = Math.Max(f1.Bottom, f2.Bottom);
                 using (var canvas = new Bitmap(Math.Max(1, right - left), Math.Max(1, bottom - top), PixelFormat.Format32bppArgb))
                 using (var g = Graphics.FromImage(canvas)) {
                     g.Clear(Color.FromArgb(24, 24, 24));
-                    g.DrawImageUnscaled(b1, r1.Left - left, r1.Top - top);
-                    g.DrawImageUnscaled(b2, r2.Left - left, r2.Top - top);
+                    g.DrawImageUnscaled(b1, f1.Left - left, f1.Top - top);
+                    g.DrawImageUnscaled(b2, f2.Left - left, f2.Top - top);
                     canvas.Save(path, ImageFormat.Png);
                 }
             }
@@ -196,6 +203,12 @@ def run_picker(cmd, env, title, action):
                 time.sleep(0.1)
             if not save_hwnd:
                 raise AssertionError(f'Save dialog {title!r} not found')
+            for _ in range(40):
+                edit = find_child_edit(save_hwnd)
+                if edit and text(edit):
+                    break
+                time.sleep(0.05)
+            time.sleep(0.25)
             action(save_hwnd)
         except Exception as exc:
             errors.append(str(exc))
@@ -220,7 +233,7 @@ def run_picker(cmd, env, title, action):
         raise AssertionError(f'Picker timed out (errors={errors})')
     worker.join(5)
     assert not worker.is_alive()
-    assert not errors, errors
+    assert not errors, f'errors={errors} rc={proc.returncode} stdout={stdout!r} stderr={stderr!r}'
     assert proc.returncode == 0, f'rc={proc.returncode} stderr={stderr}'
     return json.loads(stdout.strip())['directory']
 
