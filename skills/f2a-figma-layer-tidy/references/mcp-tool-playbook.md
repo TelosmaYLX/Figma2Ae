@@ -54,7 +54,7 @@ python "<SKILL_DIR>/scripts/analyze_tree.py" "<dir>/tree.json" > "<dir>/diagnosi
   ```powershell
   python "<SKILL_DIR>/scripts/analyze_tree.py" "<dir>/tree.json" --changed-bbox "x1,y1,x2,y2"
   ```
-- **主要输出段**：`summary`、`offscreen_blocks`、`hidden_nodes`（`safe_to_delete` / `mask_source_protected` / `mask_scope_protected`）、`expandable_containers` / `single_child_wrappers` / `autolayout_wrappers`、`redundant_clips`、`naming_audit`（仅检查有效可见层，自动跳过隐藏层与 `*` 组内部）、`aep_risks`（含容器级 `BACKGROUND_BLUR` 在内的 `container_raster_traps`、`background_blurs`、`editable_image_grades`、`multi_image_fills`、`mixed_radius_clips`、`mask_scopes`）、`effect_candidates`。
+- **主要输出段**：`summary`、`offscreen_blocks`、`hidden_nodes`（`safe_to_delete` / `mask_source_protected` / `mask_scope_protected`）、`expandable_containers` / `single_child_wrappers` / `autolayout_wrappers`、`redundant_clips`、`naming_audit`（仅检查有效可见层，自动跳过隐藏层与 `*` 组内部）、`aep_risks`（`container_raster_traps` 含 `throwsOnContainer`/`throwsInDirectAep`、`starred_backdrop_blends`、`unnecessary_stars`、`background_blurs`、`editable_image_grades`、`multi_image_fills`、`mixed_radius_clips`、`mask_scopes`）、`effect_candidates`。
 - **注意**：`get_design_context` 不返回 `locked` 字段；若某透明容器已锁定，`expand_containers` 运行时会自动跳过。
 
 ### 2.3 像素零差异对比（`compare_pixels.py`）
@@ -88,7 +88,7 @@ python "<SKILL_DIR>/scripts/compare_pixels.py" "<dir>/before.png" "<dir>/after.p
 5. **`ungroup_nodes`**：解散指定 `GROUP`（全局拆空壳优先用 `expand_containers`）。
 6. **`reorder_nodes`**：调整同父级 Z 序（`0` = 最底层），严禁改变有像素交集图层的相对遮挡。
 7. **`set_clips_content`**：仅对 `redundant_clips` 关闭裁剪，有真实溢出的 Frame 严禁关闭。
-8. **`batch_rename_nodes`**：阶段 4 一次性完成全中文规范改名、混合模式后缀补齐与误标 `*` 清理。
+8. **`batch_rename_nodes`**：阶段 4 一次性完成全中文规范改名、混合模式后缀补齐与冗余/误标 `*` 清理。
 9. **`set_visible` / `set_locked`**：批量显隐或锁定静态参考底图。
 
 ### 4.2 `batch` 批处理规范与常用模板
@@ -96,11 +96,11 @@ python "<SKILL_DIR>/scripts/compare_pixels.py" "<dir>/before.png" "<dir>/after.p
 - `F2A_BATCH_COMMANDS` 已包含全部图层整理写命令、上游写命令与全部 Figwright 写命令（`delete_nodes`、`set_effects`、`set_fills`、`set_strokes`、`set_layout_mode`、`set_layout_props`、`flatten_nodes`、`outline_stroke` 等），支持 `"$N"` 引用前序新建节点 ID。
 - **无自动回滚（`rolledBack: false`）**：按阶段分批执行，每个高风险结构阶段后立刻跑一次像素快检。
 
-**模板 1 — 1 次 `batch` 抽离容器复杂背景（策略 B）**：
+**模板 1 — 1 次 `batch` 抽离容器复杂背景为普通叶子底框（策略 B，不标 `*`）**：
 ```json
 {
   "ops": [
-    { "tool": "create_rectangle", "params": { "x": 0, "y": 0, "width": 320, "height": 180, "name": "*卡片_底框", "parentId": "<containerId>" } },
+    { "tool": "create_rectangle", "params": { "x": 0, "y": 0, "width": 320, "height": 180, "name": "卡片_底框", "parentId": "<containerId>" } },
     { "tool": "set_corner_radius", "params": { "nodeId": "$0", "radius": 16 } },
     { "tool": "set_fills", "params": { "nodeId": "$0", "fills": ["<原容器 fills>"] } },
     { "tool": "set_effects", "params": { "nodeId": "$0", "effects": ["<原容器 effects>"] } },
@@ -110,7 +110,7 @@ python "<SKILL_DIR>/scripts/compare_pixels.py" "<dir>/before.png" "<dir>/after.p
   ]
 }
 ```
-*(若原容器是 Auto Layout，先 `set_layout_mode(NONE)` 或给 `$0` 设 `set_layout_props({ layoutPositioning: "ABSOLUTE" })`。)*
+*(抽离出的底层矩形为单层叶子，F2A 导出器自动处理，**严禁加 `*` 前缀**——不加 `*` 还能在开启 `preserveBackgroundBlur` 时保留原生背景模糊。若原容器是 Auto Layout，先 `set_layout_mode(NONE)` 或给 `$0` 设 `set_layout_props({ layoutPositioning: "ABSOLUTE" })`。)*
 
 **模板 2 — Auto Layout 冻结拆壳 + 清理冗余裁剪 + 一键展开**：
 ```json

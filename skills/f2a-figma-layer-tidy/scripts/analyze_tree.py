@@ -20,10 +20,11 @@ Reports:
     (including `%`), reserved F2A suffixes, overlong names, duplicate visible siblings,
     and missing blend-mode Chinese suffixes
   - Actionable AEP compatibility risks: multi-image fills, mixed-radius clips,
-    container raster traps (including container `BACKGROUND_BLUR`, which swallows
-    children under F2A's default `preserveBackgroundBlur: false`), starred pass-through
-    groups with backdrop-dependent blends (`starred_backdrop_blends`), background blur
-    details, editable image grades, unisolated mask scopes, and redundant clips
+    container raster traps (distinguishing `throwsOnContainer` / `throwsInDirectAep`
+    from auto-rasterized container effects so static containers don't get unnecessary `*`),
+    starred pass-through groups with backdrop-dependent blends (`starred_backdrop_blends`),
+    unnecessary `*` markings that F2A exporter already handles (`unnecessary_stars`),
+    background blur details, editable image grades, unisolated mask scopes, and redundant clips
   - Zero-contribution effect candidates (hidden fast-remove, batch-verifiable
     candidates, and `unsafe_skip` for shared effect styles, PROGRESSIVE blurs, and
     unsupported `set_effects` types)
@@ -75,14 +76,18 @@ UNSUPPORTED_PAINTS = {
     "VIDEO": "视频",
     "SHADER": "着色器",
 }
-RASTER_EFFECTS = {
-    "INNER_SHADOW": "内阴影",
-    "LAYER_BLUR": "图层模糊",
+CONTAINER_THROWING_EFFECTS = {
     "GLASS": "玻璃",
     "NOISE": "噪点",
     "TEXTURE": "纹理",
     "SHADER": "着色器",
 }
+RASTER_EFFECTS = {
+    "INNER_SHADOW": "内阴影",
+    "LAYER_BLUR": "图层模糊",
+    **CONTAINER_THROWING_EFFECTS,
+}
+AEP_UNSUPPORTED_BLENDS = {"PLUS_DARKER", "PLUS_LIGHTER"}
 SET_EFFECTS_SUPPORTED = {"DROP_SHADOW", "INNER_SHADOW", "LAYER_BLUR", "BACKGROUND_BLUR"}
 BLEND_CN = {
     "DARKEN": "变暗",
@@ -267,6 +272,60 @@ def starred_backdrop_blend_info(
             for _, m, bm in blend_atoms[:8]
         ],
     }
+
+
+def starred_exporter_blockers(
+    node: dict[str, Any],
+    styles: dict[str, Any],
+) -> list[str]:
+    """Return genuine F2A exporter blockers inside a `*`-marked node/subtree.
+
+    Anything NOT in this list (single-leaf effects/paints/crops/TEXT_PATH, normal vectors,
+    single images/TILE/grading, blends/mergeBlends, native/independent masks, and static
+    containers with INNER_SHADOW/LAYER_BLUR/BACKGROUND_BLUR) is already handled by F2A's
+    exporter without requiring a `*` prefix.
+    """
+    blockers: list[str] = []
+
+    def record(msg: str) -> None:
+        if msg not in blockers:
+            blockers.append(msg)
+
+    def walk(n: dict[str, Any]) -> None:
+        if not is_visible(n):
+            return
+        ntype = str(n.get("type", ""))
+        v_fills = visible_list(resolve_field(n, "fill", "fills", styles))
+        v_strokes = visible_list(resolve_field(n, "stroke", "strokes", styles))
+        v_effects = visible_list(resolve_field(n, "effect", "effects", styles))
+
+        img_fills = [p for p in v_fills if p.get("type") == "IMAGE"]
+        if len(img_fills) >= 2:
+            record("单节点含多张可见图片填充（collectImages 仅读取首张，优先拆为多节点）")
+
+        if node_blend(n) in AEP_UNSUPPORTED_BLENDS or any(
+            p.get("blendMode") in AEP_UNSUPPORTED_BLENDS for p in v_fills + v_strokes
+        ):
+            record("含 AEP 不支持的 PLUS_DARKER/PLUS_LIGHTER 混合模式")
+
+        if ntype in CONTAINER_TYPES:
+            for p in v_fills + v_strokes:
+                pt = p.get("type")
+                if pt in UNSUPPORTED_PAINTS:
+                    record(f"容器自身含不支持的{UNSUPPORTED_PAINTS[pt]}填充/描边（优先抽离为普通叶子底框）")
+            for e in v_effects:
+                et = e.get("type")
+                if et in CONTAINER_THROWING_EFFECTS:
+                    record(f"容器含 {CONTAINER_THROWING_EFFECTS[et]} 效果（实时 AE/Web 会对容器报错；能抽离背景则抽离为普通叶子底框）")
+            if n.get("clipsContent") is True and has_mixed_radii(n):
+                record("容器含混合圆角裁剪（AEP 仅取 topLeftRadius，优先改用独立圆角遮罩）")
+
+        if ntype != "BOOLEAN_OPERATION":
+            for c in n.get("children") or []:
+                walk(c)
+
+    walk(node)
+    return blockers
 
 
 def resolve_field(
@@ -658,10 +717,12 @@ def analyze(
         "mixed_radius_clips": [],
         "container_raster_traps": [],
         "starred_backdrop_blends": [],
+        "unnecessary_stars": [],
         "background_blurs": [],
         "editable_image_grades": [],
         "mask_scopes": [],
     }
+    pending_unnecessary_stars: list[dict[str, Any]] = []
     effect_candidates: dict[str, list[dict[str, Any]]] = {
         "hidden_effects_fast_remove": [],
         "verify_candidates": [],
@@ -763,10 +824,43 @@ def analyze(
                         **sb_info,
                         "suggestion": (
                             "带 * 的透明穿透组内部无前置 NORMAL 底图，首层绘制即为外部混合模式："
-                            "建议去掉 * 改为常规穿透组（或仅在内部补齐自闭环底图后再标 *），"
+                            "建议去掉 * 改为常规穿透组（F2A 导出器原生支持穿透混合与遮罩），"
                             "避免多混合模式拆出多余 pass 或误锁混合边界"
                         ),
                     })
+                else:
+                    blockers = starred_exporter_blockers(node, styles)
+                    if not blockers:
+                        is_container_node = ntype in CONTAINER_TYPES
+                        has_bg_blur = any(e.get("type") == "BACKGROUND_BLUR" for e in v_effects)
+                        has_auto_fx = any(
+                            e.get("type") in ("INNER_SHADOW", "LAYER_BLUR", "BACKGROUND_BLUR")
+                            for e in v_effects
+                        )
+                        if not is_container_node:
+                            reason = "单层叶子由 F2A 导出器原生导出或自动转图处理（含复杂效果、特殊渐变、倾斜裁剪与路径文字），无需标 *"
+                            if has_bg_blur:
+                                reason += "；标 * 还会阻断 preserveBackgroundBlur 原生背景模糊"
+                            suggestion = "去掉 * 前缀，保留普通叶子名称"
+                        else:
+                            reason = (
+                                "该容器仅含 F2A 导出器可自动处理的容器模糊/内阴影且无导出报错项，无需标 *"
+                                if has_auto_fx
+                                else "F2A 导出器可直接原生导出或自动处理该容器（含矢量、混合模式、遮罩与叶子效果），无导出报错项，无需标 *"
+                            )
+                            suggestion = "去掉 * 前缀，交由 F2A 导出器原生/自动处理（仅在用户明确要求整组合图时保留）"
+                        entry: dict[str, Any] = {
+                            "id": nid,
+                            "name": name,
+                            "type": ntype,
+                            "depth": depth,
+                            "kind": "container" if is_container_node else "leaf",
+                            "reason": reason,
+                            "suggestion": suggestion,
+                        }
+                        if is_container_node:
+                            entry["hasContainerAutoRasterEffect"] = has_auto_fx
+                        pending_unnecessary_stars.append(entry)
             if root_prefix(node):
                 naming_audit["root_marked"].append({"id": nid, "name": name, "type": ntype})
             if ILLEGAL_CHAR_RE.search(name) or name.endswith((" ", ".")):
@@ -847,6 +941,7 @@ def analyze(
         opaque_self = has_opaque_fill(v_fills)
 
         unsupported_paints = [UNSUPPORTED_PAINTS[p["type"]] for p in v_fills + v_strokes if p.get("type") in UNSUPPORTED_PAINTS]
+        container_throwing_fx = [CONTAINER_THROWING_EFFECTS[e["type"]] for e in v_effects if e.get("type") in CONTAINER_THROWING_EFFECTS]
         raster_fx_names = [RASTER_EFFECTS[e["type"]] for e in v_effects if e.get("type") in RASTER_EFFECTS]
         bg_blurs = [e for e in v_effects if e.get("type") == "BACKGROUND_BLUR"]
 
@@ -854,14 +949,30 @@ def analyze(
         trap_reasons = unsupported_paints + raster_fx_names
         if bg_blurs:
             trap_reasons = trap_reasons + ["背景模糊（默认导出会吞并子层）"]
-        if ntype in CONTAINER_TYPES and visible_children and trap_reasons and not child_under_star and not eff_hidden:
+        throws_in_direct_aep = bool(unsupported_paints)
+        throws_on_container = bool(unsupported_paints or container_throwing_fx)
+        if (
+            ntype in CONTAINER_TYPES
+            and ((visible_children and trap_reasons) or throws_on_container)
+            and not child_under_star
+            and not eff_hidden
+        ):
+            suggestion = (
+                "容器级不支持属性（F2A 容器分支可能报错）：优先抽离容器自身背景为底层普通叶子底框（不标 *，F2A 自动处理）；"
+                "仅当效果/填充无法抽离且该容器纯静态时才标 * 兜底"
+                if throws_on_container
+                else "默认 AEP 导出会自动将该容器整组转图并吞并子层：若含可动前景请抽离底层普通叶子底框（不标 *，F2A 自动处理且兼容 preserveBackgroundBlur）；"
+                "若为纯静态无前景容器，F2A 导出器已能自动处理，无需标 *"
+            )
             aep_risks["container_raster_traps"].append({
                 "id": nid,
                 "name": name,
                 "type": ntype,
                 "reasons": trap_reasons,
                 "childCount": len(visible_children),
-                "suggestion": "容器级不可导效果会连带栅格化全部子层：含可动前景则抽离底层 *底框，纯静态组则直接标 *",
+                "throwsOnContainer": throws_on_container,
+                "throwsInDirectAep": throws_in_direct_aep,
+                "suggestion": suggestion,
             })
 
         if bg_blurs and not child_under_star and not eff_hidden:
@@ -1064,6 +1175,12 @@ def analyze(
         }
 
     first_pass(root, None, 0, 0.0, 0.0, root_viewport, False, False, False, False)
+
+    for entry in pending_unnecessary_stars:
+        meta = node_meta.get(entry["id"])
+        if meta and entry["kind"] == "container":
+            entry["subtreeNodeCount"] = meta["subtreeSize"]
+        aep_risks["unnecessary_stars"].append(entry)
 
     # Top-down offscreen whole-block detection
     offscreen_blocks: dict[str, list[dict[str, Any]]] = {
