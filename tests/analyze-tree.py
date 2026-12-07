@@ -162,6 +162,50 @@ def sample_tree() -> dict:
                             {"id": "1:71", "name": "按钮文案", "type": "TEXT", "x": 40, "y": 18, "width": 160, "height": 28}
                         ],
                     },
+                    # 8) Visible-area ordinary hidden block -> hidden_nodes.safe_to_delete
+                    {
+                        "id": "1:80",
+                        "name": "可见区隐藏状态层",
+                        "type": "GROUP",
+                        "visible": False,
+                        "x": 100,
+                        "y": 100,
+                        "width": 120,
+                        "height": 40,
+                        "children": [
+                            {"id": "1:81", "name": "禁用态底框", "type": "RECTANGLE", "x": 0, "y": 0, "width": 120, "height": 40}
+                        ],
+                    },
+                    # 9) Hidden container whose subtree contains a mask -> hidden_nodes.mask_protected
+                    {
+                        "id": "1:82",
+                        "name": "隐藏蒙版组",
+                        "type": "GROUP",
+                        "visible": False,
+                        "x": 100,
+                        "y": 160,
+                        "width": 120,
+                        "height": 60,
+                        "children": [
+                            {"id": "1:83", "name": "内部遮罩", "type": "RECTANGLE", "isMask": True, "x": 0, "y": 0, "width": 120, "height": 60},
+                            {"id": "1:84", "name": "被罩图", "type": "RECTANGLE", "x": 0, "y": 0, "width": 120, "height": 60},
+                        ],
+                    },
+                    # 10) Mask group with a hidden mask sibling and a hidden masked child -> both mask_protected
+                    {
+                        "id": "1:90",
+                        "name": "主视觉_遮罩组",
+                        "type": "GROUP",
+                        "x": 300,
+                        "y": 100,
+                        "width": 200,
+                        "height": 200,
+                        "children": [
+                            {"id": "1:91", "name": "主遮罩", "type": "RECTANGLE", "isMask": True, "x": 0, "y": 0, "width": 200, "height": 200},
+                            {"id": "1:92", "name": "隐藏被罩图层", "type": "RECTANGLE", "visible": False, "x": 10, "y": 10, "width": 100, "height": 100},
+                            {"id": "1:93", "name": "隐藏蒙版节点", "type": "RECTANGLE", "isMask": True, "visible": False, "x": 0, "y": 0, "width": 200, "height": 200},
+                        ],
+                    },
                 ],
             }
         ]
@@ -215,11 +259,16 @@ def main() -> None:
     assert ("1:60", "BACKGROUND_BLUR") in skip_reasons and "PROGRESSIVE" in skip_reasons[("1:60", "BACKGROUND_BLUR")]
     assert ("1:61", "DROP_SHADOW") in skip_reasons and "style" in skip_reasons[("1:61", "DROP_SHADOW")]
 
+    # Hidden layer detection: ordinary hidden layers delete, mask-related hidden layers protected
+    hn = report["hidden_nodes"]
+    assert [x["id"] for x in hn["safe_to_delete"]] == ["1:80"], f"Expected only 1:80 auto-deletable hidden, got {hn['safe_to_delete']}"
+    assert {x["id"] for x in hn["mask_protected"]} == {"1:82", "1:92", "1:93"}, f"Unexpected mask_protected: {hn['mask_protected']}"
+
     # changed_bbox spatial lookup
     hit_ids = {x["id"] for x in report["changed_bbox_hits"]}
     assert "1:60" in hit_ids and "1:61" in hit_ids and "1:70" not in hit_ids
 
-    print("PASS: analyze_tree.py offscreen/shadow-bleed, _canExpand/* guard, Auto Layout wrappers, Chinese naming audit, AEP risks, progressive-blur/style effect safety, and changed_bbox lookup")
+    print("PASS: analyze_tree.py offscreen/shadow-bleed, hidden/mask-protected, _canExpand/* guard, Auto Layout wrappers, Chinese naming audit, AEP risks, progressive-blur/style effect safety, and changed_bbox lookup")
 
 
 if __name__ == "__main__":

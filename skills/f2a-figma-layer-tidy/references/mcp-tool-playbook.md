@@ -60,6 +60,7 @@ python "<SKILL_DIR>/scripts/analyze_tree.py" "<dir>/tree.json" > "<dir>/diagnosi
   python "<SKILL_DIR>/scripts/analyze_tree.py" "<dir>/tree.json" --changed-bbox "x1,y1,x2,y2"
   ```
   1 秒列出渲染框与差异区域相交的全部节点，用于零贡献效果整批验证失败后的快速二分定位，以及像素漂移根因排查。
+- **隐藏图层与屏外块一键输出**：`diagnosis.json` 会直接给出 `offscreen_blocks.safe_to_delete` 与 `hidden_nodes.safe_to_delete`（可直接合入同一次 `delete_nodes` 整批清除），同时自动将存在蒙版关系的隐藏图层隔离进 `hidden_nodes.mask_protected` 防止误删。
 
 ### 2.3 确定性像素校验（`compare_pixels.py`）
 ```powershell

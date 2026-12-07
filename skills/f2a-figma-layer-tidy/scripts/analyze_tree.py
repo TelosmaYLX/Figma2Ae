@@ -4,6 +4,8 @@ Consumes JSON exported by F2A MCP `get_design_context(detail="full")` (or `get_n
 and reports:
   - Offscreen subtrees (respecting clip chains, shadows/blurs, OUTSIDE strokes,
     unclipped descendant overflow, and rotated/flipped bounding boxes)
+  - Hidden layers (`visible: false`): auto-deletable whole blocks vs mask-related
+    hidden nodes (`mask_protected`, never auto-deleted)
   - Expandable transparent containers (matching F2A `code.js` `_canExpand` + `*` guard)
     and Auto Layout pure-layout wrappers
   - Chinese naming audit (auto-generated names, `*`/`[root]` markers, illegal Windows/AE
@@ -802,6 +804,10 @@ def analyze(root: dict[str, Any], changed_bbox: Rect | None = None, max_name_len
             "parentAutoLayout": bool(parent and is_auto_layout(parent)),
             "inMaskScope": in_mask_scope,
             "isMask": node.get("isMask") is True,
+            "subtreeHasMask": (node.get("isMask") is True) or any(
+                node_meta[str(c.get("id", ""))]["subtreeHasMask"] for c in children
+            ),
+            "parentHasMask": bool(parent and any(s.get("isMask") is True for s in (parent.get("children") or []))),
             "visible": vis,
             "nonIdentity": non_identity,
             "effClip": eff_clip,
@@ -868,6 +874,45 @@ def analyze(root: dict[str, Any], changed_bbox: Rect | None = None, max_name_len
         single_child_wrappers = [x for x in single_child_wrappers if x["id"] not in offscreen_subtree_ids]
         autolayout_wrappers = [x for x in autolayout_wrappers if x["id"] not in offscreen_subtree_ids]
 
+    # Top-down hidden layer classification (skipping subtrees already slated for offscreen deletion).
+    # Any hidden layer involved in a mask relationship (isMask itself, subtree contains a mask, or
+    # sits inside a mask scope / sibling mask chain) is protected from automatic deletion.
+    hidden_nodes: dict[str, list[dict[str, Any]]] = {
+        "safe_to_delete": [],
+        "mask_protected": [],
+    }
+
+    def find_hidden(node: dict[str, Any]) -> None:
+        nid = str(node.get("id", ""))
+        if nid in offscreen_subtree_ids:
+            return
+        meta = node_meta[nid]
+        if meta["parentId"] is not None and not meta["visible"]:
+            reasons: list[str] = []
+            if meta["isMask"]:
+                reasons.append("自身为蒙版节点（isMask: true）")
+            elif meta["subtreeHasMask"]:
+                reasons.append("子树内包含蒙版节点")
+            if meta["inMaskScope"] or meta["parentHasMask"]:
+                reasons.append("所在同级存在蒙版作用域关系")
+            entry = {
+                "id": nid,
+                "name": meta["name"],
+                "type": meta["type"],
+                "parentId": meta["parentId"],
+                "subtreeNodeCount": meta["subtreeSize"],
+            }
+            if reasons:
+                entry["reasons"] = reasons
+                hidden_nodes["mask_protected"].append(entry)
+            else:
+                hidden_nodes["safe_to_delete"].append(entry)
+            return  # Whole hidden subtree handled as one unit.
+        for c in children_map.get(nid, []):
+            find_hidden(c)
+
+    find_hidden(root)
+
     changed_bbox_hits: list[dict[str, Any]] = []
     if changed_bbox is not None:
         for nid, meta in node_meta.items():
@@ -886,6 +931,7 @@ def analyze(root: dict[str, Any], changed_bbox: Rect | None = None, max_name_len
     return {
         "summary": summary,
         "offscreen_blocks": offscreen_blocks,
+        "hidden_nodes": hidden_nodes,
         "expandable_containers": expandable_containers,
         "single_child_wrappers": single_child_wrappers,
         "autolayout_wrappers": autolayout_wrappers,

@@ -1,6 +1,6 @@
 ---
 name: f2a-figma-layer-tidy
-description: "基于 F2A 最新 `.aep` 导出规则与动效师工作流的 Figma 图层整理技能。使用 F2A MCP 批处理（`batch`、`expand_containers`、`detach_instances`）与本地树诊断脚本（`analyze_tree.py`），对选中画框执行高速非破坏性梳理：统一全中文语义规范命名（含混合模式全角括号后缀、同级防重名、非法字符与保留后缀避让）、2–3 层动效板块化层级编排、Auto Layout 冻结拆壳、单图层嵌套预合成协同、可编辑背景模糊/图片调色按交付目标精准保留、不可导复杂效果最小化局部隔离（`*` 标记）、屏外整块与零贡献效果批量验证清理；动手前 1 次 `batch` 复制整画框为隐藏备份，结构性决策自主判断，整理后强制执行像素级零差异门禁（`max_abs_diff == 0`），通过后再删除备份并清理全部临时文件。触发场景：整理 Figma 图层准备导出 AE/AEP、优化 F2A 导出结构、规范中文图层命名与预合成层级、批量展开冗余套娃与 Auto Layout 壳、排查特效/混合模式/蒙版合并范围、清理屏外冗余与零贡献效果、整理前后像素一致性校验。"
+description: "基于 F2A 最新 `.aep` 导出规则与动效师工作流的 Figma 图层整理技能。使用 F2A MCP 批处理（`batch`、`expand_containers`、`detach_instances`）与本地树诊断脚本（`analyze_tree.py`），对选中画框执行高速非破坏性梳理：统一全中文语义规范命名（含混合模式全角括号后缀、同级防重名、非法字符与保留后缀避让）、2–3 层动效板块化层级编排、Auto Layout 冻结拆壳、单图层嵌套预合成协同、可编辑背景模糊/图片调色按交付目标精准保留、不可导复杂效果最小化局部隔离（`*` 标记）、屏外整块与无蒙版关系的隐藏图层直接自动删除、零贡献效果批量验证清理；动手前 1 次 `batch` 复制整画框为隐藏备份，结构性决策自主判断，整理后强制执行像素级零差异门禁（`max_abs_diff == 0`），通过后再删除备份并清理全部临时文件。触发场景：整理 Figma 图层准备导出 AE/AEP、优化 F2A 导出结构、规范中文图层命名与预合成层级、批量展开冗余套娃与 Auto Layout 壳、排查特效/混合模式/蒙版合并范围、清理屏外冗余/隐藏图层与零贡献效果、整理前后像素一致性校验。"
 ---
 
 # F2A Figma 图层整理（面向 AEP 导出与动效师工作流）
@@ -15,7 +15,7 @@ description: "基于 F2A 最新 `.aep` 导出规则与动效师工作流的 Figm
 2. **保留图层优先，最小化合并**：凡是 F2A `.aep` 可原生导出或动效师需要独立做关键帧动画的元素（独立卡片、按钮、图标、文字、角色部件、背景元素、独立 `DROP_SHADOW` 层，以及 AE 交付下满足原生条件的 `BACKGROUND_BLUR` 与图片调色层），**禁止合并**。
 3. **仅在最小必要范围内合并复杂效果**：对于无法在目标交付模式下原生还原的复杂效果（如 `GLASS`、`INNER_SHADOW`、`LAYER_BLUR`、`NOISE`、`TEXTURE`、`SHADER`、Web/Lottie 交付下的 `BACKGROUND_BLUR`/图片调色、特殊渐变/图案、多层静态混合叠加纹理等），优先将其隔离在**最小叶子或最小静态局部组**并添加 `*` 前缀（F2A 栅格化标记），避免连带吞噬上方的可动文字或前景元素。
 4. **绝不凭猜测改动视觉参数，但结构性决策自行判断**：不擅自修改颜色、透明度、混合模式、效果参数、字体字号、绝对视觉坐标或实际起裁剪作用的 `clipsContent`。合并（`*`）、`flatten_nodes`、拆出背景、Auto Layout 冻结解绑、删除隐藏层、**删除屏外元素**、**移除对画面无贡献的效果（不限于模糊）**等**结构性决策由你自行判断并直接执行，不要逐项询问用户**。
-   - **屏外元素默认直接删除**：唯一条件是删除后像素门禁 `max_abs_diff == 0`，不要求用户确认，也不为“以后可能滚动/切换状态”保留或改标 `*`；位于 Auto Layout 内的屏外子项先冻结父容器 `layoutMode: NONE` 再删；仅当删除触发差异（阴影/模糊外溢、蒙版或混合依赖）时保留。
+   - **屏外元素与无蒙版关系的隐藏图层默认直接删除**：本画框导出的是固定帧画面，对当前画面无影响的屏外元素与 `visible: false` 隐藏图层（含可见区内的隐藏层）均默认直接整批删除，不要求用户确认，也不为“以后可能滚动/切换状态”保留或改标 `*`；位于 Auto Layout 内的屏外子项先冻结父容器 `layoutMode: NONE` 再删。**唯一例外**：① **存在蒙版关系的隐藏图层不自动删除**（自身 `isMask: true`、子树包含 `isMask: true`、或所在同级存在蒙版作用域关系的隐藏层）；② 删除后像素门禁非 0（阴影/模糊外溢、蒙版或混合依赖）时立即撤回并保留；③ 用户明确点名要求保留的特定状态层。
    - **零贡献效果默认直接移除**：任何普通可写效果（`DROP_SHADOW`、`INNER_SHADOW`、`LAYER_BLUR`、非渐进 `BACKGROUND_BLUR`）经隐藏验证 `max_abs_diff == 0`（已 `visible:false` 直接走快速路径）即移除该效果条目（只删效果、不删图层）。**红线**：绑了共享 `effect style`、`blurType === 'PROGRESSIVE'` 渐进模糊、或 `GLASS`/`NOISE`/`TEXTURE`/`SHADER` 等 `set_effects` 不支持写入的类型**严禁走 `set_effects` 切换验证**，必须保守保留并在报告注明。
    - **组件实例默认自动全部分离**：先删整体在屏外的实例，再对可见区内的实例由外向内递归分离为普通 Frame。
 5. **备份先行、收尾清理**：动手前必须用 1 次 `batch` 复制**整个目标画框**，改名为 `_备份_<原名>_<时间戳>` 并隐藏锁定；**只有 Step 5 像素门禁通过后**才允许在 Step 6 删除该备份，并同步清理 `artifacts/tidy-verify/` 下本次产出的全部临时 PNG、JSON 与 diff 文件。
@@ -75,10 +75,11 @@ description: "基于 F2A 最新 `.aep` 导出规则与动效师工作流的 Figm
      ```
    - 直接从 `diagnosis.json` 获取 7 大确定性结果，无需人工肉眼翻 JSON 算坐标：
      1. **`offscreen_blocks`**：整块屏外删除清单（已自动覆盖阴影/模糊外扩、`OUTSIDE` 描边、`clipsContent: false` 子树并集与旋转/翻转校验，分为 `safe_to_delete`、`needs_unlock_autolayout`、`caution`）；
-     2. **`expandable_containers` / `single_child_wrappers` / `autolayout_wrappers`**：严格等价 `code.js` `_canExpand` 的可展开空壳（自动保护 `*` 标记）、单子层空壳、以及解除 Auto Layout 后可展开的纯排版套娃；
-     3. **`naming_audit`**：所有自动命名、`*` 标记（严格 `startsWith`）、`[root] ` 标记、非法字符、超长命名、系统保留后缀冲突、同级重名、以及缺失混合模式中文后缀清单；
-     4. **`aep_risks`**：单节点多 `IMAGE` 填充、混合圆角裁剪 Frame、容器级不可导效果陷阱、可编辑/不可编辑 `BACKGROUND_BLUR`（含祖先穿透链检查）、可编辑图片调色、`TILE` 平铺填充、未独立封组的蒙版作用域；
-     5. **`effect_candidates`**：`hidden_effects_fast_remove`（已隐藏效果直接移除）、`verify_candidates`（疑似零贡献可见效果）与 `unsafe_skip`（共享样式、`PROGRESSIVE` 渐进模糊、`GLASS`/`NOISE`/`TEXTURE`/`SHADER` 禁动项）。
+     2. **`hidden_nodes`**：隐藏图层分类清单——`safe_to_delete`（无蒙版关系的整块 `visible: false` 图层，直接整批自动删除）与 `mask_protected`（存在蒙版关系的隐藏图层，自动保护不删）；
+     3. **`expandable_containers` / `single_child_wrappers` / `autolayout_wrappers`**：严格等价 `code.js` `_canExpand` 的可展开空壳（自动保护 `*` 标记）、单子层空壳、以及解除 Auto Layout 后可展开的纯排版套娃；
+     4. **`naming_audit`**：所有自动命名、`*` 标记（严格 `startsWith`）、`[root] ` 标记、非法字符、超长命名、系统保留后缀冲突、同级重名、以及缺失混合模式中文后缀清单；
+     5. **`aep_risks`**：单节点多 `IMAGE` 填充、混合圆角裁剪 Frame、容器级不可导效果陷阱、可编辑/不可编辑 `BACKGROUND_BLUR`（含祖先穿透链检查）、可编辑图片调色、`TILE` 平铺填充、未独立封组的蒙版作用域；
+     6. **`effect_candidates`**：`hidden_effects_fast_remove`（已隐藏效果直接移除）、`verify_candidates`（疑似零贡献可见效果）与 `unsafe_skip`（共享样式、`PROGRESSIVE` 渐进模糊、`GLASS`/`NOISE`/`TEXTURE`/`SHADER` 禁动项）。
 
 ---
 
@@ -86,11 +87,12 @@ description: "基于 F2A 最新 `.aep` 导出规则与动效师工作流的 Figm
 
 拿到 `diagnosis.json` 后**直接按以下策略规划并进入 Step 4 执行，不要停下来逐项询问用户**；取舍理由统一汇总到最终报告。
 
-#### 策略 0：屏外元素——确认零影响后整块直接删除（最优先）
-- **整块优先**：对 `offscreen_blocks.safe_to_delete` 整棵子树一次 `delete_nodes` 删除，不逐层拆解。
-- **Auto Layout 冻结后删除**：对 `offscreen_blocks.needs_unlock_autolayout`（如被裁剪滚动列表里的几十条屏外列表项），先对对应 Auto Layout 父容器调用 `set_layout_mode({ nodeId: parentId, layoutMode: "NONE" })`（冻结视口内子项当前坐标），再整块删除屏外子项。
-- **三条红线**：含旋转/翻转不确定变换（`caution`）先用 `get_node` 复核 `absoluteBoundingBox`；不删仍在裁剪视口内兄弟的 `isMask` 蒙版；与视口内元素共享蒙版或混合模式上下文的整组需先整体判定。
-- **唯一保留条件**：删除后像素门禁非 0（如阴影/模糊外溢），立即撤回该块、保持原样并在报告说明原因。
+#### 策略 0：屏外元素与无蒙版关系的隐藏图层——确认零影响后整块直接删除（最优先）
+- **屏外元素整块删**：对 `offscreen_blocks.safe_to_delete` 整棵子树一次 `delete_nodes` 删除，不逐层拆解。
+- **Auto Layout 冻结后删屏外**：对 `offscreen_blocks.needs_unlock_autolayout`（如被裁剪滚动列表里的几十条屏外列表项），先对对应 Auto Layout 父容器调用 `set_layout_mode({ nodeId: parentId, layoutMode: "NONE" })`（冻结视口内子项当前坐标），再整块删除屏外子项。
+- **无蒙版关系的隐藏图层直接删**：对 `hidden_nodes.safe_to_delete` 中所有 `visible: false` 的图层与整棵隐藏子树（含可见区内的隐藏层，不再为“以后可能切换状态”保留），直接整批 `delete_nodes` 删除。
+- **存在蒙版关系的隐藏图层除外（保护不删）**：对 `hidden_nodes.mask_protected`——凡隐藏节点自身为 `isMask: true`、其子树内包含 `isMask: true`、或所在同级存在蒙版作用域关系的隐藏图层，一律**不自动删除**，保持原样并写入报告说明。
+- **其余红线与兜底**：含旋转/翻转不确定变换（`caution`）先用 `get_node` 复核 `absoluteBoundingBox`；不删仍在裁剪视口内兄弟的 `isMask` 蒙版；删完后若像素门禁非 0（如阴影/模糊外溢或意外蒙版依赖），立即撤回该块、保持原样并在报告说明原因。
 
 #### 策略 A：坚决保留原生可编辑层（不合并）
 以下内容 F2A 可高保真原生导出，**保留原样**（仅做中文命名与清晰编排）：
@@ -139,10 +141,9 @@ description: "基于 F2A 最新 `.aep` 导出规则与动效师工作流的 Figm
 
 严格按以下 4 个阶段推进，充分使用 `batch`（注意 `batch` 中途失败不自动回滚 `rolledBack: false`，每个结构改造阶段完成后立刻做 1 次 `save_screenshots` + `compare_pixels.py` 快检）：
 
-#### 阶段 1：屏外整块清理 + Auto Layout 冻结拆壳 + 一键 `expand_containers`
-1. **整块删屏外**：若存在 `needs_unlock_autolayout`，先在 1 次 `batch` 中对对应父容器 `set_layout_mode(NONE)`，再连同 `safe_to_delete` 整批 `delete_nodes` 删除 → 立即跑 1 次像素快检（`max_abs_diff == 0`；非 0 则撤回并二分排查）。
-2. **清理废弃隐藏层与纯排版 Auto Layout 套娃**：
-   - 区分“废弃草稿/空容器”与“可能用于状态切换的可见区隐藏层”，不武断删除有内容的可见区状态层；
+#### 阶段 1：屏外整块与无蒙版隐藏图层清理 + Auto Layout 冻结拆壳 + 一键 `expand_containers`
+1. **整批删除屏外块与无蒙版隐藏层**：若存在 `needs_unlock_autolayout`，先在 1 次 `batch` 中对对应父容器 `set_layout_mode(NONE)`，再将 `offscreen_blocks.safe_to_delete`、`needs_unlock_autolayout` 与 `hidden_nodes.safe_to_delete`（全部无蒙版关系的 `visible: false` 图层/整块隐藏子树）整批 `delete_nodes` 删除；**严格跳过 `hidden_nodes.mask_protected`（存在蒙版关系的隐藏层）** → 立即跑 1 次像素快检（`max_abs_diff == 0`；非 0 则撤回并二分排查）。
+2. **冻结纯排版 Auto Layout 套娃**：
    - 对 `autolayout_wrappers`（无填充/描边/裁剪/效果、仅用于排版套娃的 Auto Layout 壳），先用 1 次 `batch` 全部 `set_layout_mode(NONE)` 冻结子节点精确坐标；
 3. **一键展开冗余空壳（包括单子层透明空壳）**：
    - 调用 **`expand_containers({ nodeIds: [rootId], recursive: true, includeSelf: false })`**，一步自底向上展开全树全部满足 `_canExpand` 的冗余空 `FRAME` 与 `GROUP`（精确仿射矩阵零漂移，且自动跳过 `*` 强制合图容器、裁剪、透明度、混合模式、蒙版及 Auto Layout）。
@@ -203,7 +204,7 @@ description: "基于 F2A 最新 `.aep` 导出规则与动效师工作流的 Figm
    - 若失败：立即查看 `changed_bbox` 与 `diff.png`（并可用 `analyze_tree.py --changed-bbox` 秒定位相交图层），排查并修复（撤销错改的裁剪/透明组/Z 序/Auto Layout/效果），**必须重新跑通 `max_abs_diff == 0` 才能进入 Step 6**。
 3. **最终报告要素（Step 6 清理完成后一并输出）**：
    - **3.1 视觉一致性校验**：尺寸、`max_abs_diff = 0`、`changed_pixels = 0`、已清理备份与临时文件确认。
-   - **3.2 图层与预合成结构对比**：整理前 vs 整理后（总节点数、最大层级深度、容器/预期预合成数、展开的空壳与 Auto Layout 壳数、分离的实例数、删除的屏外节点数、重命名数）。
+   - **3.2 图层与预合成结构对比**：整理前 vs 整理后（总节点数、最大层级深度、容器/预期预合成数、展开的空壳与 Auto Layout 壳数、分离的实例数、删除的屏外节点数、删除的隐藏节点数、重命名数）。
    - **3.3 保留的可动画/可编辑资产**：矢量形状、文字层、独立图片层、原生遮罩、可编辑背景模糊与图片调色清单。
    - **3.4 已合并的 `*` 项清单**：每个标 `*` 图层的中文名、节点 ID、合并原因与前景解耦方式。
    - **3.5 推荐 F2A AEP 导出面板参数**（对齐最新 F2A 面板）：
@@ -216,7 +217,7 @@ description: "基于 F2A 最新 `.aep` 导出规则与动效师工作流的 Figm
      - 「图片蒙版」：「原图 + 独立蒙版」；「切图倍率」：按需选 `1×`/`2×` 或「使用原图」
      - 「效果（折叠区）」：若本次保留了可编辑图片调色或可编辑背景模糊，**明确提示开启对应开关**（`preserveImageFilters` / `preserveBackgroundBlur`）；纯 Web/Lottie 交付保持关闭
      - 「高级选项 → 允许自动转为图片」5 项及「合并混合模式与底图」：默认全部开启
-   - **3.6 已删除的屏外元素清单**：每块的名称、节点 ID、节点数、是否经 Auto Layout 冻结、判定依据与门禁结果；因门禁非 0 而保留的块写明原因。
+   - **3.6 已删除的屏外元素与隐藏图层清单**：分别列出屏外整块与无蒙版隐藏层的名称、节点 ID、节点数、是否经 Auto Layout 冻结与门禁结果；同时列出因**存在蒙版关系（`mask_protected`）**或门禁非 0 而保留的隐藏层/块及原因。
    - **3.7 已移除的零贡献效果清单**：图层名、节点 ID、效果 `type` 与关键参数、判定方式（快速路径/整批验证/二分定位）；因共享样式、`PROGRESSIVE` 渐进模糊、`set_effects` 不支持类型或门禁非 0 而保留的候选写明原因。
 
 ---
@@ -240,6 +241,7 @@ description: "基于 F2A 最新 `.aep` 导出规则与动效师工作流的 Figm
 
 - [ ] 动手前是否已用 1 次 `batch` 完成整画框备份（`_备份_` + 隐藏 + 锁定）并全程保留 `backupId`？
 - [ ] 是否先清理屏外实例、分离可见实例后，再做唯一 1 次全树读取与 `analyze_tree.py` 诊断？
+- [ ] 是否已直接整批删除屏外整块与无蒙版关系的隐藏图层（含可见区 `visible: false`），并准确保护了存在蒙版关系的隐藏图层（`mask_protected`）？
 - [ ] 是否已用 `expand_containers` 清理冗余空壳与单子层空壳，并对无视觉纯排版 Auto Layout 壳做冻结解绑？
 - [ ] 是否形成了清晰的 2–3 层板块化骨架、原子图标已归组、同类错帧元素按视觉流排序、蒙版已独立封组？
 - [ ] 是否全部采用**统一中文规范命名**，无自动命名、无同级重名、无非法字符与系统自动后缀冲突、保留了 `[root] ` 前缀、非默认混合模式均带全角括号后缀（如 `（柔光）`）、无误标 `*`？
