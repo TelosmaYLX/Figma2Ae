@@ -732,7 +732,7 @@ function _collectRasterCandidates(root, organize, matchSourceRendering, mergedSc
     }
     if (_rasterTexts && n.type === 'TEXT') { add(n); return; }
     if (n.type === 'TEXT' && n.hasMissingFont && !_vectorText(n)) throw _layerError(n, '文字「' + n.name + '」缺少字体');
-    var paintLists = [n.fills || [], n.strokes || []], unsupportedPaint = [], adjustedImageFill = false;
+    var paintLists = [n.fills || [], n.strokes || []], unsupportedPaint = [], adjustedImageFill = false, tiledFill = false;
     for (var pl = 0; pl < paintLists.length; pl++) if (paintLists[pl] !== figma.mixed) {
       for (var pi = 0; pi < paintLists[pl].length; pi++) {
         var paint = paintLists[pl][pi];
@@ -740,6 +740,7 @@ function _collectRasterCandidates(root, organize, matchSourceRendering, mergedSc
         if (paint.type === 'IMAGE') {
           if (!paint.imageHash) throw _layerError(n, '图层「' + n.name + '」的图片素材缺失');
           if (pl === 0 && _hasImageAdjustments(paint)) adjustedImageFill = true;
+          if (pl === 0 && paint.scaleMode === 'TILE') tiledFill = true;
         } else if (['SOLID', 'GRADIENT_LINEAR', 'GRADIENT_RADIAL'].indexOf(paint.type) === -1) {
           unsupportedPaint.push({ GRADIENT_ANGULAR: '角度渐变', GRADIENT_DIAMOND: '菱形渐变', VIDEO: '视频', PATTERN: '图案', SHADER: '着色器' }[paint.type] || paint.type);
         }
@@ -802,6 +803,10 @@ function _collectRasterCandidates(root, organize, matchSourceRendering, mergedSc
         if (!_isContainer(n)) { add(n); return; }
       }
       out.push({ node: n, fillOnly: true, gradePasses: gradePasses });
+    } else if (tiledFill && !_maskSourceByNode[n.id]) {
+      // Render the original fill stack so tile scale, rotation and paint order reach every target.
+      if (n.type === 'TEXT') { add(n); return; }
+      out.push({ node: n, fillOnly: true });
     } else if (_singleImageNeedsRaster(n, visibleEffects)) { add(n); return; }
     if (backdrop) _editableBackdrops[n.id] = backdrop;
     if (_convertMasks) {
@@ -1020,7 +1025,7 @@ async function _bakeBlendStacks(root, organize) {
   }
   function outsideBlend(n) {
     if (mixed(n)) return true;
-    if (mode(n) !== 'PASS_THROUGH') return false;
+    if (mode(n) !== 'PASS_THROUGH' || _isForcedRaster(n)) return false;
     if (_webTarget && _webMaskedBlendHasBacking(n)) return false;
     if (_isContainer(n) && n.opacity === 1 && !paints(n).length && !effects(n)) {
       var passes = _rasterBlendPasses(n);
@@ -1312,7 +1317,8 @@ function _rasterBlendPasses(root, members) {
     for (i = 0; i < fx.length; i++) if (fx[i].visible !== false) return true;
     return typeof n.opacity === 'number' && n.opacity !== 1;
   }
-  if (!members && (!_isContainer(root) || root.blendMode !== 'PASS_THROUGH' || hasPaintOrEffect(root))) return [{}];
+  // An explicit * fixes the compositing boundary even when its children use backdrop blends.
+  if (!members && (_isForcedRaster(root) || !_isContainer(root) || root.blendMode !== 'PASS_THROUGH' || hasPaintOrEffect(root))) return [{}];
   var atoms = [], anyBlend = false, bounds = root.absoluteRenderBounds || root.absoluteBoundingBox;
   function children(n, canClose) {
     var maskAllowsBackdrop = true;
@@ -1330,7 +1336,7 @@ function _rasterBlendPasses(root, members) {
     if (blend !== 'NORMAL' && blend !== 'PASS_THROUGH') {
       atoms.push({ node: n, blend: blend }); anyBlend = true; return;
     }
-    if (_isContainer(n) && blend === 'PASS_THROUGH' && !hasPaintOrEffect(n)) {
+    if (_isContainer(n) && blend === 'PASS_THROUGH' && !_isForcedRaster(n) && !hasPaintOrEffect(n)) {
       children(n, canClose);
     } else atoms.push({ node: n, blend: 'NORMAL', canClose: canClose });
   }
@@ -2202,7 +2208,6 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
     for (var rci = 0; rci < rasterCandidates.length; rci++) {
       var candidate = rasterCandidates[rci], rn = candidate.node;
       if (candidate.fillOnly) { images = images.concat(_collectFillImages(candidate, node, !!organize)); continue; }
-      // A marked pass-through group may still blend with artwork outside its PNG.
       var passes = mergedScopes[rn.id] ? [{}] : _rasterBlendPasses(rn, candidate.members);
       for (var rpi = 0; rpi < passes.length; rpi++) {
         var rim = _rasterMeta(rn, node, !!organize), pass = passes[rpi];

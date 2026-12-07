@@ -111,19 +111,35 @@ async function check() {
   assert.ok(!open.images.some(im => im.sourceId === titleStack.id));
   assert.ok(open.ship.containers.some(c => c.blend === 'LINEAR_BURN') || open.images.some(im => im.blend === 'LINEAR_BURN'));
 
-  for (const blend of ['LINEAR_BURN', 'OVERLAY']) {
-    const mask = solid('Title alpha', {isMask:true});
-    const texture = image('Texture'); texture.blendMode = blend;
-    const light = solid('Highlight', {blendMode:'OVERLAY'});
-    const marked = group('*Finish', [group('Mask group', [mask, texture, light])]);
-    const title = group('Title', [solid('Base'), marked]);
-    const result = await setup(title).run(true,true,true,false,{target:'aep',precompLayers:true});
-    const wrapper = result.ship.containers.find(c => c.sourceId === marked.id);
-    assert.ok(wrapper && wrapper.collapseForBlends, 'The marked layer must blend with its backing outside the precomp');
-    assert.deepEqual(result.images.map(im => im.blend), [blend, 'OVERLAY']);
-    assert.ok(result.images.every(im => im.path.at(-1) === wrapper.id));
-    assert.ok(title.children.includes(marked) && mask.isMask && texture.blendMode === blend);
+  const titleMask = solid('Title alpha', {isMask:true});
+  const texture = image('Internal base');
+  const soft = solid('Highlight', {blendMode:'SOFT_LIGHT'});
+  const marked = group('*Finish', [group('Mask group', [titleMask, texture, soft])]);
+  const title = group('Title', [solid('External base'), marked]);
+  const markedHost = setup(title);
+  marked.exportAsync = async function(options) {
+    assert.equal(options.format, 'PNG');
+    const [matte, base, highlight] = this.children[0].children;
+    assert.ok(matte.isMask);
+    assert.equal(base.opacity, 1);
+    assert.equal(highlight.opacity, 1);
+    assert.equal(highlight.blendMode, 'SOFT_LIGHT', 'The renderer must see the original blend over its base');
+    return Buffer.from([0x89,0x50,0,0]);
+  };
+  for (const target of ['ae','aep','psd','web']) {
+    for (const mergeBlends of [false,true]) {
+      const result = await markedHost.run(true,true,true,false,{target,mergeBlends,precompLayers:true,skipReferences:true});
+      const wrapper = result.ship.containers.find(c => c.sourceId === marked.id);
+      assert.ok(wrapper && !wrapper.collapseForBlends);
+      assert.deepEqual(result.images.map(im => [im.sourceId,im.path.at(-1)]), [[marked.id,wrapper.id]]);
+      assert.deepEqual(result.ship.nodes.map(n => n.name), ['External base']);
+    }
   }
+  const autoGroup = group('Automatic group', [marked, solid('Outer overlay', {blendMode:'OVERLAY'})]);
+  const autoScene = node('FRAME', 'Scene', {children:[solid('Backdrop'),autoGroup]});
+  const auto = await setup(autoScene).run(true,true,true,false,{target:'aep',rasterAllGroups:true});
+  assert.deepEqual(auto.images.map(im => im.blend), ['NORMAL','OVERLAY'],
+    'Only the unmarked group may split its outer blend; the marked child stays together');
 
   // Background blur stays on its own PNG. Keep the copied backdrop and unrelated foreground
   // intact while Figma renders the node, without merging them into the exported image layer.

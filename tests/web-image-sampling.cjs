@@ -106,7 +106,7 @@ async function check() {
       'Original Logo should remain available for ' + JSON.stringify(options));
   }
   const zoom = picture('Crop transform', 'large', 'CROP', {imageTransform: [[0.5,0,0.25],[0,0.5,0.25]]});
-  const tile = picture('Tiled texture', 'large', 'TILE');
+  const tile = picture('Tiled texture', 'large', 'TILE', {scalingFactor:0.08, rotation:30, opacity:0.7});
   const sourceLogo = picture('*Original logo', 'large', 'FIT');
   const original = harness(group('Originals', [sourceLogo, zoom, tile]));
   original.figma.getImageByHash = h.figma.getImageByHash;
@@ -121,6 +121,22 @@ async function check() {
     assert.equal(result.images.find(im => im.sourceId === zoom.id).imageMatrix.length, 6);
     const baked = result.images.find(im => im.sourceId === tile.id);
     assert.ok(!baked.originalImage && baked.rasterScale === 1);
+  }
+  const undercoat = {type:'SOLID', color:{r:0.1,g:0.2,b:0.3}};
+  const caption = node('TEXT', 'Editable caption');
+  const panel = node('FRAME', 'Patterned panel', {fills:[undercoat, tile.fills[0]], children:[caption]});
+  const tiled = harness(group('Tiles', [panel, tile]));
+  tiled.figma.createRectangle = h.figma.createRectangle;
+  for (const target of ['ae','aep','psd','web']) {
+    for (const rasterScale of [1,2,3,4]) {
+      renderedPaints.length = 0;
+      const result = await tiled.run(true,false,true,false,{target,rasterScale,skipReferences:true,deferHashImages:true});
+      assert.deepEqual(renderedPaints, [undercoat,tile.fills[0],tile.fills[0]], 'Preserve tile scale, rotation, opacity and paint order');
+      assert.deepEqual(result.images.map(im => [im.sourceId,im.natW,im.natH,im.rasterScale]),
+        [panel,tile].map(n => [n.id,100*rasterScale,60*rasterScale,rasterScale]));
+      assert.deepEqual(result.ship.texts.map(t => t.sourceId), [caption.id]);
+      assert.ok(!tiled.messages.some(m => m.type === 'image-deferred'));
+    }
   }
   console.log('PASS: original image bytes, dimensions and crop across all targets; native 1–4x web and PSD sampling');
 }
