@@ -3766,7 +3766,7 @@ figma.ui.onmessage = function (msg) {
   if (msg.type === 'notify') figma.notify(msg.message);
 };
 
-// Tell the UI about selection so the button can enable/disable + show a count.
+// Tell the UI about selection so actions can prompt when nothing is selected.
 function reportSelection() {
   var selection = figma.currentPage.selection;
   figma.ui.postMessage({ type: 'selection', count: selection.length,

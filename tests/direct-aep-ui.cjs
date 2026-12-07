@@ -186,6 +186,21 @@ const pluginCode = fs.readFileSync(require('node:path').join(__dirname, '../figm
 assert.match(pluginCode, /figma\.showUI\(__html__, \{ width: 320, height: 800, themeColors: true \}\)/, 'the panel opens at its taller initial height');
 (async()=>{
   const packet=await fixture();
+  {
+    const empty=ui(packet);
+    empty.context.connected=true;
+    empty.emit({type:'selection',count:0});
+    const actions=['ship','export-aep','send-photoshop','export-psd','export-web','mark-raster','unmark-raster','mark-root','unmark-root','detach-instances','convert-groups','expand-groups','delete-hidden'];
+    for(const id of actions)assert.equal(empty.elements[id].disabled,false,id+' stays active without a selection');
+    for(const id of actions){
+      const requests=empty.requests.length,posts=empty.posts.length;
+      empty.elements.msg.textContent='';
+      empty.elements[id].onclick();
+      assert.equal(empty.elements.msg.textContent,'请选择图层',id+' prompts for a selection');
+      assert.equal(empty.requests.length,requests,id+' stops before network access');
+      assert.equal(empty.posts.length,posts,id+' stops before Figma receives the action');
+    }
+  }
   const workspace=ui(packet);
   workspace.emit({type:'selection',count:1,workspacePlugin:true});
   workspace.elements['export-aep'].onclick();

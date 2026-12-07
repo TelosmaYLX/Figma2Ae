@@ -374,20 +374,25 @@
   }
   function updateButton() {
     var busy = locatingLayer || folderBusy || exporting || aepBusy || processingImages || mcpExecuting;
-    $('ship').disabled = busy || !(connected && selCount > 0);
+    $('ship').disabled = busy || !connected;
     $('image-folder-choose').disabled = busy || !connected;
     $('locate-layer').disabled = busy;
     $('open-aep-folder').disabled = busy || openingFolder;
     $('open-web-preview').disabled = busy || openingPreview;
     var settings = CHECKBOX_SETTINGS.concat(SELECT_SETTINGS);
     for (var i = 0; i < settings.length; i++) $(settings[i]).disabled = busy;
-    $('export-aep').disabled = busy || selCount === 0;
-    $('send-photoshop').disabled = busy || selCount === 0;
-    $('export-psd').disabled = busy || selCount === 0;
-    $('export-web').disabled = busy || selCount === 0;
-    $('mark-raster').disabled = $('unmark-raster').disabled = busy || selCount === 0;
-    $('mark-root').disabled = $('unmark-root').disabled = busy || !frameSelected;
-    for (var id in toolButtons) $(id).disabled = busy || selCount === 0;
+    $('export-aep').disabled = busy;
+    $('send-photoshop').disabled = busy;
+    $('export-psd').disabled = busy;
+    $('export-web').disabled = busy;
+    $('mark-raster').disabled = $('unmark-raster').disabled = busy;
+    $('mark-root').disabled = $('unmark-root').disabled = busy;
+    for (var id in toolButtons) $(id).disabled = busy;
+  }
+  function requireSelection(frameOnly) {
+    if (!selCount) { say('请选择图层', 'err'); return false; }
+    if (frameOnly && !frameSelected) { say('请选择画框', 'err'); return false; }
+    return true;
   }
   function say(text, cls, nodeId) {
     var m = $('msg'); m.textContent = text; m.className = 'msg ' + (cls || '');
@@ -458,12 +463,27 @@
   }
 
   var organize = false, bridgePending = false;
-  $('mark-raster').onclick = function () { parent.postMessage({ pluginMessage: { type: 'mark-raster' } }, '*'); };
-  $('unmark-raster').onclick = function () { parent.postMessage({ pluginMessage: { type: 'unmark-raster' } }, '*'); };
-  $('mark-root').onclick = function () { parent.postMessage({ pluginMessage: { type: 'mark-root' } }, '*'); };
-  $('unmark-root').onclick = function () { parent.postMessage({ pluginMessage: { type: 'unmark-root' } }, '*'); };
+  $('mark-raster').onclick = function () {
+    if (!requireSelection()) return;
+    parent.postMessage({ pluginMessage: { type: 'mark-raster' } }, '*');
+  };
+  $('unmark-raster').onclick = function () {
+    if (!requireSelection()) return;
+    parent.postMessage({ pluginMessage: { type: 'unmark-raster' } }, '*');
+  };
+  $('mark-root').onclick = function () {
+    if (!requireSelection(true)) return;
+    parent.postMessage({ pluginMessage: { type: 'mark-root' } }, '*');
+  };
+  $('unmark-root').onclick = function () {
+    if (!requireSelection(true)) return;
+    parent.postMessage({ pluginMessage: { type: 'unmark-root' } }, '*');
+  };
   for (var toolId in toolButtons) (function (id) {
-    $(id).onclick = function () { parent.postMessage({ pluginMessage: { type: 'layer-tool', action: toolButtons[id] } }, '*'); };
+    $(id).onclick = function () {
+      if (!requireSelection()) return;
+      parent.postMessage({ pluginMessage: { type: 'layer-tool', action: toolButtons[id] } }, '*');
+    };
   })(toolId);
   function exportSettings(direct, format) {
     var textMode = $('text-mode').value;
@@ -515,6 +535,7 @@
   }
   $('ship').onclick = function () {
     if (folderBusy || exporting || aepBusy) return;
+    if (!requireSelection()) return;
     folderBusy = true; updateButton();
     readImageFolder(true).then(function (directory) { return directory || selectImageFolder(); }).then(function (directory) {
       folderBusy = false; updateButton();
@@ -578,6 +599,7 @@
   }
   function startLocalExport(format) {
     if (exporting || aepBusy || folderBusy) return;
+    if (!requireSelection()) return;
     aepBusy = true; aepResultId = null; $('open-aep-folder').hidden = true; $('open-web-preview').hidden = true; updateButton();
     say(format === 'photoshop' ? '正在连接本地导出服务…' : (format === 'psd' ? '正在连接 PSD 导出服务…' : (format === 'web' ? '正在连接网页导出服务…' : '正在连接 AEP 导出服务…')));
     ensureAepService(format).then(function () { beginExport(true, format); }).catch(function (err) {
