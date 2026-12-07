@@ -13,7 +13,7 @@ async function fixture(){
  const h=harness(source),result=await h.run(true,false,true,false,{target:'aep',nativeImageMasks:true,mergeBlends:false}),packet={...result.ship,imageCount:0,images:[]};
  const flags=Object.fromEntries(packet.containers.map(c=>[c.name,c.collapseForBlends]));
  assert.deepEqual(flags,{'Scene':false,'Pass wrapper':true,'Mask group':true,'Plain group':false,'Normal boundary':false,'Inner pass':true});
- const overlay=packet.nodes.find(n=>n.name==='Overlay');
+ const overlay=packet.nodes.find(n=>n.name==='Overlay（叠加）');
  assert.ok(overlay.maskId&&packet.nodes.some(n=>n.maskSource===overlay.maskId),'The retained blend still has its independent matte');
  const fade = group('Faded pass-through', [
    group('Secondary fade', [
@@ -26,7 +26,7 @@ async function fixture(){
  for (const target of ['ae', 'aep', 'web']) {
    const {ship} = await harness(fadedScene).run(true,false,true,false,{target,mergeBlends:false});
    const containers = Object.fromEntries(ship.containers.map(c => [c.name, c]));
-   const blend = ship.nodes.find(n => n.name === 'Faded color blend');
+   const blend = ship.nodes.find(n => n.name === 'Faded color blend（颜色）');
    const matte = ship.nodes.find(n => n.maskSource === blend.maskId);
    if (target === 'web') {
      assert.equal(containers['Faded pass-through'].opacity, .6);

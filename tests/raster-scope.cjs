@@ -41,7 +41,7 @@ async function check() {
   assert.ok(grouped.ship.nodes.filter(n=>/^overlap/.test(n.name)).every(n=>n.maskId===null));
   const frame=solid('masked frame',{type:'FRAME',opacity:.6,blendMode:'MULTIPLY',children:[solid('frame content')]});
   const framed=await setup(group('page',[solid('frame mask',{isMask:true}),frame])).run();
-  const frameContainer=framed.ship.containers.find(c=>c.name==='masked frame');
+  const frameContainer=framed.ship.containers.find(c=>c.name==='masked frame（正片叠底）');
   const framePaint=framed.ship.nodes.find(n=>n.name==='masked frame');
   assert.ok(frameContainer.maskId);assert.equal(framePaint.maskId,null);assert.equal(framePaint.opacity,1);assert.equal(framePaint.blend,'NORMAL');
   const paintedFrame=image('frame photo');paintedFrame.type='FRAME';paintedFrame.children=[];paintedFrame.opacity=.6;
@@ -154,13 +154,17 @@ async function check() {
       const res = await setup(lanternScene).run(true,true,true,false,{target,mergeBlends,precompLayers:target!=='psd',skipReferences:true});
       assert.equal(res.images.length, 1, `${target} merge=${mergeBlends}: single masked blend stays one PNG`);
       assert.equal(res.images[0].sourceId, lanternGroup.id);
+      assert.equal(lanternGroup.name, '*Lantern', 'Source Figma node name must remain untouched');
       if (target === 'psd') {
         assert.equal(res.images[0].blend, 'SOFT_LIGHT');
+        assert.equal(res.images[0].name, 'Lantern（柔光）');
       } else {
         const wrap = res.ship.containers.find(c => c.sourceId === lanternGroup.id);
         assert.ok(wrap, `${target}: wrapper container expected`);
         assert.equal(wrap.blend, 'SOFT_LIGHT', `${target}: wrapper carries SOFT_LIGHT directly`);
+        assert.equal(wrap.name, 'Lantern（柔光）', `${target}: wrapper strips * and adds blend suffix`);
         assert.equal(res.images[0].blend, 'NORMAL');
+        assert.equal(res.images[0].name, 'Lantern', `${target}: inner normal image strips * without duplicate suffix`);
       }
       assert.deepEqual(res.ship.nodes.map(n => n.name), ['Sky']);
     }
@@ -168,13 +172,16 @@ async function check() {
 
   const decoMask = gradient();
   const decoOverlay = image('Pig overlay'); decoOverlay.blendMode = 'OVERLAY';
-  const decoSoft = solid('Pig dots', {blendMode:'SOFT_LIGHT'});
+  const decoSoft = solid('Pig dots（柔光）', {blendMode:'SOFT_LIGHT'});
   const decoGroup = group('*Pig deco', [decoMask, decoOverlay, decoSoft]);
   const decoScene = node('FRAME', 'Deco scene', {children:[solid('Sky'), decoGroup]});
   const decoRes = await setup(decoScene).run(true,true,true,false,{target:'aep',mergeBlends:true,precompLayers:true,skipReferences:true});
   const decoWrap = decoRes.ship.containers.find(c => c.sourceId === decoGroup.id);
   assert.ok(decoWrap && decoWrap.collapseForBlends, 'Multi-blend starred group must collapse for external blends');
+  assert.equal(decoWrap.name, 'Pig deco', 'Wrapper strips * prefix');
+  assert.equal(decoGroup.name, '*Pig deco', 'Source Figma node name must remain untouched');
   assert.deepEqual(decoRes.images.map(im => im.blend), ['OVERLAY','SOFT_LIGHT']);
+  assert.deepEqual(decoRes.images.map(im => im.name), ['Pig_deco（叠加）','Pig_dots（柔光）']);
   assert.ok(decoRes.images.every(im => im.path.at(-1) === decoWrap.id));
   assert.deepEqual(decoRes.ship.nodes.map(n => n.name), ['Sky']);
 

@@ -151,7 +151,13 @@ const expansion = harness([expandRoot]), leafPose = leaf.absoluteTransform; expa
 assert.deepEqual(expandRoot.children.map(n => n.name), ['Leaf', 'Painted', 'Clip', 'Faded', 'Mask scope', '*纹理合图']);
 sameTransform(leaf.absoluteTransform, leafPose); assert.equal(masked.children.length, 2); assert.equal(starred.removed, undefined);
 assert.match(expansion.messages.find(m => m.type === 'tool-result').message, /2/);
-// Verify Chinese image layer names and full-width blend suffixes survive sanitization.
+// Verify Chinese image layer names and full-width blend suffixes survive sanitization,
+// and leading * forced-raster markers are stripped on export without mutating source nodes.
 assert.equal(expansion.context._imagePaintMeta({id: 'img1', name: '角色立绘（柔光）', type: 'RECTANGLE', width: 100, height: 100, absoluteBoundingBox: {x: 0, y: 0, width: 100, height: 100}, absoluteTransform: identity(), opacity: 1}, {imageHash: 'h1', scaleMode: 'FIT'}, 'root', true, false).name, '角色立绘（柔光）');
-assert.equal(expansion.context._rasterMeta({id: 'rst1', name: '*背景纹理（叠加）', type: 'GROUP', width: 100, height: 100, absoluteBoundingBox: {x: 0, y: 0, width: 100, height: 100}, opacity: 1}, {id: 'root'}, true).name, '_背景纹理（叠加）');
+const starNode = {id: 'rst1', name: '*背景纹理（叠加）', type: 'GROUP', width: 100, height: 100, absoluteBoundingBox: {x: 0, y: 0, width: 100, height: 100}, opacity: 1};
+assert.equal(expansion.context._rasterMeta(starNode, {id: 'root'}, true).name, '背景纹理（叠加）');
+assert.equal(starNode.name, '*背景纹理（叠加）', 'Export name stripping must never mutate source node name');
+assert.equal(expansion.context._appendBlendSuffix('装饰_灯笼', 'SOFT_LIGHT'), '装饰_灯笼（柔光）');
+assert.equal(expansion.context._appendBlendSuffix('装饰_灯笼（柔光）', 'SOFT_LIGHT'), '装饰_灯笼（柔光）');
+assert.equal(expansion.context._appendBlendSuffix('装饰_灯笼', 'NORMAL'), '装饰_灯笼');
 console.log('PASS: scoped tools, nested detach, transform/style/order preservation, hidden cleanup, undo, protected paint/clipping/masks');

@@ -205,6 +205,58 @@ function _rootPrefix(n) {
   return match ? match[0] : '';
 }
 function _isForcedRaster(n) { return !!(n && n.name && n.name.charAt(_rootPrefix(n).length) === '*'); }
+var _BLEND_MODE_CN = {
+  DARKEN: '变暗',
+  MULTIPLY: '正片叠底',
+  COLOR_BURN: '颜色加深',
+  LINEAR_BURN: '线性加深',
+  PLUS_DARKER: '线性加深',
+  LIGHTEN: '变亮',
+  SCREEN: '滤色',
+  COLOR_DODGE: '颜色减淡',
+  LINEAR_DODGE: '线性减淡',
+  PLUS_LIGHTER: '线性减淡',
+  OVERLAY: '叠加',
+  SOFT_LIGHT: '柔光',
+  HARD_LIGHT: '强光',
+  DIFFERENCE: '差值',
+  EXCLUSION: '排除',
+  HUE: '色相',
+  SATURATION: '饱和度',
+  COLOR: '颜色',
+  LUMINOSITY: '明度'
+};
+function _stripStarPrefix(name) {
+  if (!name) return '';
+  var s = String(name);
+  var match = /^\[root\] ?/.exec(s);
+  var prefix = match ? match[0] : '';
+  return prefix + s.slice(prefix.length).replace(/^\*+/, '');
+}
+function _sanitizeRasterName(name, fallback) {
+  var stripped = _stripStarPrefix(name);
+  return (stripped || fallback || 'figma-group').replace(/[^A-Za-z0-9_\-\u4e00-\u9fa5（）]+/g, '_');
+}
+function _appendBlendSuffix(name, blend) {
+  var key = blend ? String(blend).toUpperCase() : '';
+  var cn = _BLEND_MODE_CN[key];
+  if (!cn || !name) return name;
+  var s = String(name);
+  if (s.slice(-cn.length - 2) === '（' + cn + '）' || s.slice(-cn.length - 2) === '(' + cn + ')') return s;
+  return s + '（' + cn + '）';
+}
+function _applyExportBlendSuffixes(channels) {
+  for (var ci = 0; ci < channels.length; ci++) {
+    var rows = channels[ci];
+    if (!rows) continue;
+    for (var ri = 0; ri < rows.length; ri++) {
+      var row = rows[ri];
+      if (!row || row.reference || row.maskSource || row.shadow) continue;
+      if (!row.blend || row.blend === 'NORMAL' || row.blend === 'PASS_THROUGH') continue;
+      row.name = _appendBlendSuffix(row.name, row.blend);
+    }
+  }
+}
 function _markedImageHasOriginal(n) {
   if (n.isMask || (!_isRect(n) && n.type !== 'ELLIPSE') || !Array.isArray(n.fills) || n.strokes === figma.mixed) return false;
   var paints = n.fills.filter(function (p) { return p.visible !== false; });
@@ -670,7 +722,7 @@ function _backgroundBlurs(n, effects, organize, rootId) {
       Math.abs(a * c + b * d) > 1e-6 * sx * Math.abs(sy)) return null;
   return {
     sourceId: _exportSourceIds[n.id] || n.id,
-    name: n.name + ' 背景模糊', size: [n.width, n.height],
+    name: (_stripStarPrefix(n.name) || 'Layer') + ' 背景模糊', size: [n.width, n.height],
     opacity: _opacityChain(n, organize, rootId), enabled: !_isHidden(n),
     position: [m[0][2], m[1][2]], rotation: Math.atan2(b, a) * 180 / Math.PI,
     scale: [sx * 100, sy * 100], mask: geometry[0].data,
@@ -1122,7 +1174,7 @@ async function _bakeBlendStacks(root, organize) {
           if (hasStrokes) ctx.strokes = savedStrokes;
         }
       }
-      image.name = (ctx.name || 'Figma') + '_叠加合并'; image.blend = 'NORMAL'; image.mergedBlend = true;
+      image.name = (_stripStarPrefix(ctx.name) || 'Figma') + '_叠加合并'; image.blend = 'NORMAL'; image.mergedBlend = true;
       image._ownerId = null;
       image.path = _pathOf(ctx, root.id);
       if (ctx !== root || _includeRootContainer) image.path.push(ctx.id);
@@ -1221,7 +1273,7 @@ function _rasterMeta(n, root, organize) {
     rasterNode: n,
     sourceId: _exportSourceIds[n.id] || n.id,
     rasterBounds: b,
-    name: (n.name || 'figma-group').replace(/[^A-Za-z0-9_\-\u4e00-\u9fa5（）]+/g, '_'),
+    name: _sanitizeRasterName(n.name, 'figma-group'),
     x: b.x, y: b.y, w: b.width, h: b.height,
     cx: b.x + b.width / 2, cy: b.y + b.height / 2, cw: b.width, ch: b.height,
     natW: Math.max(1, Math.round(b.width * _rasterScale)), natH: Math.max(1, Math.round(b.height * _rasterScale)),
@@ -1261,7 +1313,8 @@ function _collectFillImages(candidate, root, organize) {
       im.paints = pass.paints || [Object.assign({}, pass.image, { filters: {} })];
       if (pass.image) im.imageFilters = pass.image.filters;
     }
-    im.name = passes.length === 1 ? n.name : n.name + ' · 填充 ' + (index + 1);
+    var baseName = _stripStarPrefix(n.name) || 'image';
+    im.name = passes.length === 1 ? baseName : baseName + ' · 填充 ' + (index + 1);
     im.z = _zOf(n) - .001 + .0005 * index / passes.length;
     return im;
   });
@@ -1662,7 +1715,7 @@ function collectContainers(root) {
         // keeps a frame-sized comp, so no render-bounds probing is needed — and that call is not
         // cheap on a big group.
         out.push({
-          id: n.id, sourceId: _exportSourceIds[n.id] || n.id, name: n.name || 'Group', type: n.type,
+          id: n.id, sourceId: _exportSourceIds[n.id] || n.id, name: _stripStarPrefix(n.name) || 'Group', type: n.type,
           maskId: _maskByNode[n.id] || null,
           root: (n === root),
           path: _pathOf(n, root.id), z: _zOf(n),
@@ -1973,7 +2026,7 @@ function _wrapSingleLayers(root, organize, realContainerIds, shapes, texts, imag
 
     var wrapId = (g.ownerId ? g.ownerId + '-layer-precomp' : root.id + '-layer-' + (++serial));
     if (containerById[wrapId]) wrapId += '-' + (++serial);
-    var wrapName = primary.row._layerName || (ownerNode && !primary.row.mergedBlend ? ownerNode.name : primary.row.name) || 'Layer';
+    var wrapName = _stripStarPrefix(primary.row._layerName || (ownerNode && !primary.row.mergedBlend ? ownerNode.name : primary.row.name)) || 'Layer';
     var wrapZ = ownerNode ? _zOf(ownerNode) : primary.row.z;
     var wrapContainer = {
       id: wrapId,
@@ -2229,8 +2282,8 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
         if (pass.atoms) {
           rim.rasterPass = pass;
           if (!_rasterWhole(rn)) rim._ownerId = null;
-          rim._layerName = (rpi === 0 ? rn.name : pass.keep[0].name);
-          rim.name = rim._layerName.replace(/[^A-Za-z0-9_\-\u4e00-\u9fa5（）]+/g, '_');
+          rim._layerName = _stripStarPrefix(rpi === 0 ? rn.name : pass.keep[0].name) || 'figma-group';
+          rim.name = _sanitizeRasterName(rim._layerName, 'figma-group');
           rim.z = _zOf(pass.keep[0]);
           rim.blend = pass.blend;
         }
@@ -2238,7 +2291,7 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
           var outside = rn.children.filter(function (c) { return candidate.members.indexOf(c) === -1; });
           rim.rasterPass = { atoms: outside.concat(pass.atoms || candidate.members.slice(1)),
             keep: pass.keep || candidate.members.slice(1), blend: pass.blend || 'NORMAL', mask: candidate.mask };
-          rim.name = candidate.mask.name + '_蒙版';
+          rim.name = (_stripStarPrefix(candidate.mask.name) || 'mask') + '_蒙版';
           rim._ownerId = null;
           rim._layerName = rim.name;
           rim.path = _pathOf(rn, node.id);
@@ -2264,6 +2317,7 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
 
     if (_precompLayers) _wrapSingleLayers(node, !!organize, realContainerIds, nodeShapes, texts, images, containers);
     if (containers && containers.length) _markBlendPassThrough(containers, [nodeShapes || [], texts, images]);
+    _applyExportBlendSuffixes([containers, nodeShapes, texts, images]);
 
     // In node mode a leaf carries its own shadows (nd.fx), but a shadow set on a GROUP has no
     // geometry to ride on and used to vanish. Flag which effect entries belong to leaves so the
@@ -2464,7 +2518,7 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
       frameSize.width = Math.max(1, frameSize.width);
       frameSize.height = Math.max(1, frameSize.height);
     }
-    var shipMsg = { type: 'ship', name: rootName || name,
+    var shipMsg = { type: 'ship', name: _stripStarPrefix(rootName || name) || 'Figma',
                     exportCommandId: commandId,
                     svg: svg, texts: texts, effects: effects, frame: frameSize,
                     newComp: newComp,
@@ -2930,7 +2984,7 @@ function collectShapes(root, organize, rasterFillByNode, outlineOpenStrokes) {
             for (var pz = 0; pz < pieces.length; pz++) {
               out.push({
                 _ownerId: n.id,
-                name: n.name, id: n.id + '/' + pz, sourceId: _exportSourceIds[n.id] || n.id,
+                name: _stripStarPrefix(n.name) || 'Shape', id: n.id + '/' + pz, sourceId: _exportSourceIds[n.id] || n.id,
                 maskId: organize && isGroup ? null : (_maskByNode[n.id] || null), maskSource: _maskSourceByNode[n.id] || null,
                 maskType: n.maskType || 'ALPHA',
                 path: _pathOf(n, root.id), z: _zOf(n),
@@ -2956,7 +3010,7 @@ function collectShapes(root, organize, rasterFillByNode, outlineOpenStrokes) {
           }
           out.push({
             _ownerId: n.id,
-            name: n.name,
+            name: _stripStarPrefix(n.name) || 'Shape',
             id: n.id,                        // lets group effects tell leaves apart (see exportNode)
             sourceId: _exportSourceIds[n.id] || n.id,
             maskId: organize && isGroup ? null : (_maskByNode[n.id] || null),
@@ -3108,7 +3162,7 @@ function _imagePaintMeta(n, f, rootId, organize, editable) {
     _ownerId: n.id,
     _node: n,
     sourceId: _exportSourceIds[n.id] || n.id,
-    name: editable ? n.name || 'image' : (n.name || 'image').replace(/[^A-Za-z0-9_\-\u4e00-\u9fa5（）]+/g, '_'),
+    name: editable ? (_stripStarPrefix(n.name) || 'image') : _sanitizeRasterName(n.name, 'image'),
     hash: f.imageHash,
     imageMatrix: imageMatrix, preserveSource: _useOriginalImages || editable || _usesIndependentMask(n),
     imageFilters: editable ? f.filters : null,
@@ -3165,7 +3219,7 @@ async function collectImages(root, rootId, organize, rasterFillByNode, matchImag
             im = _rasterFillMeta(n, root, organize);
             im._node = n; // Keep the image placeholder in legacy SVG exports.
             im.paints = [f];
-            im.name = n.name;
+            im.name = _stripStarPrefix(n.name) || 'image';
           }
           out.push(im);
           break;                                              // one picture per node
@@ -3687,7 +3741,7 @@ function collectTexts(root, rootBox, rootId, organize, vectorTexts) {
             var rSize = (typeof n.fontSize === 'number') ? n.fontSize : (runs.length ? runs[0].fontSize : 16);
             var rWraps = /[\n\u2028\u2029]/.test(rChars) || (rChars.length * rSize * 0.52) > (b.width * 1.05) ||
                          _rendersMultiline(n, rSize);
-            out.push({ _ownerId: n.id, _node: n, sourceId: _exportSourceIds[n.id] || n.id, runs: true, name: n.name, opacity: nodeOp, maskId: _maskByNode[n.id] || null, x: x, y: y, w: b.width, h: b.height, lw: lw, lh: lh, cx: cx, cy: cy, align: align, vAlign: vAlign, autoResize: autoResize, truncation: truncation, maxLines: maxLines, decoration: decoration, segs: runs,
+            out.push({ _ownerId: n.id, _node: n, sourceId: _exportSourceIds[n.id] || n.id, runs: true, name: _stripStarPrefix(n.name) || 'Text', opacity: nodeOp, maskId: _maskByNode[n.id] || null, x: x, y: y, w: b.width, h: b.height, lw: lw, lh: lh, cx: cx, cy: cy, align: align, vAlign: vAlign, autoResize: autoResize, truncation: truncation, maxLines: maxLines, decoration: decoration, segs: runs,
                        path: _pathOf(n, rootId), z: _zOf(n), box: !!(rFixed && rWraps), hidden: _hid, blur: _blurOf(n), blend: n.blendMode || 'NORMAL',
                        rotation: _rotOf(n), skewX: _skewOf(n), stroke: _textStroke(n), fx: _textEffects(n), grad: _gradFill(n), ink: _inkBounds(n, rootBox),
                        leading: _leading(n.lineHeight, rSize), paragraphSpacing: typeof n.paragraphSpacing === 'number' ? n.paragraphSpacing : null,
@@ -3714,7 +3768,7 @@ function collectTexts(root, rootBox, rootId, organize, vectorTexts) {
                         _rendersMultiline(n, fsz);
             var isBox = fixedW && wraps;
             out.push({
-              _ownerId: n.id, _node: n, sourceId: _exportSourceIds[n.id] || n.id, name: n.name, maskId: _maskByNode[n.id] || null, characters: _applyCase(n.characters, tc),
+              _ownerId: n.id, _node: n, sourceId: _exportSourceIds[n.id] || n.id, name: _stripStarPrefix(n.name) || 'Text', maskId: _maskByNode[n.id] || null, characters: _applyCase(n.characters, tc),
               path: _pathOf(n, rootId), z: _zOf(n),
               x: x, y: y, w: b.width, h: b.height, lw: lw, lh: lh, cx: cx, cy: cy,
               fontSize: fsz, family: fam2, style: sty2,

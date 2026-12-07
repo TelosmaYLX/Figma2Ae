@@ -648,7 +648,7 @@ async function checkMaskedBlendsAndMinification() {
     const avatarLayer = artFolder.children.find(l => l.name === 'Avatar');
     assert.ok(avatarLayer && avatarLayer.vectorMask, '原图 + 独立蒙版 attaches ellipse vectorMask');
 
-    const forcedLayer = artFolder.children.find(l => l.name === '_ForcePng' || l.name === '*ForcePng');
+    const forcedLayer = artFolder.children.find(l => l.name === 'ForcePng');
     assert.ok(forcedLayer && !forcedLayer.vectorMask);
 
     const parsedMaskGroup = artFolder.children.find(l => l.name === 'MaskGroup');

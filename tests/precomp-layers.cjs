@@ -196,7 +196,7 @@ if mode == 'organized':
     assert group_layer.collapse_transformation is True
     group_comp = group_layer.source
 
-    text_a_layer, = by_name(group_comp, '文字A')
+    text_a_layer, = by_name(group_comp, '文字A（正片叠底）')
     assert_yellow_minimal(text_a_layer)
     assert text_a_layer.collapse_transformation is False
     assert text_a_layer.blending_mode == BlendingMode.MULTIPLY
@@ -247,10 +247,11 @@ if mode == 'organized':
     assert hidden_layer.enabled is False
     assert hidden_layer.source.layers[0].enabled is True
 
-    # Marked raster group *贴纸组 becomes a yellow minimal precomp
-    sticker_layer, = by_name(root_comp, '*贴纸组')
+    # Marked raster group *贴纸组 becomes a yellow minimal precomp with * stripped on export
+    sticker_layer, = by_name(root_comp, '贴纸组')
     assert_yellow_minimal(sticker_layer)
     assert len(sticker_layer.source.layers) == 1
+    assert sticker_layer.source.layers[0].name == '贴纸组'
 
     # Shadow text 投影文字 groups text + shadow image together without double opacity
     shadow_layer, = by_name(root_comp, '投影文字')
@@ -268,7 +269,7 @@ elif mode == 'flat':
     for layer in artwork:
         assert_yellow_minimal(layer, 'flat artwork')
     assert names.count('形状B') == 2
-    for expected in ['页面', '文字A', '空色块', '底色卡片', '卡片溢出子层', '背景图', '遮罩图形', '光标', '隐藏层', '*贴纸组', '投影文字']:
+    for expected in ['页面', '文字A（正片叠底）', '空色块', '底色卡片', '卡片溢出子层', '背景图', '遮罩图形', '光标', '隐藏层', '贴纸组', '投影文字']:
         assert expected in names, (expected, names)
     masked_flat, = by_name(main, '遮罩图形')
     assert masked_flat.track_matte_layer is not None and masked_flat.track_matte_type == TrackMatteType.ALPHA

@@ -54,7 +54,7 @@ async function check() {
     const scene=group('bg:s:img',[border,...rectangles]),h=harness(scene);
     const result=await h.run(true,false,organize,false,{mergeBlends:true});
     assert.equal(result.images.length,0,'A hollow Boolean border is not a backdrop for the four blend rectangles');
-    assert.deepEqual(result.ship.nodes.map(n=>n.name),['Subtract',...rectangles.map(n=>n.name)]);
+    assert.deepEqual(result.ship.nodes.map(n=>n.name),['Subtract',...rectangles.map(n=>n.name+'（柔光）')]);
     assert.deepEqual(result.ship.nodes.map(n=>n.blend),['NORMAL','SOFT_LIGHT','SOFT_LIGHT','SOFT_LIGHT','SOFT_LIGHT']);
     assert.deepEqual(result.ship.nodes.map(n=>n.opacity),[1,...rectangles.map(n=>n.opacity)]);
     assert.equal(result.ship.nodes.some(n=>/operand/.test(n.name)),false,'Boolean operands remain geometry, not artwork');
