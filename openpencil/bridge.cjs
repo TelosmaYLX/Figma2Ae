@@ -225,7 +225,20 @@ function startBridge(options = {}) {
   const settingsPath = options.settingsPath || defaultSettingsPath();
   const pollIntervalMs = options.pollIntervalMs || 1200;
   const client = options.client || createClient(options.clientOptions || {});
-  const runner = options.runner || createRunner(client, { workspacePlugin });
+  const runnerFile = require.resolve('./runner.cjs');
+  let runnerStamp = null;
+  let activeRunner = options.runner || null;
+  function getRunner() {
+    if (options.runner) return options.runner;
+    const stamp = (() => { try { return fs.statSync(runnerFile).mtimeMs; } catch { return 0; } })();
+    if (!activeRunner || stamp !== runnerStamp) {
+      if (activeRunner) delete require.cache[runnerFile];
+      activeRunner = require(runnerFile).createRunner(client, { workspacePlugin });
+      runnerStamp = stamp;
+    }
+    return activeRunner;
+  }
+  getRunner();
   const mcpPort = Number(options.mcpPort || process.env.F2A_MCP_PORT || 7367);
   const enableHeadlessMcp = !!options.mcp;
   const autoStartAep = options.autoStartAep !== false;
@@ -472,7 +485,7 @@ function startBridge(options = {}) {
     }
     if (msg.type === 'locate-layer') {
       await enqueue(async () => {
-        const res = await runner.locateLayer(msg.nodeId, currentTarget());
+        const res = await getRunner().locateLayer(msg.nodeId, currentTarget());
         sendPluginMessage(res, socket);
       });
       return;
@@ -481,7 +494,7 @@ function startBridge(options = {}) {
       await enqueue(async () => {
         busy = true;
         try {
-          const out = await runner.markRaster(msg.type === 'mark-raster', currentTarget());
+          const out = await getRunner().markRaster(msg.type === 'mark-raster', currentTarget());
           for (const m of out) sendPluginMessage(m, socket);
         } catch (error) {
           sendPluginMessage({ type: 'error', message: error.message || String(error) }, socket);
@@ -496,7 +509,7 @@ function startBridge(options = {}) {
       await enqueue(async () => {
         busy = true;
         try {
-          const out = await runner.markRoot(msg.type === 'mark-root', currentTarget());
+          const out = await getRunner().markRoot(msg.type === 'mark-root', currentTarget());
           for (const m of out) sendPluginMessage(m, socket);
         } catch (error) {
           sendPluginMessage({ type: 'error', message: error.message || String(error) }, socket);
@@ -511,7 +524,7 @@ function startBridge(options = {}) {
       await enqueue(async () => {
         busy = true;
         try {
-          const out = await runner.runLayerTool(msg.action, currentTarget());
+          const out = await getRunner().runLayerTool(msg.action, currentTarget());
           for (const m of out) sendPluginMessage(m, socket);
         } catch (error) {
           sendPluginMessage({ type: 'error', message: error.message || String(error) }, socket);
@@ -526,7 +539,7 @@ function startBridge(options = {}) {
       await enqueue(async () => {
         busy = true;
         try {
-          await runner.exportSelection(msg, currentTarget(), {
+          await getRunner().exportSelection(msg, currentTarget(), {
             onMessage: m => sendPluginMessage(m, socket),
           });
         } finally {
@@ -542,13 +555,13 @@ function startBridge(options = {}) {
         sendPluginMessage({ type: 'mcp-busy', busy: true }, socket);
         try {
           if (msg.command === 'f2a_export_aep') {
-            await runner.executeMcpCommand(msg.command, msg.params || {}, currentTarget(), {
+            await getRunner().executeMcpCommand(msg.command, msg.params || {}, currentTarget(), {
               commandId: msg.id,
               onMessage: m => sendPluginMessage(m, socket),
             });
             return;
           }
-          const result = await runner.executeMcpCommand(msg.command, msg.params || {}, currentTarget(), {
+          const result = await getRunner().executeMcpCommand(msg.command, msg.params || {}, currentTarget(), {
             commandId: msg.id,
           });
           sendPluginMessage({ type: 'mcp-result', id: msg.id, result }, socket);
@@ -620,7 +633,7 @@ function startBridge(options = {}) {
                 rasterize: params.rasterize || { effects: true, paints: true, imageCrops: true, masks: true, booleans: true },
                 ...params,
               };
-              const exported = await runner.exportSelection(settings, currentTarget(), {
+              const exported = await getRunner().exportSelection(settings, currentTarget(), {
                 commandId: message.id,
                 resolveHeadlessShadows: true,
                 throwOnError: true,
@@ -645,7 +658,7 @@ function startBridge(options = {}) {
               }
               return;
             }
-            const result = await runner.executeMcpCommand(message.command, message.params || {}, currentTarget(), {
+            const result = await getRunner().executeMcpCommand(message.command, message.params || {}, currentTarget(), {
               commandId: message.id,
             });
             ws.send(JSON.stringify({ type: 'result', id: message.id, result }));
@@ -922,7 +935,7 @@ function startBridge(options = {}) {
   return {
     server,
     client,
-    runner,
+    get runner() { return getRunner(); },
     refreshState,
     ensureLocalAepServer,
     getState: () => state,

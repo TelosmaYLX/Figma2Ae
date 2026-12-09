@@ -584,10 +584,15 @@ function createRunner(client, runnerOptions = {}) {
     const sel = await resolveSelectionIds(target);
     const effectiveTarget = sel.target || target;
     if (action === 'expand') {
-      // OpenPencil's LayerTree stores expand state in the UI and expands every ancestor of
-      // selected nodes when `selection:changed` fires. Collecting one child from each deepest
-      // non-empty container lets a single `set_selection` call unfold every branch, then we
-      // restore the user's original selection while expanded branches stay open.
+      // OpenPencil's LayerTree keeps expand state in the Vue UI and unfolds every ancestor of
+      // selected nodes when EditorStore emits `selection:changed`. In OpenPencil v0.18, the
+      // `set_selection` MCP tool mutates an ephemeral FigmaAPI instance instead of EditorStore,
+      // so we invoke `window.openPencil.getStore().select(targetIds)` inside eval (then restore
+      // the prior selection immediately), falling back to `set_selection` when no browser store
+      // is present.
+      if (effectiveTarget && effectiveTarget.documentId && typeof client.activateDocument === 'function') {
+        try { await client.activateDocument(effectiveTarget); } catch {}
+      }
       const body = [
         'const roots = _selectionRoots();',
         'const scope = roots.length ? roots : (figma.currentPage && figma.currentPage.children ? figma.currentPage.children.slice() : []);',
@@ -599,7 +604,6 @@ function createRunner(client, runnerOptions = {}) {
         '  let anc = roots[i].parent, hasAnc = false;',
         '  while (anc && anc.type !== "PAGE") {',
         '    containerIds.add(anc.id);',
-        '    if ("expanded" in anc && anc.expanded === false) { try { anc.expanded = true; } catch {} }',
         '    hasAnc = true;',
         '    anc = anc.parent;',
         '  }',
@@ -607,10 +611,7 @@ function createRunner(client, runnerOptions = {}) {
         '}',
         'function walk(node) {',
         '  if (!node || !node.children || !node.children.length) return false;',
-        '  if (node.type !== "PAGE") {',
-        '    containerIds.add(node.id);',
-        '    if ("expanded" in node && node.expanded === false) { try { node.expanded = true; } catch {} }',
-        '  }',
+        '  if (node.type !== "PAGE") containerIds.add(node.id);',
         '  let hasContainerChild = false;',
         '  for (let i = 0; i < node.children.length; i++) {',
         '    if (walk(node.children[i])) hasContainerChild = true;',
@@ -622,13 +623,27 @@ function createRunner(client, runnerOptions = {}) {
         '  return true;',
         '}',
         'for (let i = 0; i < scope.length; i++) walk(scope[i]);',
-        'return { containerCount: containerIds.size, targetIds };',
+        'let appliedViaStore = false;',
+        'const store = (typeof window !== "undefined" && window.openPencil && typeof window.openPencil.getStore === "function")',
+        '  ? window.openPencil.getStore() : null;',
+        'if (targetIds.length && store && typeof store.select === "function") {',
+        '  const holdsTarget = !store.graph || typeof store.graph.getNode !== "function" || !!store.graph.getNode(targetIds[0]);',
+        '  if (holdsTarget) {',
+        '    const before = store.state && store.state.selectedIds ? Array.from(store.state.selectedIds) : [];',
+        '    store.select(targetIds);',
+        '    if (before.length) store.select(before);',
+        '    else if (typeof store.clearSelection === "function") store.clearSelection();',
+        '    appliedViaStore = true;',
+        '  }',
+        '}',
+        'return { containerCount: containerIds.size, targetIds, appliedViaStore };',
       ].join('\n');
       const script = buildEvalScript(body, { workspacePlugin, selectionIds: sel.ids });
       const { result } = await client.evalCode(script, effectiveTarget);
       const containerCount = result && typeof result.containerCount === 'number' ? result.containerCount : 0;
       const targetIds = result && Array.isArray(result.targetIds) ? result.targetIds : [];
-      if (targetIds.length) {
+      const appliedViaStore = !!(result && result.appliedViaStore);
+      if (targetIds.length && !appliedViaStore) {
         await client.callTool('set_selection', { ids: targetIds }, effectiveTarget);
         if (sel.ids.length) {
           try {
