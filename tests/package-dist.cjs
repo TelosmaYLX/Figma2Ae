@@ -7,7 +7,7 @@ const os = require('node:os');
 const {execFile, spawn} = require('node:child_process');
 const {promisify} = require('node:util');
 const {once} = require('node:events');
-const {createHash} = require('node:crypto');
+const {createHash, randomUUID} = require('node:crypto');
 const {fixture} = require('./direct-aep.cjs');
 const {gradePacket, inspectEffect} = require('./editable-image-grade.cjs');
 const {privacyIssues, photoshopInstaller} = require('../scripts/package-dist.cjs');
@@ -114,6 +114,10 @@ async function check() {
     assert.ok(packaged.includes('scripts/install-ae-plugins.ps1'));
     assert.ok(packaged.includes('scripts/install-f2a.ps1'));
     assert.ok(packaged.includes('scripts/update-f2a.ps1'));
+    assert.ok(packaged.includes('scripts/autostart-aep.pyw'));
+    assert.ok(packaged.includes('scripts/set-autostart.ps1'));
+    assert.ok(packaged.includes('client/autostartService.js'));
+    assert.ok(packaged.includes('client/settingsPanel.js'));
     assert.ok(packaged.includes(photoshopInstaller));
     assert.ok(packaged.includes('mcp/vendor/surehand/LICENSE'));
     assert.ok(packaged.includes('skills/f2a-figma-layer-tidy/SKILL.md'));
@@ -134,7 +138,7 @@ async function check() {
       if (entry) assert.equal(createHash('sha256').update(data).digest('hex'), entry.sha256, file);
     }
     // Check Windows PowerShell 5.1 syntax without changing this device's installation or registry.
-    for (const script of ['install-f2a.ps1', 'install-photoshop.ps1', 'install-ae-plugins.ps1']) {
+    for (const script of ['install-f2a.ps1', 'install-photoshop.ps1', 'install-ae-plugins.ps1', 'set-autostart.ps1', 'start-aep-export.ps1']) {
       await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
         '$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile($env:F2A_INSTALL_SCRIPT, [ref]$null, [ref]$e); if ($e) { $e; exit 1 }'],
       {windowsHide: true, env: {...process.env, F2A_INSTALL_SCRIPT: path.join(target, 'scripts/' + script)}});
@@ -170,11 +174,13 @@ async function check() {
       await fs.mkdir(path.dirname(file), {recursive:true});
       await fs.writeFile(file, text);
     };
-    // The updater installs the Figma 调色 plug-in; redirect that copy so the test never
-    // touches this machine's real After Effects installation.
+    // The updater installs the Figma 调色 plug-in and syncs logon auto-start; redirect both so
+    // the test never touches this machine's real After Effects or Windows startup entries.
     const fakePlugins = path.join(scratch, 'fake-ae-plugins');
+    const fakeRegRoot = 'HKCU:\\Software\\F2A-DistTest-' + randomUUID();
     const installEnv = {...env, USERPROFILE:profile, CODEX_HOME:'', DSH_HOME:'', CLAUDE_CONFIG_DIR:'',
-      CommonProgramW6432: path.join(scratch, 'empty-common-files'), F2A_AE_PLUGINS: fakePlugins};
+      CommonProgramW6432: path.join(scratch, 'empty-common-files'), F2A_AE_PLUGINS: fakePlugins,
+      F2A_AUTOSTART_REG_ROOT: fakeRegRoot};
     // Let Windows PowerShell 5.1 resolve its own modules in the isolated profile.
     for (const key of Object.keys(installEnv)) if (key.toLowerCase() === 'psmodulepath') delete installEnv[key];
     const otherPackage = path.join(scratch, 'another-package');
@@ -229,7 +235,19 @@ async function check() {
     assert.equal(await fs.readFile(path.join(block, 'local.txt'), 'utf8'), 'directory created by user');
     await fs.unlink(path.join(block, 'local.txt'));
     await fs.rmdir(block);
-    await update();
+    try {
+      await update();
+      const autoStartOut = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass',
+        '-File', path.join(target, 'scripts/set-autostart.ps1'), '-Action', 'Status', '-InstallDirectory', target, '-Json'],
+      {windowsHide: true, env: installEnv});
+      const autoStartState = JSON.parse(autoStartOut.stdout.trim());
+      assert.equal(autoStartState.enabled, true, 'updating from an older version enables logon auto-start by default');
+      assert.ok(autoStartState.command.includes('autostart-aep.pyw'));
+    } finally {
+      await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+        'if (Test-Path -LiteralPath $env:F2A_AUTOSTART_REG_ROOT) { Remove-Item -LiteralPath $env:F2A_AUTOSTART_REG_ROOT -Recurse -Force }'],
+      {windowsHide: true, env: installEnv}).catch(() => {});
+    }
     const installed = JSON.parse(await fs.readFile(manifestPath, 'utf8'));
     assert.equal(installed.version, manifest.version);
     assert.deepEqual(installed.skillDirectories.sort(), [sharedSkills, customSkills, dshSkills].sort());

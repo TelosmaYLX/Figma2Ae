@@ -55,7 +55,7 @@ async function build(output) {
   const nodeLicense = await fetch(`https://raw.githubusercontent.com/nodejs/node/${process.version}/LICENSE`);
   if (!nodeLicense.ok) throw new Error('Cannot retrieve the license for the bundled Node version.');
   await fs.writeFile(path.join(bundledNode, 'LICENSE.txt'), await nodeLicense.text());
-  const scripts = ['start-aep-export.ps1', 'install-aep-launcher.ps1', 'install-ae-plugins.ps1', 'install-aep-component.ps1', 'aep-server.cjs', 'open-aep-directory.ps1', 'export-aep.cjs', 'export-web.cjs', 'install-mcp.ps1', 'install-mcp-dsh.cjs'];
+  const scripts = ['start-aep-export.ps1', 'autostart-aep.pyw', 'set-autostart.ps1', 'install-aep-launcher.ps1', 'install-ae-plugins.ps1', 'install-aep-component.ps1', 'aep-server.cjs', 'open-aep-directory.ps1', 'export-aep.cjs', 'export-web.cjs', 'install-mcp.ps1', 'install-mcp-dsh.cjs'];
   await fs.mkdir(path.join(output, 'scripts'));
   for (const file of scripts) await fs.copyFile(path.join(root, 'scripts', file), path.join(output, 'scripts', file));
   await fs.cp(path.join(root, 'scripts/web'), path.join(output, 'scripts/web'), {recursive:true});
@@ -91,5 +91,5 @@ if (require.main === module) {
   const output = path.resolve(process.argv[2] || path.join(root, 'artifacts/F2A-AEP-Windows-x64'));
   build(output).catch(error => {console.error(error);process.exitCode=1;});
 }
-const instructions='\ufeffF2A AEP 导出组件（Windows x64）\r\n\r\n1. 双击 install.cmd，安装到当前用户目录。无需安装 Node、Python 或联网下载依赖。\r\n2. 用 cep-extension 内的文件更新 AE 中已有的 F2A 扩展，重新打开 F2A 面板。\r\n3. 在 Figma 中导入安装后目录下的 figma-plugin/manifest.json。安装程序会显示该路径。\r\n4. 选中内容，点击“导出 AEP（推荐）”。AE 面板会在需要时启动本地组件。\r\n\r\n本组件不添加开机启动项。首次冷启动需要打开 AE 的 F2A 面板；工程仍直接写入，不在 AE 中逐层搭建。\r\n保存窗口可改名，生成同名文件夹与 AEP，另含 Assets 和 report.json。\r\n支持 24.x、25.x、26.x，在导出按钮右侧选择版本。可编辑文字需对应字体。\r\n';
+const instructions='\ufeffF2A AEP 导出组件（Windows x64）\r\n\r\n1. 双击 install.cmd，安装到当前用户目录。无需安装 Node、Python 或联网下载依赖。\r\n2. 用 cep-extension 内的文件更新 AE 中已有的 F2A 扩展，重新打开 F2A 面板。\r\n3. 在 Figma 中导入安装后目录下的 figma-plugin/manifest.json。安装程序会显示该路径。\r\n4. 选中内容，点击“导出 AEP（推荐）”。导出服务默认设为开机自启，也可在 AE 面板右上角设置中随时关闭。\r\n\r\n支持不开 AE 直接在 Figma 中导出 AEP、PSD、HTML 或发送到 Photoshop。\r\n保存窗口可改名，生成同名文件夹与 AEP，另含 Assets 和 report.json。\r\n支持 24.x、25.x、26.x，在导出按钮右侧选择版本。可编辑文字需对应字体。\r\n';
 module.exports = {build,copyCepExtension,copyMcp,instructions};

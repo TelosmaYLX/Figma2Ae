@@ -4,7 +4,8 @@ param(
     [string]$SkillDirectory,
     [switch]$Update,
     [switch]$PromptForMcp,
-    [switch]$PromptForPhotoshop
+    [switch]$PromptForPhotoshop,
+    [switch]$NoAutoStart
 )
 
 $ErrorActionPreference = 'Stop'
@@ -82,6 +83,20 @@ try {
         & (Join-Path $PSScriptRoot 'install-ae-plugins.ps1') -AexPath $f2aPhotoshopLayerPlugin
     }
 
+    $f2aAutoStartScript = Join-Path $f2aTarget 'scripts\set-autostart.ps1'
+    $f2aAutoStartEnabled = $false
+    if (Test-Path -LiteralPath $f2aAutoStartScript -PathType Leaf) {
+        try {
+            $f2aAutoStartAction = if ($NoAutoStart) { 'Disable' } else { 'Sync' }
+            $f2aAutoStartJson = & $f2aAutoStartScript -Action $f2aAutoStartAction -InstallDirectory $f2aTarget -NodePath $f2aNode -Json
+            if ($f2aAutoStartJson) {
+                $f2aAutoStartEnabled = [bool](($f2aAutoStartJson | ConvertFrom-Json).enabled)
+            }
+        } catch {
+            Write-Warning ('开机自启配置失败：' + $_.Exception.Message)
+        }
+    }
+
     if (-not $Update) {
         foreach ($f2aVersion in 9..12) {
             $f2aKey = 'HKCU:\Software\Adobe\CSXS.' + $f2aVersion
@@ -103,6 +118,11 @@ Write-Host ("F2A v$($f2aManifest.version) 安装成功")
 Write-Host 'AE 扩展已安装'
 Write-Host "  $f2aTarget"
 Write-Host 'AEP 导出已就绪'
+if ($f2aAutoStartEnabled) {
+    Write-Host '导出服务已设为开机自启（可在 AE 面板右上角设置中关闭）'
+} else {
+    Write-Host '导出服务未设为开机自启（可在 AE 面板右上角设置中开启）'
+}
 if ($f2aManifest.skillDirectories.Count) {
     Write-Host ("Skill 已同步到 $($f2aManifest.skillDirectories.Count) 个目录")
     foreach ($directory in $f2aManifest.skillDirectories) { Write-Host "  $directory" }

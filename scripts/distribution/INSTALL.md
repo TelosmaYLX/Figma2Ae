@@ -38,7 +38,7 @@ CEP 扩展有两个合法位置，二选一：
 | **系统级（所有用户）** | `C:\Program Files (x86)\Common Files\Adobe\CEP\extensions\F2A` | 需管理员 | 系统级 CEP 扩展目录，与 Colorista、Motion tools 等第三方面板同处，AE 启动时统一扫描 |
 | 用户级（当前用户） | `%APPDATA%\Adobe\CEP\extensions\F2A` | 普通用户 | `install.cmd` 不带参数时的默认位置 |
 
-> ⚠️ **写权限前置提醒**：F2A 会在**自己所在的扩展目录内**创建 `.venv-aep`（Python 依赖）和 `artifacts\aep-service\`（AEP 服务日志）。装到 `Program Files` 时，安装、修复依赖、以及 AE 面板首次拉起 AEP 服务都需要管理员权限。若希望之后以普通用户日常使用，装完请授一次写权限（管理员 PowerShell 执行一次即可）：
+> ⚠️ **写权限前置提醒**：F2A 会在安装目录内创建 `.venv-aep`（Python 依赖）；日常运行时的导出服务日志默认写入安装目录下的 `artifacts\aep-service\`，当该目录无普通用户写权限时会自动回退到 `%LOCALAPPDATA%\F2A\logs\`。装到 `Program Files` 时，安装、更新和修复依赖仍需要管理员权限。若希望日常以普通用户管理目录，装完可授一次写权限（管理员 PowerShell 执行一次即可）：
 >
 > ```powershell
 > icacls "C:\Program Files (x86)\Common Files\Adobe\CEP\extensions\F2A" /grant "$env:USERNAME:(OI)(CI)M" /T
@@ -62,7 +62,7 @@ powershell -ExecutionPolicy Bypass -File "<扩展包中的 F2A 目录>\scripts\i
   -InstallDirectory "C:\Program Files (x86)\Common Files\Adobe\CEP\extensions\F2A"
 ```
 
-安装过程会：按 `package-manifest.json` 把文件复制到目标目录（已在目标目录内时只补依赖）→ 在目标目录建 `.venv-aep` 并安装 `scripts\aep\requirements.txt`（**需要联网**）→ 把 **Figma 调色** 插件复制到本机 AE CC 2019 及以上版本的 `Support Files\Plug-ins\F2A`（失败只警告，首次导出时再试）→ 为 CSXS.9–12 开启 CEP 调试模式 → 注册当前用户的 `f2a-aep` 唤起入口。更新时同样会刷新该插件，重启 AE 后「保留图片调色属性」即可直接使用原生调色效果。
+安装过程会：按 `package-manifest.json` 把文件复制到目标目录（已在目标目录内时只补依赖）→ 在目标目录建 `.venv-aep` 并安装 `scripts\aep\requirements.txt`（**需要联网**）→ 把 **Figma 调色** 插件复制到本机 AE CC 2019 及以上版本的 `Support Files\Plug-ins\F2A`（失败只警告，首次导出时再试）→ 为 CSXS.9–12 开启 CEP 调试模式 → 注册当前用户的 `f2a-aep` 唤起入口 → 为当前用户启用本地导出服务的登录开机自启（默认开启，安装时可传 `-NoAutoStart` 跳过，安装后可在 AE 面板右上角齿轮设置或 Windows 任务管理器「启动应用」中随时开关）。更新时同样会刷新该插件并沿用你的自启偏好，重启 AE 后「保留图片调色属性」即可直接使用原生调色效果。
 
 ### 1.3 用户级安装（默认，无需管理员）
 
@@ -232,7 +232,7 @@ python -c "import numpy, PIL; print('ok')"
 | --- | --- |
 | AE「扩展」菜单里没有 F2A | 没开 PlayerDebugMode（见 1.4-3）；或没重启 AE；或 CEP 目录多套了一层（应直接是 `...\extensions\F2A\CSXS\manifest.xml`）；确认装的是 AE 会扫描的目录（系统级 `Program Files (x86)\Common Files\Adobe\CEP\extensions` 或用户级 `%APPDATA%\Adobe\CEP\extensions`） |
 | 装到 `Program Files` 后 pip 报「拒绝访问」/ 服务启动失败 | 该目录需管理员写权限：用管理员 PowerShell 装，或按 1.1 的 `icacls` 授一次写权限 |
-| 面板提示找不到 AEP 服务 | `.venv-aep` 依赖没装好；点一次面板「导出 AEP」会自动拉起服务，也可手动 `powershell -File "<安装目录>\scripts\start-aep-export.ps1"`，日志在 `<安装目录>\artifacts\aep-service\` |
+| 面板提示找不到 AEP 服务 | `.venv-aep` 依赖没装好；点一次面板「导出 AEP」会自动拉起服务，也可手动 `powershell -File "<安装目录>\scripts\start-aep-export.ps1"`，日志在 `<安装目录>\artifacts\aep-service\`（无写权限时在 `%LOCALAPPDATA%\F2A\logs\`） |
 | `install.cmd` 报 Node/Python 版本不符 | 需要 **x64** 的 Node 20+ 与 Python 3.11+（含 pip/venv/Tcl-Tk），装完重开终端再跑 |
 | MCP 连上了但工具调用超时 | 把该 MCP 的启动/调用超时调到 60s / 120s（脚本已自动写入 Codex 配置） |
 | 像素校验报找不到 `before.png` | `save_screenshots` 的相对 `outDir` 是相对 **MCP 服务进程**的工作目录，可能不在你的 shell 目录；以返回的绝对 `path` 为准 |

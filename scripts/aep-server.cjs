@@ -176,6 +176,11 @@ async function openDirectory(directory) {
     '-File', path.join(__dirname, 'open-aep-directory.ps1'), '-Directory', directory], {windowsHide:true, timeout:15000});
 }
 
-if (require.main === module) start({port: process.argv.includes('--workspace') ? 17366 : 7366,
-  updateSignal: path.join(__dirname, '..', '.f2a-update-aep')});
+if (require.main === module) {
+  const envPort = Number(process.env.F2A_AEP_PORT);
+  const port = process.argv.includes('--workspace')
+    ? 17366
+    : (Number.isInteger(envPort) && envPort > 0 && envPort <= 65535 ? envPort : 7366);
+  start({port, updateSignal: path.join(__dirname, '..', '.f2a-update-aep')});
+}
 module.exports = {start, openDirectory, loadWeb, loadPsd};

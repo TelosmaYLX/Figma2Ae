@@ -21,6 +21,24 @@
         </svg>
       </button>
       <button type="button" id="mk-update" class="mk-header-button" hidden>检查更新</button>
+      <div class="mk-settings-wrap">
+        <button type="button" id="mk-settings" class="mk-header-button mk-settings" title="设置" aria-label="设置" aria-haspopup="dialog" aria-expanded="false" aria-controls="mk-settings-popover">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2.1"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+          </svg>
+        </button>
+        <div id="mk-settings-popover" class="mk-settings-popover" role="dialog" aria-label="设置" hidden>
+          <div class="mk-settings-title">设置</div>
+          <label class="mk-settings-option" for="mk-autostart">
+            <input type="checkbox" id="mk-autostart" checked>
+            <span class="mk-settings-copy">
+              <span class="mk-settings-label">开机自启导出服务</span>
+              <span id="mk-autostart-hint" class="mk-settings-hint">登录 Windows 时后台启动导出服务，无需先打开 AE</span>
+            </span>
+          </label>
+        </div>
+      </div>
     </div>
   </header>
 
@@ -165,6 +183,7 @@
   <script src="figmaBridge.js"></script>
   <script src="mcpBridge.js"></script>
   <script src="updatePanel.js"></script>
+  <script src="settingsPanel.js"></script>
   <script src="motionPreview.js"></script>
   <script src="motionPanel.js"></script>
   <script src="aeToolsPanel.js"></script>

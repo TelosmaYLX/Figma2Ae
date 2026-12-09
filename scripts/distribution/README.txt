@@ -22,9 +22,8 @@ F2A（Windows x64）
 - 系统级：C:\Program Files (x86)\Common Files\Adobe\CEP\extensions\F2A（需管理员运行）
 - 用户级：%APPDATA%\Adobe\CEP\extensions\F2A（install.cmd 不带参数时的默认值）
 安装程序会安装固定版本的 Python 依赖、启用 CEP 扩展调试模式，
-并为当前用户注册 f2a-aep 启动入口。
-装到 Program Files 时，安装、修复依赖和首次拉起 AEP 服务都需要管理员权限；
-日常以普通用户使用请给该目录授一次写权限（见 INSTALL.md）。
+并为当前用户注册 f2a-aep 启动入口及导出服务的登录开机自启（默认开启，可在 AE 面板右上角齿轮设置或 Windows 任务管理器「启动应用」中随时关闭；安装时传 -NoAutoStart 可跳过）。
+装到 Program Files 时，安装、更新和修复依赖需要管理员权限；日常运行日志在安装目录无写权限时会自动回退到 %LOCALAPPDATA%\F2A\logs\。
 如提示环境不存在，安装对应环境并重启相关应用，再运行 install.cmd。
 导出可编辑文字时，目标设备仍需安装原设计使用的字体。
 

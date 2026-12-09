@@ -1,4 +1,4 @@
-param(
+﻿param(
     [switch]$Background,
     [switch]$Restart,
     [string]$NodePath = 'node',
@@ -12,6 +12,51 @@ function Test-AepService([int]$Port = 7366) {
         $info = Invoke-RestMethod -Uri ('http://127.0.0.1:' + $Port + '/health') -TimeoutSec 1
         return $info.service -eq 'f2a-aep' -and $info.version -eq 3
     } catch { return $false }
+}
+
+function Test-WritableDirectory([string]$Directory) {
+    try {
+        [void](New-Item -ItemType Directory -Path $Directory -Force)
+        $probe = Join-Path $Directory ('.f2a-write-' + [guid]::NewGuid().ToString('N'))
+        [IO.File]::WriteAllText($probe, '')
+        [IO.File]::Delete($probe)
+        return $true
+    } catch { return $false }
+}
+
+function Resolve-AepLogRoot([string]$Root) {
+    $candidates = @((Join-Path $Root 'artifacts\aep-service'))
+    if (-not [string]::IsNullOrWhiteSpace($env:LOCALAPPDATA)) {
+        $candidates += (Join-Path $env:LOCALAPPDATA 'F2A\logs')
+    }
+    $candidates += (Join-Path ([IO.Path]::GetTempPath()) 'F2A\logs')
+    foreach ($candidate in $candidates) {
+        if (Test-WritableDirectory $candidate) { return $candidate }
+    }
+    return [IO.Path]::GetTempPath()
+}
+
+function Remove-OldAepLogs([string]$LogRoot, [int]$Port, [int]$KeepRuns = 10) {
+    if ($KeepRuns -lt 1) { return }
+    $prefix = 'service-' + $Port + '-'
+    $runs = @{}
+    foreach ($file in (Get-ChildItem -LiteralPath $LogRoot -File -Filter ($prefix + '*.log') -ErrorAction SilentlyContinue)) {
+        if ($file.Name -match '^(.+)\.(out|err)\.log$') {
+            $runId = $Matches[1]
+            if (-not $runs.ContainsKey($runId)) {
+                $runs[$runId] = [pscustomobject]@{ Time = $file.LastWriteTimeUtc; Files = New-Object System.Collections.Generic.List[string] }
+            }
+            if ($file.LastWriteTimeUtc -gt $runs[$runId].Time) { $runs[$runId].Time = $file.LastWriteTimeUtc }
+            $runs[$runId].Files.Add($file.FullName)
+        }
+    }
+    $keepExisting = [Math]::Max(0, $KeepRuns - 1)
+    $stale = @($runs.Values | Sort-Object -Property Time -Descending | Select-Object -Skip $keepExisting)
+    foreach ($entry in $stale) {
+        foreach ($path in $entry.Files) {
+            try { [IO.File]::Delete($path) } catch {}
+        }
+    }
 }
 
 if (-not $Restart -and (Test-AepService)) { Write-Output 'AEP export service is running.'; return }
@@ -62,20 +107,20 @@ try {
         }
     }
     if ($Background -or $Restart) {
-        $aepLogRoot = Join-Path $projectRoot 'artifacts\aep-service'
-        [void](New-Item -ItemType Directory -Path $aepLogRoot -Force)
+        $aepLogRoot = Resolve-AepLogRoot $projectRoot
         foreach ($port in $aepPorts) {
+            Remove-OldAepLogs $aepLogRoot $port 10
             $aepRunName = 'service-' + $port + '-' + (Get-Date -Format 'yyyyMMdd-HHmmss-fff')
             $aepArguments = '"' + $aepServer + '"'
             if ($port -eq 17366) { $aepArguments += ' --workspace' }
             $aepProcess = Start-Process -FilePath $NodePath -ArgumentList $aepArguments -WorkingDirectory $projectRoot -WindowStyle Hidden -RedirectStandardOutput (Join-Path $aepLogRoot ($aepRunName + '.out.log')) -RedirectStandardError (Join-Path $aepLogRoot ($aepRunName + '.err.log')) -PassThru
             $ready = $false
             for ($aepAttempt = 0; $aepAttempt -lt 30; $aepAttempt++) {
-                if ($aepProcess.HasExited) { throw 'AEP service exited. See artifacts/aep-service for details.' }
+                if ($aepProcess.HasExited) { throw ('AEP service exited. See ' + $aepLogRoot + ' for details.') }
                 if (Test-AepService $port) { $ready = $true; break }
                 Start-Sleep -Milliseconds 250
             }
-            if (-not $ready) { throw 'AEP service startup timed out. See artifacts/aep-service for details.' }
+            if (-not $ready) { throw ('AEP service startup timed out. See ' + $aepLogRoot + ' for details.') }
         }
         Write-Output 'AEP export service started.'
         return

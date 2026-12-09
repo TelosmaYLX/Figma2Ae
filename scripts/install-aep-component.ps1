@@ -32,5 +32,10 @@ if (Test-Path -LiteralPath $aepBlurPlugin) {
     & (Join-Path $aepSource 'scripts\install-ae-plugins.ps1') -AexPath $aepBlurPlugin -MinVersion 24
 }
 & (Join-Path $aepTarget 'scripts\install-aep-launcher.ps1')
+$aepAutoStart = Join-Path $aepTarget 'scripts\set-autostart.ps1'
+if (Test-Path -LiteralPath $aepAutoStart -PathType Leaf) {
+    try { & $aepAutoStart -Action Sync -InstallDirectory $aepTarget | Out-Null }
+    catch { Write-Warning ('开机自启配置失败：' + $_.Exception.Message) }
+}
 Write-Output ('Installed: ' + $aepTarget)
 Write-Output ('Figma plugin: ' + (Join-Path $aepTarget 'figma-plugin\manifest.json'))
