@@ -20,9 +20,9 @@
      Colour preservation and background blur are secondary export effects, so they share the
      效果 group instead of the layer and image fieldsets; both start unchecked.
      Node export and mask conversion are standard behavior, not redundant visible switches.
-     Sending to Photoshop is a secondary action alongside PSD export, with the same surface and 8px gap. -->
+     Sending to Photoshop and PSD export share the #0C8CE9 action fill with 8px gap; HTML export keeps the secondary surface. -->
 <style>
-  :root { --bg:#1e1e1e; --panel:#2a2a2a; --surface:#383838; --surface-hover:#464646; --surface-active:#303030; --line:#4b4b4b; --line-hover:#5a5a5a; --accent:#a78bfa; --text:#e8e8e8; --muted:#a3a3a3; --ok:#22c55e; --err:#ef4444; }
+  :root { --bg:#1e1e1e; --panel:#2a2a2a; --surface:#383838; --surface-hover:#464646; --surface-active:#303030; --line:#4b4b4b; --line-hover:#5a5a5a; --accent:#a78bfa; --ps-accent:#0c8ce9; --ps-accent-hover:#1a99f5; --ps-accent-active:#0a7acc; --text:#e8e8e8; --muted:#a3a3a3; --ok:#22c55e; --err:#ef4444; }
   html,body { margin:0; font:12px/1.4 -apple-system,"Segoe UI","Microsoft YaHei UI","Microsoft YaHei",Roboto,sans-serif; background:var(--bg); color:var(--text); color-scheme:dark; scrollbar-width:thin; }
   .wrap { padding:14px; box-sizing:border-box; max-width:480px; margin:0 auto; }
   .update-banner { margin-bottom:8px; padding:10px 12px; border-radius:8px; background:var(--panel); }
@@ -97,6 +97,10 @@
   .format-action:hover:not(:disabled) { background:var(--surface-hover); border-color:var(--line-hover); }
   .format-action:active:not(:disabled) { background:var(--surface-active); }
   .format-action:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .format-action.ps-action { border:0; background:var(--ps-accent); color:#fff; }
+  .format-action.ps-action:hover:not(:disabled) { background:var(--ps-accent-hover); }
+  .format-action.ps-action:active:not(:disabled) { background:var(--ps-accent-active); }
+  .format-action.ps-action:focus-visible { outline:2px solid #60b5f7; outline-offset:2px; }
   .settings { margin:16px 0 0; padding:12px; border:0; min-width:0; border-radius:8px; background:var(--panel); }
   .settings legend { padding:0 4px; font-weight:600; }
   .option { display:flex; align-items:center; gap:8px; min-height:28px; cursor:pointer; }
@@ -198,8 +202,8 @@
     <button id="export-aep" class="aep-export" disabled>导出为 AEP 工程</button>
   </div>
   <div class="settings web-settings" role="group" aria-label="其他格式导出">
-    <button id="send-photoshop" class="format-action" title="将图层放入 Photoshop 当前文档" disabled>发送到 Photoshop</button>
-    <button id="export-psd" class="format-action" disabled>导出为 PSD</button>
+    <button id="send-photoshop" class="format-action ps-action" title="将图层放入 Photoshop 当前文档" disabled>发送到 Photoshop</button>
+    <button id="export-psd" class="format-action ps-action" disabled>导出为 PSD</button>
     <button id="export-web" class="format-action" disabled>导出为 HTML 网页</button>
   </div>
   <div id="msg" class="msg"></div>

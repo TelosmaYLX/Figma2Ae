@@ -898,6 +898,7 @@ async function testClientAndRunnerAndExport() {
       assert.ok(html.includes('.send-settings { margin-top: 0 !important; }'), 'Top gap above image folder settings must be tightened');
       assert.ok(html.includes('renderWindowState({ supported: true, topmost: next })'), 'Pin button must update optimistically for instant animation');
       assert.ok(html.includes('导出为 AEP 工程'));
+      assert.ok(html.includes('--ps-accent:#0c8ce9;') && html.includes('id=\\"send-photoshop\\" class=\\"format-action ps-action\\"') && html.includes('id=\\"export-psd\\" class=\\"format-action ps-action\\"'), 'OpenPencil embedded panel inherits #0C8CE9 Photoshop/PSD buttons');
 
       const iconPngRes = await fetch('http://127.0.0.1:' + bridgePort + '/icon-256.png');
       assert.equal(iconPngRes.status, 200);
