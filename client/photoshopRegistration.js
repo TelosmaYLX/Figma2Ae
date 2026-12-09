@@ -176,9 +176,21 @@ function calibrate(layer, spec, plan, cached, source) {
   // A magnified edge needs a wider patch to span enough source texels.
   const w = Math.min(width, limits[0] > 1 ? 81 : 27);
   const h = Math.min(height, limits[1] > 1 ? 81 : 27);
-  const angle = spec.rotation * Math.PI / 180, c = Math.cos(angle), s = Math.sin(angle);
-  const axes = {ux: 100 * c / spec.scale[0], uy: 100 * s / spec.scale[0],
-    vx: -100 * s / spec.scale[1], vy: 100 * c / spec.scale[1]};
+  let axes;
+  if (spec.skew) {
+    const ro = spec.skew.rotation * Math.PI / 180, ri = spec.rotation * Math.PI / 180;
+    const co = Math.cos(ro), so = Math.sin(ro), ci = Math.cos(ri), si = Math.sin(ri);
+    const sx = spec.skew.scale[0] / 100, sy = spec.skew.scale[1] / 100;
+    const a = co * sx * ci - so * sy * si, b = so * sx * ci + co * sy * si;
+    const c = co * (-sx * si) - so * sy * ci, d = so * (-sx * si) + co * sy * ci;
+    const det = a * d - b * c;
+    if (!det) return;
+    axes = {ux: d / det, uy: -c / det, vx: -b / det, vy: a / det};
+  } else {
+    const angle = spec.rotation * Math.PI / 180, c = Math.cos(angle), s = Math.sin(angle);
+    axes = {ux: 100 * c / spec.scale[0], uy: 100 * s / spec.scale[0],
+      vx: -100 * s / spec.scale[1], vy: 100 * c / spec.scale[1]};
+  }
   const original = projectedSource(source, spec, axes), reference = intensity(cached);
   const cols = Math.min(8, Math.floor(width / w)), rows = Math.min(8, Math.floor(height / h));
   const measurements = [], ref = new Float32Array(w * h), src = new Float32Array(w * h);

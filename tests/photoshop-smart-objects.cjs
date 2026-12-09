@@ -5,6 +5,7 @@ const fs = require('node:fs/promises');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const vm = require('node:vm');
 const {once} = require('node:events');
 const {readPsd, writePsd} = require('../scripts/psd/ag-psd.cjs');
 const {decodePngRgba, encodePngRgba} = require('../openpencil/png.cjs');
@@ -444,6 +445,364 @@ async function run(root) {
   } finally { server.close(); }
 }
 
+async function checkSkewedSmartObjects(root) {
+  function composeNullSkew(nullRotDeg, nullScalePct, childRotDeg) {
+    const ro = nullRotDeg * Math.PI / 180, ri = childRotDeg * Math.PI / 180;
+    const co = Math.cos(ro), so = Math.sin(ro), ci = Math.cos(ri), si = Math.sin(ri);
+    const sx = nullScalePct[0] / 100, sy = nullScalePct[1] / 100;
+    return [
+      co * sx * ci - so * sy * si,
+      so * sx * ci + co * sy * si,
+      co * (-sx * si) - so * sy * ci,
+      so * (-sx * si) + co * sy * ci,
+    ];
+  }
+  function cornersFromAffine(w, h, a, b, c, d, tx, ty) {
+    return [
+      tx, ty,
+      tx + a * w, ty + b * w,
+      tx + a * w + c * h, ty + b * w + d * h,
+      tx + c * h, ty + d * h,
+    ];
+  }
+  function close(actual, expected, eps, msg) {
+    assert.ok(Math.abs(actual - expected) <= eps, `${msg}: expected ${expected}, got ${actual}`);
+  }
+
+  const width = 96, height = 64;
+  const texture = (u, v) => 128 + 42 * Math.sin(u * 0.25 + v * 0.08) + 33 * Math.cos(u * 0.11 - v * 0.29);
+  const srcArt = raster(width, height, texture);
+  const srcPng = encodePngRgba(width, height, srcArt.data);
+
+  // 1) Skewed raster Smart Object with deliberate subpixel sampling shift (+0.41, -0.29) to test calibrate()
+  const [a1, b1, c1, d1, tx1, ty1] = [1.1, 0.18, 0.36, 0.92, 40, 30];
+  const tf1 = cornersFromAffine(width, height, a1, b1, c1, d1, tx1, ty1);
+  const det1 = a1 * d1 - b1 * c1;
+  const shift1 = [0.41, -0.29];
+  const xs1 = [tf1[0], tf1[2], tf1[4], tf1[6]], ys1 = [tf1[1], tf1[3], tf1[5], tf1[7]];
+  const l1 = Math.floor(Math.min(...xs1)), t1 = Math.floor(Math.min(...ys1));
+  const w1 = Math.ceil(Math.max(...xs1)) - l1, h1 = Math.ceil(Math.max(...ys1)) - t1;
+  const cx1 = (tf1[0] + tf1[4]) / 2, cy1 = (tf1[1] + tf1[5]) / 2;
+  const cachedData = new Uint8ClampedArray(w1 * h1 * 4);
+  for (let y = 0; y < h1; y++) {
+    for (let x = 0; x < w1; x++) {
+      const dx = (l1 + x + 0.5) - (cx1 + shift1[0]), dy = (t1 + y + 0.5) - (cy1 + shift1[1]);
+      const u = (d1 * dx - c1 * dy) / det1 + width / 2;
+      const v = (-b1 * dx + a1 * dy) / det1 + height / 2;
+      if (u < 0 || u >= width || v < 0 || v >= height) continue;
+      const val = Math.max(0, Math.min(255, Math.round(texture(u, v))));
+      const idx = (y * w1 + x) * 4;
+      cachedData[idx] = cachedData[idx + 1] = cachedData[idx + 2] = val;
+      cachedData[idx + 3] = 255;
+    }
+  }
+  const cached1 = {width: w1, height: h1, data: cachedData};
+  const skewedRaster = {
+    name: 'Skew Photo', id: 101, left: l1, top: t1, imageData: cached1,
+    placedLayer: {id: bitmap, type: 'raster', width, height, transform: tf1},
+  };
+
+  // 2) Skewed + flipped raster Smart Object with a skewed vectorMask
+  const [a2, b2, c2, d2, tx2, ty2] = [0.85, -0.22, -0.35, -0.95, 220, 140];
+  const tf2 = cornersFromAffine(width, height, a2, b2, c2, d2, tx2, ty2);
+  const maskLocal = [[12, 8], [84, 8], [84, 56], [12, 56]];
+  const maskDoc = maskLocal.map(([u, v]) => [tx2 + a2 * u + c2 * v, ty2 + b2 * u + d2 * v]);
+  const skewedFlippedMasked = {
+    name: 'Skew Flip Mask', id: 102, left: 10, top: 10, imageData: pixels,
+    placedLayer: {id: bitmap, type: 'raster', width, height, transform: tf2},
+    vectorMask: {paths: [{operation: 'combine', knots: maskDoc.map(([x, y]) => ({points: [x, y, x, y, x, y]}))}]},
+  };
+
+  // 3) Skewed .psb Smart Object containing editable upright text + a nested skewed raster Smart Object
+  const [aIn, bIn, cIn, dIn, txIn, tyIn] = [0.5, 0.08, -0.15, 0.5, 16, 12];
+  const tfIn = cornersFromAffine(width, height, aIn, bIn, cIn, dIn, txIn, tyIn);
+  const innerPsb = Buffer.from(writePsd({
+    width: 120, height: 80,
+    children: [
+      {type: 'text', name: 'Headline', blendMode: 'normal', opacity: 1,
+        text: {text: 'Skewed Text', shapeType: 'box', boxBounds: [0, 0, 100, 24], transform: [1, 0, 0, 1, 10, 10],
+          style: {font: {name: 'ArialMT'}, fontSize: 18, fillColor: {r: 0, g: 0, b: 0, a: 255}}}},
+      {name: 'Nested Skew', id: 201, left: 10, top: 10, imageData: pixels,
+        placedLayer: {id: bitmap, type: 'raster', width, height, transform: tfIn}},
+    ],
+    linkedFiles: [{id: bitmap, name: 'Nested.png', data: srcPng}],
+  }, {psb: true}));
+  const [a3, b3, c3, d3, tx3, ty3] = [1, 0.14, 0.32, 1, 200, 200];
+  const tf3 = cornersFromAffine(120, 80, a3, b3, c3, d3, tx3, ty3);
+  const skewedPsb = {
+    name: 'Skew Text Comp', id: 103, left: 200, top: 200, imageData: pixels,
+    placedLayer: {id: documentId, type: 'raster', width: 120, height: 80, transform: tf3},
+  };
+
+  // 4) Non-affine perspective trapezoid Smart Object: MUST still be skipped even with preserveSkew: true!
+  const perspective = {
+    name: 'Perspective', id: 104, left: 10, top: 240, imageData: pixels,
+    placedLayer: {id: bitmap, type: 'raster', width, height, transform: [10, 240, 100, 245, 120, 310, 5, 300]},
+  };
+
+  const docFile = path.join(root, 'skewed-smart.psd');
+  const docBytes = Buffer.from(writePsd({
+    width: 420, height: 360,
+    children: [skewedRaster, skewedFlippedMasked, skewedPsb, perspective],
+    linkedFiles: [
+      {id: bitmap, name: 'Photo.png', data: srcPng},
+      {id: documentId, name: 'SkewText.psb', data: innerPsb},
+    ],
+  }));
+  await fs.writeFile(docFile, docBytes);
+
+  const plan = planLayout(await readLayout(docFile), null, true);
+  assert.equal(plan.smartObjects.length, 4);
+
+  // With preserveSkew OFF (default): all 4 are skipped (3 skewed + 1 perspective)
+  const offDir = path.join(root, 'skew-off');
+  await fs.mkdir(offDir);
+  const off = await extract(docFile, plan.smartObjects, () => offDir, {files: []});
+  assert.equal(off.job.instances.length, 0, 'default preserveSkew=false must skip all skewed smart objects');
+  assert.equal(off.job.skipped, 4);
+
+  // With preserveSkew ON: all 3 affine skewed smart objects + nested skewed child extract; perspective still skipped!
+  const onDir = path.join(root, 'skew-on');
+  await fs.mkdir(onDir);
+  const on = await extract(docFile, plan.smartObjects, () => onDir, {files: []}, docFile, {preserveSkew: true});
+  assert.equal(on.job.instances.length, 3, 'preserveSkew=true extracts all 3 affine skewed smart objects');
+  assert.equal(on.job.skipped, 1, 'perspective trapezoid must remain skipped');
+
+  const inst1 = on.job.instances.find(i => on.job.resources[i.resource].name === 'Skew Photo');
+  const inst2 = on.job.instances.find(i => on.job.resources[i.resource].name === 'Skew Flip Mask');
+  const inst3 = on.job.instances.find(i => on.job.resources[i.resource].name === 'Skew Text Comp');
+  assert.ok(inst1 && inst1.skew && inst2 && inst2.skew && inst3 && inst3.skew);
+
+  // Verify SVD reconstruction for all 3 + nested skewed child
+  for (const [inst, exp, label] of [
+    [inst1, [a1, b1, c1, d1], 'Skew Photo'],
+    [inst2, [a2, b2, c2, d2], 'Skew Flip Mask'],
+    [inst3, [a3, b3, c3, d3], 'Skew Text Comp'],
+  ]) {
+    const got = composeNullSkew(inst.skew.rotation, inst.skew.scale, inst.rotation);
+    for (let k = 0; k < 4; k++) close(got[k], exp[k], 1e-4, `${label} M[${k}]`);
+  }
+  // Verify calibrate() measured and corrected the deliberate subpixel sampling shift on skewed raster!
+  close(inst1.position[0], cx1 + shift1[0], 0.05, 'Skew Photo calibrated X');
+  close(inst1.position[1], cy1 + shift1[1], 0.05, 'Skew Photo calibrated Y');
+  // Verify skewed vectorMask knots mapped accurately back to source [0..width, 0..height]
+  inst2.mask.vertices.forEach(([u, v], idx) => {
+    close(u, maskLocal[idx][0], 1e-3, `Skew Flip Mask vertex[${idx}].u`);
+    close(v, maskLocal[idx][1], 1e-3, `Skew Flip Mask vertex[${idx}].v`);
+  });
+  // Verify nested skewed smart object inside .psb
+  const nestedInst = on.job.resources[inst3.resource].children.instances[0];
+  assert.ok(nestedInst && nestedInst.skew, 'nested skewed smart object inside .psb must also extract with skew');
+  const gotNested = composeNullSkew(nestedInst.skew.rotation, nestedInst.skew.scale, nestedInst.rotation);
+  for (let k = 0; k < 4; k++) close(gotNested[k], [aIn, bIn, cIn, dIn][k], 1e-4, `Nested Skew M[${k}]`);
+
+  // Verify AE host/photoshop/smartObjects.jsx + import.jsx appendLayers with mock AE VM
+  const smartJsx = await fs.readFile(path.resolve(__dirname, '../host/photoshop/smartObjects.jsx'), 'utf8');
+  const importJsx = await fs.readFile(path.resolve(__dirname, '../host/photoshop/import.jsx'), 'utf8');
+  let nextId = 1;
+  const projectItems = [];
+  class FootageItem {
+    constructor(name, w, h, parentFolder) {
+      this.id = nextId++; this.name = name; this.width = w; this.height = h;
+      this.pixelAspect = 1; this.parentFolder = parentFolder || null;
+    }
+    remove() { const i = projectItems.indexOf(this); if (i >= 0) projectItems.splice(i, 1); }
+  }
+  class CompItem {
+    constructor(name, w, h, parentFolder) {
+      this.id = nextId++; this.name = name; this.width = w; this.height = h;
+      this.pixelAspect = 1; this.duration = 10; this.frameRate = 30;
+      this.parentFolder = parentFolder || null;
+      this._layers = [];
+      this.selectedLayers = [];
+      const self = this;
+      this.layers = {
+        add(src) { return self._makeLayer(src); },
+        addNull() {
+          const nullSrc = new FootageItem('Null', 100, 100, null);
+          projectItems.push(nullSrc);
+          const l = self._makeLayer(nullSrc);
+          l.nullLayer = true;
+          return l;
+        },
+      };
+    }
+    get numLayers() { return this._layers.length; }
+    layer(i) { return this._layers[i - 1]; }
+    _makeLayer(src) {
+      const comp = this;
+      const mkProp = v => ({value: v, setValue(nv) { this.value = Array.isArray(nv) ? nv.slice() : nv; }});
+      const masks = [];
+      const maskParade = i => masks[i - 1];
+      Object.defineProperty(maskParade, 'numProperties', {get() { return masks.length; }});
+      maskParade.addProperty = () => {
+        const m = {
+          maskMode: null, inverted: false,
+          _shape: mkProp(null),
+          property(k) { if (k === 'ADBE Mask Shape') return this._shape; },
+        };
+        masks.push(m);
+        return m;
+      };
+      const lyr = {
+        name: src ? src.name : 'Layer', source: src, containingComp: comp,
+        enabled: true, locked: false, selected: false, parent: null, outPoint: comp.duration,
+        nullLayer: false, hasTrackMatte: false,
+        anchorPoint: mkProp([0, 0]), position: mkProp([0, 0]), scale: mkProp([100, 100]), rotation: mkProp(0),
+        property(k) { if (k === 'ADBE Mask Parade') return maskParade; return null; },
+        replaceSource(newSrc) { this.source = newSrc; },
+        moveAfter(other) {
+          const i = comp._layers.indexOf(this); if (i >= 0) comp._layers.splice(i, 1);
+          comp._layers.splice(comp._layers.indexOf(other) + 1, 0, this);
+        },
+        setParentWithJump(p) { this.parent = p; },
+        copyToComp(dest) {
+          const c = dest._makeLayer(this.source);
+          c.name = this.name; c.enabled = this.enabled; c.nullLayer = this.nullLayer;
+          c.anchorPoint.setValue(this.anchorPoint.value);
+          c.position.setValue(this.position.value);
+          c.scale.setValue(this.scale.value);
+          c.rotation.setValue(this.rotation.value);
+          const mp = c.property('ADBE Mask Parade');
+          for (let mi = 0; mi < masks.length; mi++) {
+            const cm = mp.addProperty('ADBE Mask Atom');
+            cm.maskMode = masks[mi].maskMode;
+            cm.inverted = masks[mi].inverted;
+            cm.property('ADBE Mask Shape').setValue(masks[mi].property('ADBE Mask Shape').value);
+          }
+          return c;
+        },
+        remove() { const i = comp._layers.indexOf(this); if (i >= 0) comp._layers.splice(i, 1); },
+      };
+      Object.defineProperty(lyr, 'index', {get() { return comp._layers.indexOf(this) + 1; }});
+      comp._layers.unshift(lyr);
+      return lyr;
+    }
+    openInViewer() {}
+    remove() { const i = projectItems.indexOf(this); if (i >= 0) projectItems.splice(i, 1); }
+  }
+  const rootFolder = {id: nextId++, name: 'Root'};
+  const sourceComp = new CompItem('skewed-smart', 420, 360, rootFolder);
+  const destComp = new CompItem('Active Target', 420, 360, rootFolder);
+  projectItems.push(sourceComp, destComp);
+  // Build native PSD placeholder layers in PSD paint order (bottom to top so top is index 1)
+  for (const [nm, w, h] of [['Skew Photo', w1, h1], ['Skew Flip Mask', 10, 10], ['Skew Text Comp', 10, 10], ['Perspective', 10, 10]]) {
+    const f = new FootageItem(nm, w, h, rootFolder);
+    projectItems.push(f);
+    const l = sourceComp.layers.add(f);
+    l.name = nm;
+  }
+  // Prepare imported nested .psb CompItem for when smartObjects.jsx imports Skew Text Comp.psb
+  function makeImportedPsb() {
+    const c = new CompItem('Skew Text Comp', 120, 80, rootFolder);
+    const headline = new FootageItem('Headline', 100, 24, rootFolder);
+    const nested = new FootageItem('Nested Skew', 10, 10, rootFolder);
+    projectItems.push(c, headline, nested);
+    c.layers.add(headline).name = 'Headline';
+    c.layers.add(nested).name = 'Nested Skew';
+    return c;
+  }
+  const aeSandbox = {
+    CompItem, FootageItem,
+    ImportAsType: {COMP_CROPPED_LAYERS: 'COMP_CROPPED_LAYERS', FOOTAGE: 'FOOTAGE', COMP: 'COMP'},
+    MaskMode: {ADD: 'ADD'},
+    Shape: function Shape() {},
+    File: Object.assign(function File(p) { this.fsName = p; this.exists = true; }, {encode: s => s}),
+    ImportOptions: function ImportOptions(f) { this.file = f; this.canImportAs = () => true; },
+    isValid: x => !!x,
+    app: {
+      beginUndoGroup() {}, endUndoGroup() {},
+      project: {
+        file: null, rootFolder, activeItem: destComp,
+        get numItems() { return projectItems.length; },
+        item(i) { return projectItems[i - 1]; },
+        items: {
+          addComp(name, w, h) {
+            const c = new CompItem(name, w, h, rootFolder);
+            projectItems.push(c);
+            return c;
+          },
+        },
+        importFile(io) {
+          const p = decodeURI(io.file.fsName);
+          if (p.endsWith('skewed-smart.psd')) return sourceComp;
+          if (p.endsWith('.psb')) return makeImportedPsb();
+          const f = new FootageItem(path.basename(p), width, height, rootFolder);
+          projectItems.push(f);
+          return f;
+        },
+      },
+    },
+  };
+  vm.createContext(aeSandbox);
+  vm.runInContext(smartJsx, aeSandbox);
+  vm.runInContext(importJsx, aeSandbox);
+
+  // Run full F2APhotoshop.receive into active destComp (exercises capture + apply + appendLayers copyToComp + setParentWithJump!)
+  const reply = aeSandbox.F2APhotoshop.receive({
+    projectFile: '', importAs: 'COMP_CROPPED_LAYERS', compId: destComp.id,
+    file: docFile, smartObjects: on.job,
+  });
+  const fields = reply.split('\t');
+  assert.equal(fields[0], 'ok', 'AE receive with skewed smart objects must succeed: ' + reply);
+  assert.equal(Number(fields[6]), 4, '3 outer skewed + 1 nested skewed = 4 expanded');
+  assert.equal(Number(fields[7]), 1, 'perspective layer remains 1 skipped');
+
+  // Verify destination active comp layers:
+  const photoLyr = destComp._layers.find(l => l.name === 'Skew Photo');
+  assert.ok(photoLyr && photoLyr.source instanceof CompItem && photoLyr.source.name === 'Skew Photo 原图',
+    'Skewed raster Smart Object must wrap unskewed footage in upright 原图 precomp');
+  assert.equal(photoLyr.source._layers[0].rotation.value, 0, 'Inner raster footage must be upright 0 deg');
+  assert.ok(photoLyr.parent && photoLyr.parent.nullLayer && !photoLyr.parent.enabled && photoLyr.parent.name === 'Skew Photo 倾斜',
+    'Skewed raster precomp layer must parent to disabled 倾斜 Null in destination comp');
+  assert.equal(photoLyr.parent.index, photoLyr.index + 1, 'Null sits directly after layer');
+  assert.deepEqual(Array.from(photoLyr.position.value), [0, 0], 'Child local position stays [0,0] after appendLayers');
+  assert.deepEqual(Array.from(photoLyr.scale.value), [100, 100], 'Child local scale stays [100,100] after appendLayers');
+  const photoGot = composeNullSkew(photoLyr.parent.rotation.value, photoLyr.parent.scale.value, photoLyr.rotation.value);
+  for (let k = 0; k < 4; k++) close(photoGot[k], [a1, b1, c1, d1][k], 1e-4, `AE dest Skew Photo M[${k}]`);
+
+  const maskLyr = destComp._layers.find(l => l.name === 'Skew Flip Mask');
+  assert.ok(maskLyr, 'Skew Flip Mask layer missing');
+  assert.ok(maskLyr.parent && maskLyr.parent.nullLayer, 'Skew Flip Mask must parent to skew Null');
+  assert.equal(maskLyr.property('ADBE Mask Parade').numProperties, 1, 'Skew Flip Mask keeps its affine-mapped vector mask');
+
+  const psbLyr = destComp._layers.find(l => l.name === 'Skew Text Comp');
+  assert.ok(psbLyr && psbLyr.source instanceof CompItem && psbLyr.source.name === 'Skew Text Comp',
+    'Skewed .psb Smart Object reuses its upright .psb CompItem directly without double-nesting');
+  assert.ok(psbLyr.parent && psbLyr.parent.nullLayer && !psbLyr.parent.enabled && psbLyr.parent.name === 'Skew Text Comp 倾斜');
+  const nestedLyr = psbLyr.source._layers.find(l => l.name === 'Nested Skew');
+  assert.ok(nestedLyr && nestedLyr.source instanceof CompItem && nestedLyr.source.name === 'Nested Skew 原图',
+    'Nested skewed raster inside .psb also gets upright precomp + skew Null');
+  assert.ok(nestedLyr.parent && nestedLyr.parent.nullLayer && nestedLyr.parent.name === 'Nested Skew 倾斜');
+
+  // Verify HTTP bridge respects preserveSkew=1 vs omitted
+  let lastJob;
+  const srv = http.createServer(create({
+    extension: path.join(__dirname, '..'), imageFolder: () => root, literal: JSON.stringify,
+    evaluate(script, done) {
+      if (script.endsWith('F2APhotoshop.target()')) return done('target\t1\tMain\t');
+      lastJob = JSON.parse(script.split('F2APhotoshop.receive(').pop().slice(0, -1));
+      done(['ok', 'Main', 'layers', 4, 0, 0, lastJob.smartObjects.instances.length, lastJob.smartObjects.skipped, ''].join('\t'));
+    },
+  }));
+  srv.listen(0, '127.0.0.1');
+  await once(srv, 'listening');
+  try {
+    const base = 'http://127.0.0.1:' + srv.address().port + '/photoshop', headers = {'X-F2A-Photoshop': '1'};
+    const tgt = await (await fetch(base + '/target', {headers})).json();
+    assert.equal(tgt.canPreserveSmartSkew, true, 'Bridge target must advertise canPreserveSmartSkew');
+    await fetch(base + '/import?target=' + tgt.token + '&expandSmartObjects=1', {
+      method: 'POST', headers: {...headers, 'Content-Type': 'application/octet-stream'}, body: docBytes,
+    });
+    assert.equal(lastJob.smartObjects.instances.length, 0, 'Bridge without preserveSkew=1 skips skewed smart objects');
+    await fetch(base + '/import?target=' + tgt.token + '&expandSmartObjects=1&preserveSkew=1', {
+      method: 'POST', headers: {...headers, 'Content-Type': 'application/octet-stream'}, body: docBytes,
+    });
+    assert.equal(lastJob.smartObjects.instances.length, 3, 'Bridge with preserveSkew=1 expands all 3 affine skewed smart objects');
+    assert.ok(lastJob.smartObjects.instances.every(i => i.skew), 'Each skewed placement carries SVD skew payload');
+  } finally { srv.close(); }
+}
+
 (async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'f2a-smart-objects-'));
   try {
@@ -453,6 +812,7 @@ async function run(root) {
     checkSourcePixels();
     await checkRegistration(root);
     await checkPhotoshopSampling(root);
+    await checkSkewedSmartObjects(root);
   } finally { await fs.rm(root, {recursive: true, force: true}); }
-  console.log('PASS: PS layer names, aliases, duplicate names, nested PSB, subpixel registration, flat storage, legacy links and cleanup');
+  console.log('PASS: PS layer names, aliases, duplicate names, nested PSB, subpixel registration, optional skew preservation, flat storage, legacy links and cleanup');
 })().catch(error => { console.error(error); process.exitCode = 1; });

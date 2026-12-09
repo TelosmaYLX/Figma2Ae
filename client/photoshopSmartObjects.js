@@ -36,7 +36,19 @@ function flatWarp(warp, w, h) {
     Math.abs(p.x - w * (i % 4) / 3) < 0.001 && Math.abs(p.y - h * Math.floor(i / 4) / 3) < 0.001);
 }
 
-function placement(layer) {
+function decomposeAffine(a, b, c, d) {
+  const e = (a + d) / 2, f = (a - d) / 2, g = (b + c) / 2, h = (b - c) / 2;
+  const q = Math.hypot(e, h), r = Math.hypot(f, g);
+  const a1 = Math.atan2(h, e), a2 = Math.atan2(g, f);
+  return {
+    sx: q + r,
+    sy: q - r,
+    rotOuter: (a1 + a2) * 90 / Math.PI,
+    rotInner: (a1 - a2) * 90 / Math.PI,
+  };
+}
+
+function placement(layer, allowSkew) {
   const p = layer && layer.placedLayer;
   if (!p || !(p.width > 0 && p.height > 0) || !flatWarp(p.warp, p.width, p.height) ||
       (p.filter && p.filter.enabled !== false) || p.comp >= 0 || p.frameCount > 1 ||
@@ -46,15 +58,30 @@ function placement(layer) {
   if (!t || t.length !== 8 || !t.every(Number.isFinite)) return null;
   const dx = t[2] - t[0], dy = t[3] - t[1], vx = t[6] - t[0], vy = t[7] - t[1];
   const u = Math.hypot(dx, dy), v = Math.hypot(vx, vy), cross = dx * vy - dy * vx;
-  if (!u || !v || Math.abs(dx * vx + dy * vy) > u * v * 0.000001 ||
+  if (!u || !v || Math.abs(cross) <= u * v * 0.000001 ||
       Math.abs(t[4] - t[2] - vx) > 0.001 || Math.abs(t[5] - t[3] - vy) > 0.001) return null;
-  const spec = {width: p.width, height: p.height, position: [(t[0] + t[4]) / 2, (t[1] + t[5]) / 2],
-    scale: [100 * u / p.width, (cross < 0 ? -100 : 100) * v / p.height], rotation: Math.atan2(dy, dx) * 180 / Math.PI};
-  // A single flip has two equivalent AE decompositions. Keep a horizontal
-  // reflection horizontal when that avoids an extra half turn.
-  if (cross < 0 && Math.abs(spec.rotation) > 90) {
-    spec.scale = [-spec.scale[0], -spec.scale[1]];
-    spec.rotation += spec.rotation < 0 ? 180 : -180;
+  const isSkewed = Math.abs(dx * vx + dy * vy) > u * v * 0.000001;
+  if (isSkewed && !allowSkew) return null;
+  let spec;
+  if (isSkewed) {
+    const dec = decomposeAffine(dx / p.width, dy / p.width, vx / p.height, vy / p.height);
+    spec = {
+      width: p.width,
+      height: p.height,
+      position: [(t[0] + t[4]) / 2, (t[1] + t[5]) / 2],
+      scale: [100, 100],
+      rotation: dec.rotInner,
+      skew: {scale: [dec.sx * 100, dec.sy * 100], rotation: dec.rotOuter},
+    };
+  } else {
+    spec = {width: p.width, height: p.height, position: [(t[0] + t[4]) / 2, (t[1] + t[5]) / 2],
+      scale: [100 * u / p.width, (cross < 0 ? -100 : 100) * v / p.height], rotation: Math.atan2(dy, dx) * 180 / Math.PI};
+    // A single flip has two equivalent AE decompositions. Keep a horizontal
+    // reflection horizontal when that avoids an extra half turn.
+    if (cross < 0 && Math.abs(spec.rotation) > 90) {
+      spec.scale = [-spec.scale[0], -spec.scale[1]];
+      spec.rotation += spec.rotation < 0 ? 180 : -180;
+    }
   }
   const mask = layer.vectorMask;
   if (mask && !mask.disable) {
@@ -154,13 +181,14 @@ async function writeArtwork(directory, title, ext, bytes, transfer, usedNames) {
 
 // Identically named placements of one object can share an AE source.
 // Renamed placements get their own file and project item.
-async function extract(psdFile, candidates, smartDirectory, transfer, documentPath = psdFile) {
+async function extract(psdFile, candidates, smartDirectory, transfer, documentPath = psdFile, options = {}) {
+  const allowSkew = Boolean(options && options.preserveSkew);
   const resources = [], bindings = [], dependencies = {}, usedNames = new Set();
   async function inspect(data, paths, chain, source, ancestry) {
     const instances = [], shared = new Map();
     let skipped = 0;
     for (const candidate of paths) {
-      const layer = data.records[candidate.index], spec = placement(layer);
+      const layer = data.records[candidate.index], spec = placement(layer, allowSkew);
       if (!spec || layer.name !== candidate.path[candidate.path.length - 1][1]) { skipped++; continue; }
       const file = data.files.get(layer.placedLayer.id);
       if (!file) { skipped++; continue; }

@@ -23,7 +23,7 @@ var F2APhotoshopSmartObjects = (function () {
     }
 
     function apply(comp, captured, job) {
-        var resources = job.resources, imported = {}, used = {}, count = 0, skipped = job.skipped;
+        var resources = job.resources, imported = {}, uprightComps = {}, used = {}, count = 0, skipped = job.skipped;
         function getSource(index, folder) {
             if (imported.hasOwnProperty(index)) return imported[index];
             var asset = resources[index], item = null;
@@ -41,23 +41,60 @@ var F2APhotoshopSmartObjects = (function () {
             }
             return item;
         }
+        function getUprightComp(index, source, hostComp) {
+            if (source instanceof CompItem) return source;
+            if (uprightComps.hasOwnProperty(index)) return uprightComps[index];
+            var asset = resources[index];
+            var uc = app.project.items.addComp(asset.name + ' 原图', source.width, source.height, 1,
+                hostComp.duration, hostComp.frameRate);
+            uc.parentFolder = source.parentFolder;
+            var inner = uc.layers.add(source);
+            inner.name = asset.name;
+            inner.anchorPoint.setValue([source.width / 2, source.height / 2]);
+            inner.position.setValue([source.width / 2, source.height / 2]);
+            inner.scale.setValue([100, 100]);
+            inner.rotation.setValue(0);
+            inner.outPoint = uc.duration;
+            uprightComps[index] = uc;
+            return uc;
+        }
         function replace(layer, record, root) {
             var spec = record.spec, masks = layer.property('ADBE Mask Parade');
             if (masks.numProperties > (spec.mask ? 1 : 0)) return false;
             var source = getSource(spec.resource, layer.source.parentFolder);
             if (!source || Math.abs(source.width - spec.width) > 0.01 ||
                 Math.abs(source.height - spec.height) > 0.01 || source.pixelAspect !== 1) return false;
+            var targetSource = spec.skew ? getUprightComp(spec.resource, source, layer.containingComp) : source;
             var locked = layer.locked, end = layer.outPoint;
             if (locked) layer.locked = false;
             try {
-                layer.replaceSource(source, false);
+                layer.replaceSource(targetSource, false);
                 layer.name = resources[spec.resource].name;
                 layer.outPoint = end;
                 var offset = layer.containingComp.id === root.id ? [0, 0] : record.offset;
-                layer.anchorPoint.setValue([source.width / 2, source.height / 2]);
-                layer.scale.setValue(spec.scale);
-                layer.rotation.setValue(spec.rotation);
-                layer.position.setValue([spec.position[0] - offset[0], spec.position[1] - offset[1]]);
+                layer.anchorPoint.setValue([targetSource.width / 2, targetSource.height / 2]);
+                if (spec.skew) {
+                    var ownerComp = layer.containingComp;
+                    var existingParent = layer.parent;
+                    var skewNull = ownerComp.layers.addNull();
+                    skewNull.name = layer.name + ' 倾斜';
+                    skewNull.enabled = false;
+                    skewNull.outPoint = end;
+                    skewNull.anchorPoint.setValue([0, 0]);
+                    skewNull.position.setValue([spec.position[0] - offset[0], spec.position[1] - offset[1]]);
+                    skewNull.scale.setValue(spec.skew.scale);
+                    skewNull.rotation.setValue(spec.skew.rotation);
+                    skewNull.moveAfter(layer);
+                    if (existingParent) skewNull.parent = existingParent;
+                    layer.parent = skewNull;
+                    layer.position.setValue([0, 0]);
+                    layer.scale.setValue([100, 100]);
+                    layer.rotation.setValue(spec.rotation);
+                } else {
+                    layer.scale.setValue(spec.scale);
+                    layer.rotation.setValue(spec.rotation);
+                    layer.position.setValue([spec.position[0] - offset[0], spec.position[1] - offset[1]]);
+                }
                 if (spec.mask) {
                     var mask = masks.numProperties ? masks(1) : masks.addProperty('ADBE Mask Atom');
                     var shape = new Shape();
@@ -84,8 +121,10 @@ var F2APhotoshopSmartObjects = (function () {
             function visit(c) {
                 if (seen[c.id]) return;
                 seen[c.id] = true;
-                for (var i = 1; i <= c.numLayers; i++) {
-                    var layer = c.layer(i), s = layer.source;
+                var layers = [];
+                for (var i = 1; i <= c.numLayers; i++) layers.push(c.layer(i));
+                for (var j = 0; j < layers.length; j++) {
+                    var layer = layers[j], s = layer.source;
                     if (s instanceof CompItem) visit(s);
                     else if (s && matched.sources[s.id]) {
                         if (replace(layer, matched.sources[s.id], root)) count++;

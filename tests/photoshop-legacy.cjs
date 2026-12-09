@@ -101,6 +101,16 @@ async function checkSmartObject(scratch) {
   assert.strictEqual(data.job.resources[0].name, 'Art:/底');
   assert.deepStrictEqual(data.job.instances[0].scale, [25, 25]);
   assert.deepStrictEqual(fs.readFileSync(transfer.files[0]), png);
+  const skewFile = path.join(scratch, 'skewed.psd');
+  fs.writeFileSync(skewFile, Buffer.from(writePsd({width: 16, height: 16, children: [{name: 'Skewed',
+    imageData: {width: 1, height: 1, data: new Uint8ClampedArray(4).fill(255)},
+    placedLayer: {id, type: 'raster', width: 4, height: 4, transform: [2, 2, 6, 2, 8, 6, 4, 6]}}],
+    linkedFiles: [{id, name: 'Art.png', data: png}]})));
+  const skewPlan = layout.planLayout(await layout.readLayout(skewFile), null, true);
+  assert.strictEqual((await smart.extract(skewFile, skewPlan.smartObjects, () => scratch, {files: []})).job.instances.length, 0);
+  const skewData = await smart.extract(skewFile, skewPlan.smartObjects, () => scratch, {files: []}, skewFile, {preserveSkew: true});
+  assert.strictEqual(skewData.job.instances.length, 1);
+  assert.ok(skewData.job.instances[0].skew);
   const support = path.join(transfer.directory, '.f2a');
   fs.mkdirSync(support);
   await smart.linkedSources().register(support, {source: file, stamp: smart.stamp(fs.statSync(file)), assets: data.bindings});

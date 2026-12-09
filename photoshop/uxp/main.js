@@ -14,6 +14,7 @@ const layerSizeField = document.getElementById('layer-size-field');
 const layerSizeOptions = Array.from(document.querySelectorAll('#layer-size input'));
 const shapeOption = document.getElementById('convert-shapes');
 const smartOption = document.getElementById('expand-smart-objects');
+const skewOption = document.getElementById('preserve-smart-skew');
 let timer;
 let busy = false;
 let refreshing = false;
@@ -39,7 +40,9 @@ function canLinkPsd(destination, receiver, documentPath) {
 }
 
 function setOptionsDisabled(disabled) {
-  for (const option of [...destinationOptions, ...layerSizeOptions, shapeOption, smartOption]) option.disabled = disabled;
+  const all = [...destinationOptions, ...layerSizeOptions, shapeOption, smartOption];
+  if (skewOption) all.push(skewOption);
+  for (const option of all) option.disabled = disabled;
 }
 
 function updateSelection() {
@@ -56,6 +59,9 @@ function updateSelection() {
   else layerSizeField.removeAttribute('hidden');
   shapeOption.disabled = busy || !!canLinkPsd(destination, target, localDocumentPath(current));
   smartOption.disabled = busy || !target || !target.canExpandSmartObjects;
+  if (skewOption) {
+    skewOption.disabled = smartOption.disabled || !target.canPreserveSmartSkew || !smartOption.checked;
+  }
   if (target) {
     targetLabel.textContent = !useActiveComp ? 'AE 已连接' :
       target.id ? '目标合成「' + target.name + '」' : '请在 AE 打开目标合成。';
@@ -82,6 +88,7 @@ async function refresh() {
 }
 
 for (const option of destinationOptions) option.addEventListener('change', updateSelection);
+smartOption.addEventListener('change', updateSelection);
 sendButton.addEventListener('click', async () => {
   if (busy || sendButton.disabled) return;
   const receiver = target;
@@ -104,6 +111,7 @@ sendButton.addEventListener('click', async () => {
     if (compId) query += '&compId=' + compId;
     if (destination !== 'footage' && receiver.canExpandSmartObjects && smartOption.checked) {
       query += '&expandSmartObjects=1';
+      if (receiver.canPreserveSmartSkew && skewOption && skewOption.checked) query += '&preserveSkew=1';
       if (!source && documentPath) query += '&sourceDocument=' + encodeURIComponent(documentPath);
     }
     let contentType, body;

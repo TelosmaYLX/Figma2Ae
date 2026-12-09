@@ -413,7 +413,7 @@ async function checkPanelSend() {
   let current;
   let copies = 0;
   const controls = {};
-  for (const id of ['send', 'target', 'selection', 'result', 'layer-size-field', 'convert-shapes', 'expand-smart-objects']) {
+  for (const id of ['send', 'target', 'selection', 'result', 'layer-size-field', 'convert-shapes', 'expand-smart-objects', 'preserve-smart-skew']) {
     controls[id] = {
       addEventListener(event, handler) { this[event] = handler; },
       setAttribute(name) { this[name] = true; },
@@ -434,7 +434,11 @@ async function checkPanelSend() {
   assert.deepEqual(sizes.map(option => option.label), ['画布大小', '保留图层大小']);
   const allRadios = [...destinations, ...sizes];
   assert.deepEqual(allRadios.filter(option => option.checked).map(option => option.value), ['new', 'COMP']);
-  for (const html of [uxpHtml, cepHtml]) assert.doesNotMatch(html, /link-source|链接原\s*PSD/);
+  for (const html of [uxpHtml, cepHtml]) {
+    assert.doesNotMatch(html, /link-source|链接原\s*PSD/);
+    assert.match(html, /id="preserve-smart-skew"/);
+    assert.match(html, /保留斜切变换/);
+  }
   for (const option of allRadios) {
     option.addEventListener = function (event, handler) { this[event] = handler; };
   }
@@ -463,7 +467,7 @@ async function checkPanelSend() {
         link,
         selection: () => current,
         async stage() {
-          assert.ok([...allRadios, controls['convert-shapes'], controls['expand-smart-objects']].every(option => option.disabled));
+          assert.ok([...allRadios, controls['convert-shapes'], controls['expand-smart-objects'], controls['preserve-smart-skew']].every(option => option.disabled));
           if (stagingError) throw stagingError;
           return '';
         },
@@ -544,8 +548,10 @@ async function checkPanelSend() {
   stagingError = null;
   receiver.canLinkPsd = true;
   receiver.canExpandSmartObjects = true;
+  assert.equal(controls['preserve-smart-skew'].disabled, true, 'skew toggle stays disabled before expand is checked');
   controls['expand-smart-objects'].checked = true;
   await vm.runInContext('refresh()', context);
+  assert.equal(controls['preserve-smart-skew'].disabled, true, 'skew toggle requires AE receiver capability');
   choose(sizes, 'COMP');
   assert.equal(controls['convert-shapes'].disabled, true);
   const previousCopies = copies;
@@ -555,14 +561,28 @@ async function checkPanelSend() {
   assert.equal(sourcePosts[0].query.has('compId'), false);
   assert.equal(sourcePosts[0].query.get('importAs'), 'COMP');
   assert.equal(sourcePosts[0].query.get('expandSmartObjects'), '1');
+  assert.equal(sourcePosts[0].query.has('preserveSkew'), false);
   assert.deepEqual(sourcePosts[0].body, {file: document.path,
     selection: [{name: '其他'}, {name: '组', group: true, selected: true}]});
+
+  receiver.canPreserveSmartSkew = true;
+  await vm.runInContext('refresh()', context);
+  assert.equal(controls['preserve-smart-skew'].disabled, false, 'skew toggle enables once expand is checked and supported');
+  controls['expand-smart-objects'].checked = false;
+  controls['expand-smart-objects'].change?.();
+  assert.equal(controls['preserve-smart-skew'].disabled, true, 'unchecking expand immediately disables skew toggle');
+  controls['expand-smart-objects'].checked = true;
+  controls['expand-smart-objects'].change?.();
+  assert.equal(controls['preserve-smart-skew'].disabled, false);
+  controls['preserve-smart-skew'].checked = true;
 
   choose(destinations, 'current');
   await controls.send.click();
   assert.equal(sourcePosts.length, 2);
   assert.equal(sourcePosts[1].query.get('compId'), '12');
+  assert.equal(sourcePosts[1].query.get('preserveSkew'), '1');
   assert.equal(controls.result.textContent, '已添加到「当前合成」 · 已展开 7 个智能对象 · 栅格化导入 25 个');
+  controls['preserve-smart-skew'].checked = false;
   document.saved = false;
   await controls.send.click();
   assert.equal(controls.result.textContent, '请先保存 PSD。');
@@ -834,6 +854,7 @@ async function checkBridge() {
     assert.equal(destination.canPreserveGroupMasks, true);
     assert.equal(destination.canReadGroupMasks, true);
     assert.equal(destination.canExpandSmartObjects, true);
+    assert.equal(destination.canPreserveSmartSkew, true);
     assert.equal(destination.canLinkPsd, true);
     assert.equal(destination.canCopyStagedPsd, true);
     function submitSource(file, importAs, compId, requested = selection) {

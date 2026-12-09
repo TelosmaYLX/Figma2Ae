@@ -32,6 +32,7 @@
     .radio-options label:last-child { margin-right: 0; }
     .radio-options input { flex-shrink: 0; margin: 0 4px 0 0; }
     .field sp-checkbox { margin-top: 4px; }
+    .field sp-checkbox.sub-check { margin-left: 18px; }
     #result { color: var(--uxp-host-text-color-secondary, #b5b5b5); margin-bottom: 4px; max-height: 48px; overflow-y: auto; }
     #result:empty { display: none; }
   </style>
@@ -64,6 +65,7 @@
           <label><input type="radio" name="layer-size" value="COMP_CROPPED_LAYERS">保留图层大小</label>
         </div>
         <sp-checkbox id="expand-smart-objects">展开智能对象</sp-checkbox>
+        <sp-checkbox id="preserve-smart-skew" class="sub-check">保留斜切变换</sp-checkbox>
         <sp-checkbox id="convert-shapes">矢量转为形状图层</sp-checkbox>
       </div>
     </div>

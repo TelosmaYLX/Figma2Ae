@@ -141,6 +141,7 @@ function create(options) {
     if (IMPORT_MODES.indexOf(importAs) === -1 || (linked && importAs === 'FOOTAGE')) throw new Error('PSD 导入方式无效。');
     var convertShapes = !linked && importAs !== 'FOOTAGE' && url.searchParams.get('convertShapes') === '1';
     var expandSmart = importAs !== 'FOOTAGE' && url.searchParams.get('expandSmartObjects') === '1';
+    var preserveSkew = expandSmart && url.searchParams.get('preserveSkew') === '1';
     var groupMaskTag = !linked && importAs !== 'FOOTAGE' && url.searchParams.get('groupMaskTag');
     if (groupMaskTag && !/^F2A_Mask_[1-9][0-9]{0,5}_[a-z0-9]{1,40}$/.test(groupMaskTag)) {
       throw new Error('Photoshop 组蒙版数据无效。');
@@ -226,7 +227,8 @@ function create(options) {
         var plan = layout && photoshopLayout.planLayout(layout, job.selection, expandSmart);
         if (plan && plan.smartObjects.length) {
           sourceStamp = linked && smartObjects.stamp(await fsp.stat(job.file));
-          extracted = await smartObjects.extract(job.file, plan.smartObjects, smartDirectory, transfer, documentPath || job.file);
+          extracted = await smartObjects.extract(job.file, plan.smartObjects, smartDirectory, transfer,
+            documentPath || job.file, {preserveSkew: preserveSkew});
           job.smartObjects = extracted.job;
         }
         if (plan && plan.selection) job.selection = plan.selection;
@@ -336,7 +338,8 @@ function create(options) {
         }
         send(res, 200, {id: destination.id, name: destination.name, token: targetToken(destination.projectFile),
           importModes: IMPORT_MODES, canTargetComp: true, canConvertShapes: true, canPreserveGroupMasks: true,
-          canReadGroupMasks: true, canLinkPsd: true, canCopyStagedPsd: true, canExpandSmartObjects: true});
+          canReadGroupMasks: true, canLinkPsd: true, canCopyStagedPsd: true, canExpandSmartObjects: true,
+          canPreserveSmartSkew: true});
       } else if (req.method === 'POST' && url.pathname === '/photoshop/import') {
         send(res, 200, await receive(req, url));
       } else if (req.method === 'POST' && url.pathname === '/photoshop/import-source') {
