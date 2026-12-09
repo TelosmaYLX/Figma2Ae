@@ -29,7 +29,7 @@ function ui(packet, behavior='success') {
   assert.ok(compGroup, 'AEP composition settings and the export action share one panel');
   assert.match(html, /<button id="ship"[^>]*>发送到 After Effects<\/button>/, 'the import action is labelled 发送到 After Effects');
   assert.match(compGroup[0], /id="aep-duration"[\s\S]*id="aep-fps"[\s\S]*id="aep-version"[\s\S]*id="export-aep"/, 'selectors read left to right above the export button');
-  for (const [id, caption] of [['aep-duration','合成时长'],['aep-fps','帧率'],['aep-version','AEP 版本']]) {
+  for (const [id, caption] of [['aep-duration','合成时长'],['aep-fps','帧率'],['aep-version','AE 版本']]) {
     assert.match(compGroup[0], new RegExp('<label for="' + id + '">' + caption + '</label>'), id + ' has a small caption above it');
   }
   assert.match(compGroup[0], /<option value="4">4 秒<\/option>/, 'a 4-second composition can be exported');
