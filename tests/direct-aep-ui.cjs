@@ -46,6 +46,7 @@ function ui(packet, behavior='success') {
   assert.match(sendPanel[0], /id="image-folder-path"/, 'the send panel holds the image folder path');
   assert.match(sendPanel[0], /id="image-folder-choose"/, 'the send panel holds the folder picker');
   assert.ok(html.indexOf('class="settings send-settings"') < html.indexOf('class="settings comp-settings"'), 'the send panel sits directly above the composition panel');
+  assert.match(html, /\.settings\.send-settings\s*\{\s*margin-top:\s*0\s*;\s*\}/, 'the send panel keeps zero top margin without being overridden by .settings');
   assert.match(html, /\.image-folder-path \{[^}]*background:var\(--bg\)/, 'the path field uses the native field fill on the panel');
   assert.match(html, /\.image-folder-choose \{[^}]*background:var\(--surface\)/, 'the folder picker uses a raised fill on the panel');
   assert.match(html, /\.image-folder-choose \{[^}]*display:flex; align-items:center; justify-content:center/, 'the folder picker centres its icon');
