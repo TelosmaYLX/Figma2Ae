@@ -678,19 +678,36 @@ function _imageCropPlacement(n, paint) {
   ]);
   return [m[0][0], m[1][0], m[0][1], m[1][1], m[0][2], m[1][2]];
 }
+function _matrixHasSkew(a, b, c, d) {
+  var len1 = Math.sqrt(a * a + b * b), len2 = Math.sqrt(c * c + d * d);
+  if (!(len1 > 0 && len2 > 0)) return true;
+  return Math.abs(a * c + b * d) > 1e-5 * len1 * len2;
+}
+function _nodeHasSkew(n) {
+  try {
+    var m = n && n.absoluteTransform;
+    if (!m || !m[0] || !m[1]) return false;
+    return _matrixHasSkew(m[0][0], m[1][0], m[0][1], m[1][1]);
+  } catch (e) { return false; }
+}
+function _imagePaintHasSkew(n, paint) {
+  if (_nodeHasSkew(n)) return true;
+  if (paint && paint.scaleMode === 'CROP' && paint.imageTransform) {
+    try {
+      var m = _imageCropPlacement(n, paint);
+      return _matrixHasSkew(m[0], m[1], m[2], m[3]);
+    } catch (e) { return true; }
+  }
+  return false;
+}
 function _canPlaceOriginalImage(n, paint) {
   var corners = [n.topLeftRadius, n.topRightRadius, n.bottomLeftRadius, n.bottomRightRadius];
   if (['RECTANGLE', 'ROUNDED_RECTANGLE', 'ELLIPSE', 'FRAME', 'COMPONENT', 'INSTANCE'].indexOf(n.type) < 0 ||
-      paint.scaleMode === 'TILE' || paint.rotation ||
+      paint.scaleMode === 'TILE' || paint.rotation || _imagePaintHasSkew(n, paint) ||
       n.cornerRadius === figma.mixed || corners.some(function (r) { return r !== corners[0]; }) ||
       (n.cornerSmoothing && (n.cornerRadius || corners[0])) ||
       (n.arcData && (n.arcData.innerRadius || Math.abs(n.arcData.endingAngle - n.arcData.startingAngle) < 2 * Math.PI - 1e-5)))
     return false;
-  if (paint.scaleMode === 'CROP' && paint.imageTransform) {
-    var m = _imageCropPlacement(n, paint);
-    var area = Math.abs(m[0] * m[3] - m[1] * m[2]);
-    if (!area || Math.abs(m[0] * m[2] + m[1] * m[3]) > 1e-5 * area) return false;
-  }
   return true;
 }
 function _imageGradePasses(n, organize, rootId) {
@@ -738,13 +755,14 @@ function _backgroundBlurs(n, effects, organize, rootId) {
 
 function _singleImageNeedsRaster(n, effects) {
   if (!n || _isContainer(n) || n.type === 'TEXT' || _maskSourceByNode[n.id]) return false;
-  var image = false, crop = false;
+  var image = false, crop = false, skew = false;
   try {
     var paints = n.fills || [];
     for (var i = 0; i < paints.length; i++) {
       var p = paints[i];
       if (p.visible === false || p.type !== 'IMAGE') continue;
       image = true;
+      if (_imagePaintHasSkew(n, p)) skew = true;
       // AE's centred cover-fit is NOT Figma CROP: imageTransform carries the user's crop/zoom.
       // Export just this leaf as rendered by Figma, retaining its own layer and full-resolution
       // appearance instead of silently discarding that transform.
@@ -755,7 +773,7 @@ function _singleImageNeedsRaster(n, effects) {
   if (_maskByNode[n.id] || _usesIndependentMask(n)) return false;
   if (image && crop) _requireRasterOption(n, 'imageCrops', '的自定义图片裁剪需要固定为 PNG');
   var effect = _rasterOptions.effects && effects.length;
-  return image && (crop || effect);
+  return image && (crop || skew || effect);
 }
 function _shouldRasterVectorShape(n) {
   if (!_rasterVectorShapes || n.isMask || _maskSourceByNode[n.id] ||
@@ -786,7 +804,7 @@ function _collectRasterCandidates(root, organize, matchSourceRendering, mergedSc
     }
     if (_rasterTexts && n.type === 'TEXT') { add(n); return; }
     if (n.type === 'TEXT' && n.hasMissingFont && !_vectorText(n)) throw _layerError(n, '文字「' + n.name + '」缺少字体');
-    var paintLists = [n.fills || [], n.strokes || []], unsupportedPaint = [], adjustedImageFill = false, tiledFill = false;
+    var paintLists = [n.fills || [], n.strokes || []], unsupportedPaint = [], adjustedImageFill = false, tiledFill = false, skewedImageFill = false;
     for (var pl = 0; pl < paintLists.length; pl++) if (paintLists[pl] !== figma.mixed) {
       for (var pi = 0; pi < paintLists[pl].length; pi++) {
         var paint = paintLists[pl][pi];
@@ -795,6 +813,7 @@ function _collectRasterCandidates(root, organize, matchSourceRendering, mergedSc
           if (!paint.imageHash) throw _layerError(n, '图层「' + n.name + '」的图片素材缺失');
           if (pl === 0 && _hasImageAdjustments(paint)) adjustedImageFill = true;
           if (pl === 0 && paint.scaleMode === 'TILE') tiledFill = true;
+          if (pl === 0 && _imagePaintHasSkew(n, paint)) skewedImageFill = true;
         } else if (['SOLID', 'GRADIENT_LINEAR', 'GRADIENT_RADIAL'].indexOf(paint.type) === -1) {
           unsupportedPaint.push({ GRADIENT_ANGULAR: '角度渐变', GRADIENT_DIAMOND: '菱形渐变', VIDEO: '视频', PATTERN: '图案', SHADER: '着色器' }[paint.type] || paint.type);
         }
@@ -862,6 +881,9 @@ function _collectRasterCandidates(root, organize, matchSourceRendering, mergedSc
       if (n.type === 'TEXT') { add(n); return; }
       out.push({ node: n, fillOnly: true });
     } else if (_singleImageNeedsRaster(n, visibleEffects)) { add(n); return; }
+    else if (skewedImageFill && n.type !== 'TEXT' && !_maskSourceByNode[n.id]) {
+      out.push({ node: n, fillOnly: true });
+    }
     if (backdrop) _editableBackdrops[n.id] = backdrop;
     if (_convertMasks) {
       var runs = _maskRuns(n);
@@ -1552,12 +1574,12 @@ async function _exportRasterPng(im) {
 }
 
 async function _exportRasterFill(im) {
-  var n = im.rasterNode, isFrame = _isContainer(n) || _isRect(n);
-  var paint = isFrame ? figma.createRectangle() : n.clone();
+  var n = im.rasterNode, useTempRect = _isContainer(n) || (_isRect(n) && typeof figma.createRectangle === 'function');
+  var paint = useTempRect ? figma.createRectangle() : n.clone();
   try {
     // A rectangle with the frame's exact geometry renders the fill without copying its subtree
     // or disturbing auto layout. The full stack preserves the paint order, crop and opacity.
-    if (isFrame) paint.resizeWithoutConstraints(n.width, n.height);
+    if (useTempRect) paint.resizeWithoutConstraints(n.width, n.height);
     else {
       figma.currentPage.appendChild(paint);
       paint.effects = []; paint.strokes = []; paint.opacity = 1; paint.blendMode = 'NORMAL';
@@ -3215,7 +3237,7 @@ async function collectImages(root, rootId, organize, rasterFillByNode, matchImag
           var f = n.fills[i];
           if (f.type !== 'IMAGE' || f.visible === false || !f.imageHash) continue;
           var im = _imagePaintMeta(n, f, rootId, organize, false);
-          var renderFill = _useOriginalImages && !_canPlaceOriginalImage(n, f);
+          var renderFill = _imagePaintHasSkew(n, f) || (_useOriginalImages && !_canPlaceOriginalImage(n, f));
           if (renderFill || (matchImageSampling && !im.preserveSource && (im.scaleMode === 'FILL' || im.scaleMode === 'FIT') &&
               (!f.blendMode || f.blendMode === 'NORMAL') && await _imageNeedsSourceSampling(im, imageSizes, keepImageCrop))) {
             im = _rasterFillMeta(n, root, organize);

@@ -138,7 +138,85 @@ async function check() {
       assert.ok(!tiled.messages.some(m => m.type === 'image-deferred'));
     }
   }
-  console.log('PASS: original image bytes, dimensions and crop across all targets; native 1–4x web and PSD sampling');
+
+  // Skewed images (node skew or skewed CROP, inside masks or on frames) must fall back to
+  // Figma raster output across all targets and scales instead of losing skew or failing in AE/AEP.
+  const skewTransform = [[1, 0.25, 20], [0, 1, 30]];
+  const skewFill = picture('Skew fill', 'large', 'FILL');
+  skewFill.absoluteTransform = skewTransform;
+  skewFill.absoluteBoundingBox = {x: 20, y: 30, width: 115, height: 60};
+  skewFill.absoluteRenderBounds = {x: 20, y: 30, width: 115, height: 60};
+  const skewMarkedOriginal = picture('*Skew original', 'large', 'FIT');
+  skewMarkedOriginal.absoluteTransform = skewTransform;
+  skewMarkedOriginal.absoluteBoundingBox = {x: 20, y: 30, width: 115, height: 60};
+  skewMarkedOriginal.absoluteRenderBounds = {x: 20, y: 30, width: 115, height: 60};
+  const skewCrop = picture('Skew crop', 'large', 'CROP', {imageTransform: [[0.5, 0.2, 0.1], [0, 0.5, 0.1]]});
+  const skewMask = node('RECTANGLE', 'Skew mask', {isMask: true, maskType: 'ALPHA',
+    fills: [{type: 'SOLID', color: {r: 1, g: 1, b: 1}}],
+    fillGeometry: [{data: 'M0 0H100V60H0Z', windingRule: 'NONZERO'}]});
+  const skewMasked = picture('Skew masked crop', 'large', 'CROP', {imageTransform: [[0.5, 0.2, 0.1], [0, 0.5, 0.1]]});
+  const skewChildText = node('TEXT', 'Skew frame caption');
+  const skewFrame = node('FRAME', 'Skew frame', {
+    fillGeometry: [{data: 'M0 0H100V60H0Z', windingRule: 'NONZERO'}],
+    fills: [{type: 'IMAGE', imageHash: 'large', scaleMode: 'FILL'}],
+    strokes: [{type: 'SOLID', color: {r: 1, g: 0, b: 0}}], strokeWeight: 2,
+    children: [skewChildText],
+    absoluteTransform: skewTransform,
+    absoluteBoundingBox: {x: 20, y: 30, width: 115, height: 60},
+    absoluteRenderBounds: {x: 20, y: 30, width: 115, height: 60},
+  });
+  const skewedScene = group('Skewed scene', [
+    skewFill, skewMarkedOriginal, skewCrop, group('Skew masked group', [skewMask, skewMasked]), skewFrame,
+  ]);
+  const skewedHarness = harness(skewedScene);
+  skewedHarness.figma.getImageByHash = h.figma.getImageByHash;
+  skewedHarness.figma.createRectangle = () => {
+    const rect = h.figma.createRectangle();
+    Object.defineProperty(rect, 'relativeTransform', {
+      set(m) {
+        rect.absoluteTransform = m;
+        const xs = [m[0][2], m[0][2] + m[0][0] * rect.width, m[0][2] + m[0][1] * rect.height, m[0][2] + m[0][0] * rect.width + m[0][1] * rect.height];
+        const ys = [m[1][2], m[1][2] + m[1][0] * rect.width, m[1][2] + m[1][1] * rect.height, m[1][2] + m[1][0] * rect.width + m[1][1] * rect.height];
+        const box = {x: Math.min(...xs), y: Math.min(...ys), width: Math.max(...xs) - Math.min(...xs), height: Math.max(...ys) - Math.min(...ys)};
+        rect.absoluteBoundingBox = box;
+        rect.absoluteRenderBounds = box;
+      },
+      get() { return rect.absoluteTransform; },
+    });
+    return rect;
+  };
+  for (const target of ['ae', 'aep', 'psd', 'web']) {
+    for (const rasterScale of [1, 'original']) {
+      const result = await skewedHarness.run(true, true, true, false, {
+        ...settings, target, rasterScale, skipReferences: true, deferHashImages: true,
+      });
+      assert.ok(!skewedHarness.messages.some(m => m.type === 'image-deferred'),
+        `${target} @ ${rasterScale}: skewed images must bake rather than deferring raw bytes`);
+      for (const layer of [skewFill, skewMarkedOriginal, skewCrop, skewMasked, skewFrame]) {
+        const im = result.images.find(image => image.sourceId === layer.id);
+        assert.ok(im, `${target} @ ${rasterScale}: missing rendered image for ${layer.name}`);
+        assert.equal(im.imageMatrix, null, `${layer.name} must not leak skewed imageMatrix`);
+        assert.equal(im.rotation, 0, `${layer.name} must arrive baked with zero rotation`);
+        assert.equal(im.originalImage, undefined, `${layer.name} must not be flagged as unbaked originalImage`);
+        assert.equal(im.rasterScale, 1, `${layer.name} must carry rasterScale 1`);
+      }
+      const maskedOut = result.images.find(image => image.sourceId === skewMasked.id);
+      const maskNode = result.ship.nodes.find(n => n.sourceId === skewMask.id);
+      assert.ok(maskedOut.maskId && maskNode && maskedOut.maskId === maskNode.maskSource,
+        'Skewed image inside independent mask preserves its vector mask');
+      assert.ok(result.ship.texts.some(t => t.sourceId === skewChildText.id),
+        'Skewed container image fill keeps child text editable');
+      assert.ok(!result.ship.nodes.some(n => n.sourceId === skewFrame.id && n.imageFill),
+        'Skewed container image fill avoids emitting a redundant imageFill shape');
+      assert.ok(result.ship.nodes.some(n => n.sourceId === skewFrame.id && n.strokes.length === 1),
+        'Skewed container keeps its own vector stroke alongside the baked image fill');
+      for (const layer of [skewFill, skewFrame]) {
+        const im = result.images.find(image => image.sourceId === layer.id);
+        assert.deepEqual([im.w, im.h], [115, 60], `${layer.name} retains skewed render dimensions`);
+      }
+    }
+  }
+  console.log('PASS: original image bytes, dimensions and crop across all targets; native 1–4x web and PSD sampling; skewed image raster fallback');
 }
 
 check().catch(error => { console.error(error); process.exitCode = 1; });
