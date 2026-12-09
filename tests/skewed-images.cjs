@@ -332,24 +332,34 @@ print(json.dumps(report))
     }
   }
 
-  // Verify every skewed editable text layer uses outer Null parent with exact matrix reconstruction
+  // Verify every skewed editable text layer has an upright inner precomp + outer Null parent
   const skewedTexts = (packet.texts || []).filter(t => t.nodeMatrix || t.skewX);
   assert.ok(skewedTexts.length >= 4, `AE ${aeVersion}: expected at least 4 skewed texts`);
   for (const t of skewedTexts) {
-    let hostComp = null, txtLyr = null;
+    const innerCompName = t.singleLayer ? t.name : (t.name + ' 原文字');
+    const innerComp = findComp(innerCompName);
+    assert.ok(innerComp, `AE ${aeVersion}: missing upright inner text comp ${innerCompName}`);
+    const innerTxt = innerComp.layers.find(l => l.is_text);
+    assert.ok(innerTxt, `AE ${aeVersion}: missing editable upright TextLayer inside ${innerCompName}`);
+    assertClose(innerTxt.rot, 0, 1e-6, `AE ${aeVersion} text ${t.name}: inner text rotation must be 0`);
+    assertClose(innerTxt.scale[0], 100, 1e-4, `AE ${aeVersion} text ${t.name}: inner text scale X must be 100`);
+    assertClose(innerTxt.scale[1], 100, 1e-4, `AE ${aeVersion} text ${t.name}: inner text scale Y must be 100`);
+    assert.equal(innerTxt.parent_index, null, `AE ${aeVersion} text ${t.name}: inner text must NOT be skewed/parented`);
+
+    let hostComp = null, outerLyr = null;
     for (const c of parsed.comps) {
-      const hit = c.layers.find(l => l.is_text && l.name === t.name);
-      if (hit) { hostComp = c; txtLyr = hit; break; }
+      const hit = c.layers.find(l => l.source === innerCompName);
+      if (hit) { hostComp = c; outerLyr = hit; break; }
     }
-    assert.ok(txtLyr, `AE ${aeVersion}: missing editable TextLayer ${t.name}`);
-    assert.ok(txtLyr.parent_index != null, `AE ${aeVersion} text ${t.name}: must be parented to outer skew Null`);
-    const skewNull = hostComp.layers.find(l => l.index === txtLyr.parent_index);
+    assert.ok(outerLyr, `AE ${aeVersion}: missing outer precomp layer referencing ${innerCompName}`);
+    assert.ok(outerLyr.parent_index != null, `AE ${aeVersion} text ${t.name}: outer precomp layer must be parented to skew Null`);
+    const skewNull = hostComp.layers.find(l => l.index === outerLyr.parent_index);
     assert.ok(skewNull && skewNull.null && !skewNull.enabled, `AE ${aeVersion} text ${t.name}: parent must be disabled Null`);
-    assert.equal(skewNull.index, txtLyr.index + 1, `AE ${aeVersion} text ${t.name}: skew Null sits after text layer`);
-    assertClose(txtLyr.pos[0], 0, 1e-4, `AE ${aeVersion} text ${t.name} local pos X`);
-    assertClose(txtLyr.pos[1], 0, 1e-4, `AE ${aeVersion} text ${t.name} local pos Y`);
+    assert.equal(skewNull.index, outerLyr.index + 1, `AE ${aeVersion} text ${t.name}: skew Null sits directly after outer precomp`);
+    assertClose(outerLyr.pos[0], 0, 1e-4, `AE ${aeVersion} text ${t.name} local pos X`);
+    assertClose(outerLyr.pos[1], 0, 1e-4, `AE ${aeVersion} text ${t.name} local pos Y`);
     const expected = expectedTextMatrix(t);
-    const got = composeNullParentSkew(skewNull.rot, skewNull.scale, txtLyr.rot);
+    const got = composeNullParentSkew(skewNull.rot, skewNull.scale, outerLyr.rot);
     for (let k = 0; k < 4; k++) {
       assertClose(got[k], expected[k], 1e-4, `AE ${aeVersion} text ${t.name} reconstructed M[${k}]`);
     }
@@ -514,8 +524,10 @@ async function verifyAeShapeBuilder(packet) {
   // Verify Skew group precomp kept Null parents together and did NOT double-shift parented children!
   const grpComp = allComps.find(c => c.name === 'Skew group');
   assert.ok(grpComp, 'JSX: missing Skew group precomp after organize()');
+  const nestedTxtInner = allComps.find(c => c.name === 'Nested skew txt 原文字');
+  assert.ok(nestedTxtInner, 'JSX: missing upright inner text comp for Nested skew txt');
   const grpImgLyr = grpComp._layers.find(l => l.source === nestedInner);
-  const grpTxtLyr = grpComp._layers.find(l => l.kind === 'text' && l.name === 'Nested skew txt');
+  const grpTxtLyr = grpComp._layers.find(l => l.source === nestedTxtInner);
   assert.ok(grpImgLyr && grpImgLyr.parent && grpImgLyr.parent.containingComp === grpComp, 'JSX organize(): skewed image Null moved into group precomp');
   assert.ok(grpTxtLyr && grpTxtLyr.parent && grpTxtLyr.parent.containingComp === grpComp, 'JSX organize(): skewed text Null moved into group precomp');
   assert.deepEqual(Array.from(grpImgLyr.property('ADBE Transform Group').property('ADBE Position').value), [0, 0, 0],
@@ -570,26 +582,32 @@ async function verifyAeShapeBuilder(packet) {
     }
   }
 
-  // Verify skewed editable text layers in JSX
+  // Verify skewed editable text layers in JSX use upright inner precomp + outer Null parent
   const skewedTexts = packet.texts.filter(t => t.nodeMatrix || t.skewX);
   for (const t of skewedTexts) {
-    let txtLyr = null;
-    for (const c of allComps) {
-      const hit = c._layers.find(l => l.kind === 'text' && l.name === t.name);
-      if (hit) { txtLyr = hit; break; }
-    }
-    assert.ok(txtLyr && txtLyr.parent && txtLyr.parent.kind === 'null' && !txtLyr.parent.enabled,
-      `JSX text ${t.name}: must parent to disabled skew Null`);
+    const innerComp = allComps.find(c => c.name === (t.singleLayer ? t.name : (t.name + ' 原文字')));
+    assert.ok(innerComp, `JSX text ${t.name}: missing upright inner text comp`);
+    const innerTxt = innerComp._layers.find(l => l.kind === 'text');
+    assert.ok(innerTxt, `JSX text ${t.name}: missing upright editable TextLayer inside inner comp`);
+    assertClose(innerTxt.property('ADBE Transform Group').property('ADBE Rotate Z').value, 0, 1e-6, `JSX text ${t.name}: inner rotation must be 0`);
+    assert.equal(innerTxt.parent, null, `JSX text ${t.name}: inner text must NOT be skewed`);
     if (t.box) {
-      assert.deepEqual(txtLyr._boxSize, [t.lw, t.lh], `JSX text ${t.name}: skewed box text must use unskewed [lw, lh]`);
+      assert.deepEqual(innerTxt._boxSize, [t.lw, t.lh], `JSX text ${t.name}: skewed box text must use unskewed [lw, lh]`);
     }
-    const nullTg = txtLyr.parent.property('ADBE Transform Group');
-    const txtTg = txtLyr.property('ADBE Transform Group');
+    let outerLyr = null;
+    for (const c of allComps) {
+      const hit = c._layers.find(l => l.source === innerComp);
+      if (hit) { outerLyr = hit; break; }
+    }
+    assert.ok(outerLyr && outerLyr.parent && outerLyr.parent.kind === 'null' && !outerLyr.parent.enabled,
+      `JSX text ${t.name}: outer precomp layer must parent to disabled skew Null`);
+    const nullTg = outerLyr.parent.property('ADBE Transform Group');
+    const outerTg = outerLyr.property('ADBE Transform Group');
     const expected = expectedTextMatrix(t);
     const got = composeNullParentSkew(
       nullTg.property('ADBE Rotate Z').value,
       nullTg.property('ADBE Scale').value,
-      txtTg.property('ADBE Rotate Z').value
+      outerTg.property('ADBE Rotate Z').value
     );
     for (let k = 0; k < 4; k++) {
       assertClose(got[k], expected[k], 1e-4, `JSX text ${t.name} M[${k}]`);
@@ -642,15 +660,40 @@ async function verifyPsd(packet, bytesBySize, label) {
   assert.equal(data[(width - 1) * 4 + 3], 0, `PSD (${label}) Skew_flipped_ellipse top-right exterior transparent`);
   assert.equal(data[((height - 1) * width) * 4 + 3], 0, `PSD (${label}) Skew_flipped_ellipse bottom-left exterior transparent`);
 
-  // Every skewed text layer must stay live editable PSD text with skewed text.transform
+  // Every skewed text layer must be an editable Smart Object (.psb) holding an unskewed upright Type Layer,
+  // with the skew transform applied on the outer Smart Object itself!
   for (const t of (packet.texts || []).filter(tt => tt.nodeMatrix || tt.skewX)) {
-    const lyr = allLayers.find(l => l.name === t.name && l.text);
-    assert.ok(lyr && lyr.text && Array.isArray(lyr.text.transform), `PSD (${label}) text ${t.name}: must stay editable text with transform`);
+    const lyr = allLayers.find(l => l.name === t.name);
+    assert.ok(lyr && lyr.placedLayer, `PSD (${label}) text ${t.name}: must be a Smart Object`);
+    const linked = (psd.linkedFiles || []).find(f => f.id === lyr.placedLayer.id);
+    assert.ok(linked && linked.name.endsWith('.psb') && linked.type === '8BPB',
+      `PSD (${label}) text ${t.name}: Smart Object must embed a .psb document`);
+    const innerDoc = readPsd(linked.data, {useImageData: true});
+    assert.equal(innerDoc.children.length, 1, `PSD (${label}) text ${t.name}: inner .psb holds the single upright text layer`);
+    const innerTxt = innerDoc.children[0];
+    assert.ok(innerTxt && innerTxt.text, `PSD (${label}) text ${t.name}: inner .psb layer must be editable Type Layer`);
+    const expStr = t.segs ? t.segs.map(s => s.characters).join('') : t.characters;
+    assert.equal(innerTxt.text.text, expStr, `PSD (${label}) text ${t.name}: inner editable text content preserved`);
+    assert.deepEqual(innerTxt.text.transform.slice(0, 4), [1, 0, 0, 1],
+      `PSD (${label}) text ${t.name}: inner text layer must be upright/unskewed`);
+    // Outer Smart Object corners must reconstruct the exact Figma affine matrix
+    const tf = lyr.placedLayer.transform;
+    const iw = lyr.placedLayer.width, ih = lyr.placedLayer.height;
     const exp = expectedTextMatrix(t);
-    for (let k = 0; k < 4; k++) {
-      assertClose(lyr.text.transform[k], exp[k], 1e-4, `PSD (${label}) text ${t.name} transform[${k}]`);
+    assertClose((tf[2] - tf[0]) / iw, exp[0], 1e-4, `PSD (${label}) text ${t.name} outer M[0]`);
+    assertClose((tf[3] - tf[1]) / iw, exp[1], 1e-4, `PSD (${label}) text ${t.name} outer M[1]`);
+    assertClose((tf[6] - tf[0]) / ih, exp[2], 1e-4, `PSD (${label}) text ${t.name} outer M[2]`);
+    assertClose((tf[7] - tf[1]) / ih, exp[3], 1e-4, `PSD (${label}) text ${t.name} outer M[3]`);
+    assert.ok(lyr.imageData && lyr.imageData.width > 0 && lyr.imageData.height > 0,
+      `PSD (${label}) text ${t.name}: outer Smart Object carries valid preview imageData`);
+    if (t.psdPreview && t.psdPreview._real) {
+      assert.ok(lyr.imageData.data[3] > 0, `PSD (${label}) text ${t.name}: decoded Figma preview pixels are opaque`);
     }
   }
+  // Unskewed text stays a normal live Type Layer (not wrapped in a Smart Object)
+  const normalTxt = allLayers.find(l => l.name === 'Editable label');
+  assert.ok(normalTxt && normalTxt.text && !normalTxt.placedLayer,
+    `PSD (${label}): unskewed text stays a normal editable Type Layer`);
 }
 
 async function verifyWeb(packet, tempDir) {
@@ -711,17 +754,22 @@ async function check() {
     assertClose(collected.nodeMatrix[5], tn.absoluteTransform[1][2] - 10, 1e-4, `${tn.name} rebased ty`);
   }
 
-  // 2) Default 1x PSD export (NOT 'original'): skewed images MUST STILL become editable Smart Objects in PSD
+  // 2) Default 1x PSD export (NOT 'original'): skewed images AND skewed texts MUST become editable Smart Objects in PSD
+  const textPreviewPng = png(48, 24);
+  skewPlainText.exportAsync = async opts => opts.format === 'PNG' ? textPreviewPng : Buffer.from('<svg/>');
   const res1x = await h.run(true, true, true, false, {
     target: 'psd', rasterScale: 1, nativeImageMasks: true, skipReferences: true,
     rasterize: {effects: false, paints: false, imageCrops: true, masks: false, booleans: false},
   });
   const packet1x = addLegacySkewXText(assemblePacket(h, res1x.ship));
+  const plainTxt1x = packet1x.texts.find(t => t.sourceId === skewPlainText.id);
+  assert.ok(plainTxt1x && plainTxt1x.psdPreview && plainTxt1x.psdPreview.data, 'PSD export captures preview PNG for skewed text Smart Object');
+  plainTxt1x.psdPreview._real = true;
   const skewed1x = {...packet1x, images: packet1x.images.filter(im => !im.rasterScale)};
   assert.equal(skewed1x.images.length, 9, '1x PSD keeps 9 unbaked skewed images (all node-skew + masked crop)');
   assert.ok(skewed1x.images.every(im => !im.originalImage), '1x mode does not set originalImage flag');
 
-  // 2b) Default precompLayers: true must NOT double-nest standalone skewed images
+  // 2b) Default precompLayers: true must NOT double-nest standalone skewed images or skewed texts
   const resSingle = await h.run(true, true, true, false, {
     target: 'aep', rasterScale: 'original', nativeImageMasks: true, precompLayers: true, skipReferences: true,
     rasterize: {effects: false, paints: false, imageCrops: false, masks: false, booleans: false},
@@ -731,6 +779,10 @@ async function check() {
   assert.equal(plainSingle.singleLayer, true, 'precompLayers: true marks skewed node image as its own singleLayer precomp');
   assert.ok(!packetSingle.containers.some(c => c.singleLayer && c.name === 'Skew plain fill'),
     'precompLayers: true must not create a duplicate outer singleLayer container for a skewed image');
+  const textSingle = packetSingle.texts.find(t => t.sourceId === skewPlainText.id);
+  assert.equal(textSingle.singleLayer, true, 'precompLayers: true marks skewed text as its own singleLayer precomp');
+  assert.ok(!packetSingle.containers.some(c => c.singleLayer && c.name === 'Skew plain text'),
+    'precompLayers: true must not create a duplicate outer singleLayer container for a skewed text');
 
   // 3) Degenerate (zero-area) skewed image & text matrices must be rejected with exact source nodeId
   const badImg = skewedNode('RECTANGLE', 'Degenerate img', [[1, 1, 0], [1, 1, 0]], 100, 60, {
@@ -750,11 +802,28 @@ async function check() {
   const badTxtErr = badTxtH.messages.find(m => m.type === 'error');
   assert.ok(badTxtErr && /零面积/.test(badTxtErr.message) && badTxtErr.nodeId === badTxt.id, 'Degenerate text matrix must fail with layer locator');
 
-  // 4) End-to-end verification across AEP (AE 26 & 22), AE JSX (+ organize()), PSD (1x & original), and Web
+  // 4) End-to-end verification across AEP (AE 26 & 22 + singleLayer), AE JSX (+ organize()), PSD (1x & original), and Web
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'f2a-skewed-images-'));
   try {
     await verifyAep(packetOrig, bytesBySize, tempDir, '26.0');
     await verifyAep(packetOrig, bytesBySize, tempDir, '22.0');
+    // Also verify precompLayers: true (singleLayer) skewed image & text export cleanly to AEP without double-nesting
+    const singleOut = path.join(tempDir, 'aep-single');
+    const singleRes = await exportAep({...packetSingle, aeVersion: '26.0'}, singleOut);
+    assert.equal(singleRes.warnings.length, 0, JSON.stringify(singleRes.warnings));
+    const py = process.env.F2A_PYTHON || path.resolve(__dirname, '../.venv-aep/Scripts/python.exe');
+    const {stdout: sOut} = await run(py, ['-c', `
+import json, sys, py_aep
+p = py_aep.parse(sys.argv[1]).project
+res = [{'name': c.name, 'label': int(c.label), 'layers': [{'name': l.name, 'src': l.source.name if getattr(l, 'source', None) else None, 'parent': l.parent.name if l.parent else None, 'is_text': type(l).__name__ == 'TextLayer', 'rot': float(l.transform.rotation.value), 'label': int(l.label)} for l in c.layers]} for c in p.compositions]
+print(json.dumps(res))
+`, singleRes.project], {env: {...process.env, PYTHONUTF8: '1'}});
+    const singleComps = JSON.parse(sOut);
+    const txtYellow = singleComps.find(c => c.name === 'Skew plain text');
+    assert.ok(txtYellow && txtYellow.label === 2, 'singleLayer skewed text inner comp must be yellow and named without suffix');
+    assert.ok(txtYellow.layers.some(l => l.is_text && Math.abs(l.rot) < 1e-6 && !l.parent), 'singleLayer skewed text inner layer must be upright editable TextLayer');
+    const txtOuter = singleComps.flatMap(c => c.layers).find(l => l.src === 'Skew plain text');
+    assert.ok(txtOuter && txtOuter.label === 2 && txtOuter.parent === 'Skew plain text 倾斜', 'singleLayer skewed text outer precomp layer must be yellow and parented to skew Null');
     await verifyAeShapeBuilder(packetOrig);
     await verifyPsd(packetOrig, bytesBySize, 'original');
     await verifyPsd(skewed1x, bytesBySize, '1x');
@@ -762,7 +831,7 @@ async function check() {
   } finally {
     await fs.rm(tempDir, {recursive: true, force: true});
   }
-  console.log('PASS: outer Null parent skew for editable images & texts, integer-rounding mask elimination, organize() safety, and Smart Object/text PSD & Web export verified');
+  console.log('PASS: upright precomp + outer Null parent skew for editable images & texts, embedded .psb text Smart Objects & image Smart Objects in PSD, integer-rounding mask elimination, organize() safety, and Web export verified');
 }
 
 check().catch(error => { console.error(error); process.exitCode = 1; });

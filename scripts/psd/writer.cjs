@@ -743,7 +743,7 @@ function packetTextStyleToPsd(src, fallbackStroke) {
   return style;
 }
 
-async function buildPsdTextLayers(t, vectorMasksById, rasterMasksById) {
+async function buildPsdTextLayers(t, vectorMasksById, rasterMasksById, linkedFiles) {
   let blend = psdBlendMode(t.blend);
   if (blend === 'pass through') blend = 'normal';
   const opacity = typeof t.opacity === 'number' ? Math.max(0, Math.min(1, t.opacity)) : 1;
@@ -763,20 +763,22 @@ async function buildPsdTextLayers(t, vectorMasksById, rasterMasksById) {
   }
 
   const boxW = t.lw || t.w || 0, boxH = t.lh || t.h || 0;
-  let transform;
+  let skewMatrix = null;
   if (t.nodeMatrix && t.nodeMatrix.length === 6) {
-    transform = t.nodeMatrix.slice();
-  } else if (t.rotation || t.skewX) {
+    const [na, nb, nc, nd] = t.nodeMatrix;
+    const len1 = Math.hypot(na, nb), len2 = Math.hypot(nc, nd);
+    if (len1 > 1e-8 && len2 > 1e-8 && Math.abs(na * nc + nb * nd) > 1e-5 * len1 * len2) {
+      skewMatrix = t.nodeMatrix.slice();
+    }
+  } else if (t.skewX) {
     const cx = t.cx != null ? t.cx : (t.x || 0) + boxW / 2;
     const cy = t.cy != null ? t.cy : (t.y || 0) + boxH / 2;
     const rad = (t.rotation || 0) * Math.PI / 180;
     const cos = Math.cos(rad), sin = Math.sin(rad);
-    const k = t.skewX ? Math.tan(t.skewX * Math.PI / 180) : 0;
+    const k = Math.tan(t.skewX * Math.PI / 180);
     const a = cos, b = sin, c = cos * k - sin, d = sin * k + cos;
     const lx = -boxW / 2, ly = -boxH / 2;
-    transform = [a, b, c, d, cx + a * lx + c * ly, cy + b * lx + d * ly];
-  } else {
-    transform = [1, 0, 0, 1, Math.round(t.x || 0), Math.round(t.y || 0)];
+    skewMatrix = [a, b, c, d, cx + a * lx + c * ly, cy + b * lx + d * ly];
   }
 
   const alignMap = { LEFT: 'left', CENTER: 'center', RIGHT: 'right', JUSTIFIED: 'justify-all' };
@@ -784,6 +786,94 @@ async function buildPsdTextLayers(t, vectorMasksById, rasterMasksById) {
   if (t.align && alignMap[t.align]) paraStyle.justification = alignMap[t.align];
   if (typeof t.paragraphSpacing === 'number' && t.paragraphSpacing) paraStyle.spaceAfter = t.paragraphSpacing;
   if (typeof t.paragraphIndent === 'number' && t.paragraphIndent) paraStyle.firstLineIndent = t.paragraphIndent;
+
+  // Skewed text: wrap the unskewed, upright editable Type Layer inside an embedded .psb Smart Object,
+  // then apply the skew transform to the Smart Object itself — matching skewed images.
+  if (skewMatrix && linkedFiles) {
+    const [a, b, c, d, tx, ty] = skewMatrix;
+    const len1 = Math.hypot(a, b), len2 = Math.hypot(c, d);
+    if (!(len1 > 1e-8 && len2 > 1e-8) || Math.abs(a * d - b * c) <= 1e-8 * len1 * len2) {
+      throw new Error('图层「' + (t.name || 'Text') + '」文字变形无效（零面积），无法导出');
+    }
+    const pad = (t.stroke && t.stroke.width > 0) ? Math.ceil(t.stroke.width) + 2 : 0;
+    const innerW = Math.max(1, Math.ceil(boxW) + pad * 2);
+    const innerH = Math.max(1, Math.ceil(boxH) + pad * 2);
+    const innerPayload = {
+      text: textStr,
+      shapeType: 'box',
+      boxBounds: [0, 0, boxW, boxH],
+      transform: [1, 0, 0, 1, pad, pad],
+      style: baseStyle,
+    };
+    if (styleRuns && styleRuns.length) innerPayload.styleRuns = styleRuns;
+    if (Object.keys(paraStyle).length) innerPayload.paragraphStyle = paraStyle;
+    const innerTextObj = {
+      type: 'text',
+      name: t.name || 'Text',
+      blendMode: 'normal',
+      opacity: 1,
+      text: innerPayload,
+    };
+    const innerPsb = Buffer.from(writePsd({ width: innerW, height: innerH, children: [innerTextObj] }, { psb: true }));
+    const id = randomUUID();
+    const fileName = safeFilename(t.name, 'Text', 100) + '.psb';
+    linkedFiles.push({ id, name: fileName, type: '8BPB', creator: '8BIM', data: innerPsb });
+
+    const pt = (lx, ly) => [a * lx + c * ly + tx, b * lx + d * ly + ty];
+    const p0 = pt(-pad, -pad);
+    const p1 = pt(innerW - pad, -pad);
+    const p2 = pt(innerW - pad, innerH - pad);
+    const p3 = pt(-pad, innerH - pad);
+    const corners = [p0[0], p0[1], p1[0], p1[1], p2[0], p2[1], p3[0], p3[1]];
+
+    let left = Math.floor(Math.min(p0[0], p1[0], p2[0], p3[0]) + 1e-6);
+    let top = Math.floor(Math.min(p0[1], p1[1], p2[1], p3[1]) + 1e-6);
+    const right = Math.ceil(Math.max(p0[0], p1[0], p2[0], p3[0]) - 1e-6);
+    const bottom = Math.ceil(Math.max(p0[1], p1[1], p2[1], p3[1]) - 1e-6);
+    let imageData = null;
+    if (t.psdPreview && t.psdPreview.data) {
+      try {
+        const decoded = await decodeImageRgba(Buffer.from(t.psdPreview.data, 'base64'), 'png');
+        if (decoded && decoded.width > 0 && decoded.height > 0) {
+          const pvOp = typeof t.psdPreview.opacity === 'number' ? t.psdPreview.opacity : 1;
+          if (pvOp > 0 && pvOp < 1) {
+            const copy = new Uint8ClampedArray(decoded.data);
+            for (let pi = 3; pi < copy.length; pi += 4) copy[pi] = Math.min(255, Math.round(copy[pi] / pvOp));
+            imageData = { width: decoded.width, height: decoded.height, data: copy };
+          } else {
+            imageData = decoded;
+          }
+          left = Math.round(t.psdPreview.x);
+          top = Math.round(t.psdPreview.y);
+        }
+      } catch {}
+    }
+    if (!imageData) {
+      const pw = Math.max(1, right - left), ph = Math.max(1, bottom - top);
+      imageData = { width: pw, height: ph, data: new Uint8ClampedArray(pw * ph * 4) };
+    }
+    const smartObj = {
+      name: t.name || 'Text',
+      imageData,
+      top,
+      left,
+      blendMode: blend,
+      opacity,
+      placedLayer: {
+        id,
+        type: 'raster',
+        width: innerW,
+        height: innerH,
+        transform: corners,
+      },
+    };
+    if (t.hidden) smartObj.hidden = true;
+    return applyPacketMask([smartObj], t.name, t.maskId, vectorMasksById, rasterMasksById);
+  }
+
+  const transform = t.rotation
+    ? psdBoxMatrix(t.cx != null ? t.cx : (t.x || 0) + boxW / 2, t.cy != null ? t.cy : (t.y || 0) + boxH / 2, boxW, boxH, t.rotation)
+    : [1, 0, 0, 1, Math.round(t.x || 0), Math.round(t.y || 0)];
 
   const textPayload = {
     text: textStr,
@@ -981,7 +1071,7 @@ async function buildPsdBuffer(packet, { photoshopTransfer = false } = {}) {
         counts.shapes += shapes.length;
         for (const s of shapes) out.push(s);
       } else if (e.kind === 'text') {
-        const txts = await buildPsdTextLayers(e.item, vectorMasksById, rasterMasksById);
+        const txts = await buildPsdTextLayers(e.item, vectorMasksById, rasterMasksById, linkedFiles);
         counts.texts += txts.length;
         for (const tx of txts) out.push(tx);
       } else if (e.kind === 'image') {

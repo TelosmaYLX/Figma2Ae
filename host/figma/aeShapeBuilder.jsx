@@ -1205,7 +1205,7 @@ var AEShapeBuilder = (function () {
             catch (e1) { try { gl.trackMatteType = TrackMatteType.ALPHA; } catch (e2) {} }
             // The text is a MATTE here, not a layer in its own right: keep the two together
             // through the restack and the precomp, or the gradient loses its matte and vanishes.
-            pairMatte(gl, tl, t.path, t.z);
+            if (!t._noTrack) pairMatte(gl, tl, t.path, t.z);
             if (t.hidden) { try { gl.enabled = false; } catch (ehg) {} }
             // The matte's alpha multiplies into the result, so any layer opacity meant for the
             // text has to live on the gradient instead — otherwise the fill came out washed out.
@@ -1802,7 +1802,15 @@ var AEShapeBuilder = (function () {
   // sizes in pass 2 (right after addText it often reports 0 / throws). Toggling comp.time
   // and reading each doc forces the render tree to refresh.
   function forceEval(comp, pending) {
-    try { var tt = comp.time; comp.time = (tt > 0 ? 0 : Math.min(comp.duration / 2, 1)); comp.time = tt; } catch (e) {}
+    var comps = [comp], seen = {};
+    if (comp.id != null) seen[comp.id] = 1;
+    for (var ci0 = 0; ci0 < pending.length; ci0++) {
+      var pc = pending[ci0].innerComp;
+      if (pc && (pc.id == null || !seen[pc.id])) { if (pc.id != null) seen[pc.id] = 1; comps.push(pc); }
+    }
+    for (var ci = 0; ci < comps.length; ci++) {
+      try { var tt = comps[ci].time; comps[ci].time = (tt > 0 ? 0 : Math.min(comps[ci].duration / 2, 1)); comps[ci].time = tt; } catch (e) {}
+    }
     for (var i = 0; i < pending.length; i++) {
       try { var v = pending[i].tl.property("ADBE Text Properties").property("ADBE Text Document").value; if (v) {} } catch (e2) {}
     }
@@ -1884,25 +1892,41 @@ var AEShapeBuilder = (function () {
       for (var i = 0; i < texts.length; i++) {
         try {
           var t = texts[i];
+          var tSkew = textSkewMatrix(t);
+          var targetComp = comp, innerComp = null;
+          if (tSkew) {
+            var slw = t.lw || t.w || 100, slh = t.lh || t.h || 100;
+            var sInnerName = t.singleLayer ? (t.name || "Text") : ((t.name || "Text") + " 原文字");
+            innerComp = app.project.items.addComp(sInnerName, Math.max(4, Math.ceil(slw)), Math.max(4, Math.ceil(slh)), 1, comp.duration, comp.frameRate);
+            try { if (comp.parentFolder) innerComp.parentFolder = comp.parentFolder; } catch (etfp) {}
+            if (t.singleLayer) { try { innerComp.label = 2; } catch (etlc) {} }
+            targetComp = innerComp;
+          }
           if (t.runs && t.segs && t.segs.length) {
-            var rl = createRich(comp, t);
-            if (rl) { pending.push({ tl: rl, t: t, box: !!t.box, rich: true }); made++; }
-            else { made += makeRunLayers(comp, t); }      // old-AE fallback: fully creates + positions
+            var rl = createRich(targetComp, t);
+            if (rl) { pending.push({ tl: rl, t: t, box: !!t.box, rich: true, innerComp: innerComp, textSkew: tSkew }); made++; }
+            else {
+              if (innerComp) { try { innerComp.remove(); } catch (erm1) {} }
+              made += makeRunLayers(comp, t);      // old-AE fallback: fully creates + positions
+            }
             continue;
           }
-          if (t.characters == null || t.characters === "") continue;
+          if (t.characters == null || t.characters === "") {
+            if (innerComp) { try { innerComp.remove(); } catch (erm2) {} }
+            continue;
+          }
           // Box text MUST be created as box text — otherwise it never wraps, and a centred
           // paragraph sprawls into one long line (that was the "text flies off" case).
           var tl = null, isBox = !!t.box;
           if (isBox) {
-            var tbW = (textSkewMatrix(t) ? (t.lw || t.w) : t.w) || 100;
-            var tbH = (textSkewMatrix(t) ? (t.lh || t.h) : t.h) || 100;
-            try { tl = comp.layers.addBoxText([tbW, tbH], aeLines(t.characters)); }
+            var tbW = (tSkew ? (t.lw || t.w) : t.w) || 100;
+            var tbH = (tSkew ? (t.lh || t.h) : t.h) || 100;
+            try { tl = targetComp.layers.addBoxText([tbW, tbH], aeLines(t.characters)); }
             catch (eb) { tl = null; isBox = false; }
           }
-          if (!tl) tl = comp.layers.addText(aeLines(t.characters));
+          if (!tl) tl = targetComp.layers.addText(aeLines(t.characters));
           try { _applyDoc(tl, t, t.align); } catch (ed2) { if (!firstTxtErr) firstTxtErr = "doc:" + String(ed2).substr(0, 45); }
-          pending.push({ tl: tl, t: t, box: isBox, rich: false });
+          pending.push({ tl: tl, t: t, box: isBox, rich: false, innerComp: innerComp, textSkew: tSkew });
           made++;
         } catch (eItem) {
           nErr++;
@@ -1917,10 +1941,58 @@ var AEShapeBuilder = (function () {
       for (var j = 0; j < pending.length; j++) {
         try {
         var p = pending[j], tt = p.t;
-        var textSkew = textSkewMatrix(tt);
-        if (tt.rotation || textSkew) {
-          // rotated or skewed text (box or point/rich): centre-anchor + outer transform
-          var tgr = placeRotated(comp, p.tl, textSkew ? { ink: tt.ink, x: tt.x, y: tt.y, w: tt.w, h: tt.h, rotation: 0 } : tt);
+        if (p.innerComp && p.textSkew) {
+          // Skewed text: keep upright editable text inside its own tight precomp, then skew the
+          // outer precomp layer via an outer Null parent — matching skewed images.
+          var ic = p.innerComp;
+          var lw = tt.lw || tt.w || 100, lh = tt.lh || tt.h || 100;
+          var r = measureRect(ic, p.tl);
+          if (r) _txtOk++; else _txtNo++;
+          var pad = (tt.stroke && tt.stroke.width > 0) ? (Math.ceil(tt.stroke.width) + 2) : 0;
+          var innerW = Math.max(4, Math.ceil(Math.max(lw, r ? r.width : 0) + pad * 2));
+          var innerH = Math.max(4, Math.ceil(Math.max(lh, r ? r.height : 0) + pad * 2));
+          try { ic.width = innerW; ic.height = innerH; } catch (erz) {}
+          var icx = innerW / 2, icy = innerH / 2;
+          var itg = p.tl.property("ADBE Transform Group");
+          itg.property("ADBE Anchor Point").setValue(r ? [r.left + r.width / 2, r.top + r.height / 2, 0] : [0, 0, 0]);
+          itg.property("ADBE Position").setValue([icx, icy, 0]);
+          itg.property("ADBE Scale").setValue([100, 100, 100]);
+          try { itg.property("ADBE Rotate Z").setValue(0); } catch (erz0) {}
+          itg.property("ADBE Opacity").setValue(100);
+          if (tt.name) { try { p.tl.name = tt.name; } catch (enmi) {} }
+          p.tl = scaleStrokeLayer(p.tl, tt.stroke);
+          if (tt.gradFfx && tt.grad) {
+            var localGrad = {
+              x: icx - lw / 2, y: icy - lh / 2, w: lw, h: lh,
+              gradFfx: tt.gradFfx,
+              grad: { type: tt.grad.type, stops: tt.grad.stops, opacity: tt.grad.opacity, h0: tt.grad.h0, h1: tt.grad.h1 },
+              path: [], z: 0, hidden: false, _noTrack: true
+            };
+            applyTextDecor(ic, p.tl, localGrad);
+          }
+          var outerLyr = comp.layers.add(ic);
+          outerLyr.name = tt.name || "Text";
+          if (tt.singleLayer) { try { outerLyr.label = 2; } catch (etll) {} }
+          try { outerLyr.collapseTransformation = !tt.grad && !tt.stroke && !(tt.fx && tt.fx.length) && !tt.blur; } catch (ectx) {}
+          var otg = outerLyr.property("ADBE Transform Group");
+          otg.property("ADBE Anchor Point").setValue([icx, icy, 0]);
+          if (tt.opacity != null && tt.opacity < 1) otg.property("ADBE Opacity").setValue(tt.opacity * 100);
+          applyBlend(outerLyr, tt.blend);
+          if (tt.fx && tt.fx.length) { try { addLayerEffects(outerLyr, tt.fx); } catch (efx1) {} }
+          if (tt.blur) { try { addBlur(outerLyr, tt.blur); } catch (eblr1) {} }
+          var rcx = tt.ink ? (tt.ink.x + tt.ink.w / 2) : (tt.x + (tt.w || 0) / 2);
+          var rcy = tt.ink ? (tt.ink.y + tt.ink.h / 2) : (tt.y + (tt.h || 0) / 2);
+          var textSkewNull = attachSkewNull(comp, outerLyr, rcx, rcy, p.textSkew[0], p.textSkew[1], p.textSkew[2], p.textSkew[3], 1);
+          var textMatte = applyNodeMask(outerLyr, tt);
+          trackLayer(outerLyr, tt.path, tt.z, textMatte, false, false, textSkewNull);
+          if (textMatte) trackLayer(textMatte, tt.path, tt.z, null, true);
+          if (textSkewNull) trackLayer(textSkewNull, tt.path, tt.z, null, true);
+          if (tt.hidden) { try { outerLyr.enabled = false; } catch (ehdo) {} }
+          continue;
+        }
+        if (tt.rotation) {
+          // rotated text (box or point/rich): centre-anchor + rotate
+          var tgr = placeRotated(comp, p.tl, tt);
           var opr = tt.opacity;
           if (opr != null && opr < 1) tgr.property("ADBE Opacity").setValue(opr * 100);
         } else if (p.box && tt.ink) {
@@ -1948,19 +2020,11 @@ var AEShapeBuilder = (function () {
         if (tt.name) { try { p.tl.name = tt.name; } catch (enm) {} }   // keep Figma's layer name
         applyBlend(p.tl, tt.blend);
         p.tl = scaleStrokeLayer(p.tl, tt.stroke);
-        var textSkewNull = null;
-        if (textSkew) {
-          var tpos = p.tl.property("ADBE Transform Group").property("ADBE Position").value;
-          var tscale = p.tl.property("ADBE Transform Group").property("ADBE Scale").value;
-          var sdiv = (tscale && tscale[0]) ? (100 / tscale[0]) : 1;
-          textSkewNull = attachSkewNull(comp, p.tl, tpos[0], tpos[1], textSkew[0], textSkew[1], textSkew[2], textSkew[3], sdiv);
-        }
         // Track BEFORE the decoration: a gradient fill turns this very layer into a matte, and
         // pairMatte has to find the record that already exists to re-tag it.
-        var textMatte = applyNodeMask(p.tl, tt);
-        trackLayer(p.tl, tt.path, tt.z, textMatte, false, false, textSkewNull);
-        if (textMatte) trackLayer(textMatte, tt.path, tt.z, null, true);
-        if (textSkewNull) trackLayer(textSkewNull, tt.path, tt.z, null, true);
+        var textMatte2 = applyNodeMask(p.tl, tt);
+        trackLayer(p.tl, tt.path, tt.z, textMatte2);
+        if (textMatte2) trackLayer(textMatte2, tt.path, tt.z, null, true);
         applyTextDecor(comp, p.tl, tt);   // drop shadow / blur / gradient overlay on the text layer
         // Hidden in Figma (its own eye or a parent's) -> hidden here too.
         if (tt.hidden) { try { p.tl.enabled = false; } catch (ehd) {} }

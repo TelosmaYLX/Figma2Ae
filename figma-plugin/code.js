@@ -2022,6 +2022,13 @@ function _wrapSingleLayers(root, organize, realContainerIds, shapes, texts, imag
         continue;
       }
     }
+    if (realItems.length === 1 && realItems[0].kind === 'text' && !_editableBackdrops[g.ownerId]) {
+      var skewTxt = realItems[0].row;
+      if (skewTxt.nodeMatrix || skewTxt.skewX) {
+        skewTxt.singleLayer = true;
+        continue;
+      }
+    }
     var primary = realItems.find(function (entry) { return !entry.row.shadow; }) || realItems[0];
     var rasterOnly = realItems.every(function (entry) {
       return entry.kind === 'image' && !entry.row.fillOnly && (entry.row.rasterNode || entry.row.rasterScale || entry.row.mergedBlend);
@@ -2430,6 +2437,22 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
     var kept = [];
     for (var h = 0; h < texts.length; h++) {
       var tn = texts[h]._node, hidden = false;
+      if (options.target === 'psd' && tn && !texts[h].hidden && (texts[h].nodeMatrix || texts[h].skewX) && typeof tn.exportAsync === 'function') {
+        try {
+          var pBytes = await tn.exportAsync({ format: 'PNG', constraint: { type: 'SCALE', value: 1 } });
+          if (pBytes && pBytes.length >= 24 && pBytes[0] === 0x89 && pBytes[1] === 0x50 && pBytes[2] === 0x4E && pBytes[3] === 0x47) {
+            var prb = tn.absoluteRenderBounds || tn.absoluteBoundingBox;
+            texts[h].psdPreview = {
+              data: figma.base64Encode(pBytes),
+              x: prb ? prb.x : texts[h].x,
+              y: prb ? prb.y : texts[h].y,
+              w: prb ? prb.width : texts[h].w,
+              h: prb ? prb.height : texts[h].h,
+              opacity: typeof tn.opacity === 'number' ? tn.opacity : 1,
+            };
+          }
+        } catch (epv) {}
+      }
       if (tn && !useNodes) {
         restore.push([tn, tn.opacity]);
         try { tn.opacity = 0; hidden = (tn.opacity === 0); } catch (eh) { hidden = false; }
@@ -3148,6 +3171,7 @@ function shiftToOrigin(texts, effects, o) {
     if (typeof texts[i].cx === 'number') texts[i].cx -= o.x;
     if (typeof texts[i].cy === 'number') texts[i].cy -= o.y;
     if (texts[i].nodeMatrix) { texts[i].nodeMatrix[4] -= o.x; texts[i].nodeMatrix[5] -= o.y; }
+    if (texts[i].psdPreview) { texts[i].psdPreview.x -= o.x; texts[i].psdPreview.y -= o.y; }
     if (texts[i].ink) { texts[i].ink.x -= o.x; texts[i].ink.y -= o.y; }
     shiftGrad(texts[i].grad);
     if (texts[i].segs) for (var q = 0; q < texts[i].segs.length; q++) shiftGrad(texts[i].segs[q].grad);

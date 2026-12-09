@@ -520,12 +520,9 @@ class Writer:
         if not chars:
             return None
         text_skew = self.text_skew_matrix(item)
-        if item.get('box'):
-            box_w = (item.get('lw') or item['w']) if text_skew else item['w']
-            box_h = (item.get('lh') or item['h']) if text_skew else item['h']
-            layer = context['comp'].add_box_text([box_w, box_h], chars)
-        else:
-            layer = context['comp'].add_text(chars)
+        if text_skew:
+            return self.skewed_text(context, item, segments, chars, text_skew)
+        layer = context['comp'].add_box_text([item['w'], item['h']], chars) if item.get('box') else context['comp'].add_text(chars)
         # AE text always rasterizes continuously. py-aep 0.19's text factory omits this
         # read-only flag, making AE report the entire comp as the text's source rectangle.
         layer._ldta.collapse_transformation = True
@@ -559,13 +556,13 @@ class Writer:
             elif item.get('align') == 'RIGHT':
                 x += box['w'] - rect['width']
             y = box['y'] + box['h'] / 2 - rect['top'] - rect['height'] / 2
-            if item.get('rotation') or text_skew:
+            if item.get('rotation'):
                 layer.transform.anchor_point.value = [rect['left'] + rect['width'] / 2, rect['top'] + rect['height'] / 2, 0]
                 x, y = box['x'] + box['w'] / 2, box['y'] + box['h'] / 2
         except NotImplementedError as error:
             self.fail('text-metrics', item, '无法计算文字排版：' + str(error))
         layer.transform.position.value = [x - context['x'], y - context['y'], 0]
-        layer.transform.rotation.value = 0 if text_skew else item.get('rotation', 0)
+        layer.transform.rotation.value = item.get('rotation', 0)
         self.center_anchor(layer, rect)
         # Alpha does not change glyph geometry. Measure before adding text animators,
         # which the library's text-metrics implementation does not model.
@@ -578,12 +575,6 @@ class Writer:
             stroke_scale = self.stroke_style(layer, item.get('stroke'))
         self.counts['texts'] += 1
         layer = self.scale_stroke_layer(layer, stroke_scale)
-        skew_null = None
-        if text_skew:
-            pos = list(layer.transform.position.value)
-            skew_null = self.attach_skew_null(context['comp'], layer, pos[0], pos[1],
-                                              text_skew[0], text_skew[1], text_skew[2], text_skew[3],
-                                              item, scale_div=stroke_scale)
         if item.get('grad'):
             g = item['grad']
             p0 = g.get('p0') or [item['x'] + g['h0']['x'] * item['w'], item['y'] + g['h0']['y'] * item['h']]
@@ -595,11 +586,93 @@ class Writer:
                 'opacity': item.get('opacity', 1), 'blend': item.get('blend', 'NORMAL'), 'hidden': item.get('hidden', False)})
             layer.transform.opacity.value = 100
             self.set_matte(fill, layer, TrackMatteType.ALPHA)
-            if skew_null is not None:
-                skew_null.move_after(fill)
             self.counts['mattes'] += 1
             return fill
         return layer
+
+    def skewed_text(self, context, item, segments, chars, text_skew):
+        # Put the unskewed, upright editable TextLayer inside its own tight precomp, then skew
+        # the outer precomp layer via an outer Null parent — matching skewed images.
+        lw = item.get('lw') or item['w']
+        lh = item.get('lh') or item['h']
+        inner_name = item['name'] if item.get('singleLayer') else item['name'] + ' 原文字'
+        inner_comp = self.comp(inner_name, max(4, math.ceil(lw)), max(4, math.ceil(lh)), self.precomps)
+        if item.get('singleLayer'):
+            inner_comp.label = Label.YELLOW
+        inner = inner_comp.add_box_text([lw, lh], chars) if item.get('box') else inner_comp.add_text(chars)
+        inner._ldta.collapse_transformation = True
+        inner.name = item.get('name') or 'Text'
+        inner.enabled = True
+        inner.transform.opacity.value = 100
+        prop = inner['ADBE Text Properties']['ADBE Text Document']
+        doc = prop.value
+        base_font = self.text_style(doc, segments[0] if segments else item)
+        doc.justification = {'LEFT': ParagraphJustification.LEFT_JUSTIFY, 'CENTER': ParagraphJustification.CENTER_JUSTIFY,
+                             'RIGHT': ParagraphJustification.RIGHT_JUSTIFY}.get(item.get('align'), ParagraphJustification.LEFT_JUSTIFY)
+        if item.get('paragraphSpacing') is not None:
+            doc.space_after = item['paragraphSpacing']
+        if item.get('paragraphIndent') is not None:
+            doc.first_line_indent = item['paragraphIndent']
+        doc.apply_stroke = False
+        start = 0
+        for segment in segments or [item]:
+            text = segment['characters']
+            end = start + len(text.encode('utf-16-le')) // 2
+            if end > start:
+                font = self.text_style(doc.character_range(start, end), segment) if segments else base_font
+                self.apply_cjk_font(doc, text, start, font, segment.get('style', 'Regular'))
+            start = end
+        prop.value = doc
+        self.transform(inner)
+        try:
+            rect = inner.source_rect_at_time(0, False)
+        except NotImplementedError as error:
+            self.fail('text-metrics', item, '无法计算文字排版：' + str(error))
+        stroke = item.get('stroke')
+        pad = (math.ceil(stroke.get('width', 0)) + 2) if (stroke and stroke.get('width', 0) > 0) else 0
+        inner_w = max(4, math.ceil(max(lw, rect['width']) + pad * 2))
+        inner_h = max(4, math.ceil(max(lh, rect['height']) + pad * 2))
+        inner_comp.width = inner_w
+        inner_comp.height = inner_h
+        icx, icy = inner_w / 2, inner_h / 2
+        inner.transform.anchor_point.value = [rect['left'] + rect['width'] / 2, rect['top'] + rect['height'] / 2, 0]
+        inner.transform.position.value = [icx, icy, 0]
+        inner.transform.scale.value = [100, 100, 100]
+        inner.transform.rotation.value = 0
+        fills = segments or [{'characters': chars, 'opacity': item.get('fillOpacity', 1)}]
+        fill_opacity = fills[0].get('opacity', 1)
+        if stroke and all(s.get('opacity', 1) == fill_opacity for s in fills):
+            stroke_scale = self.stroke_style(inner, stroke, fill_opacity)
+        else:
+            self.text_fill_opacity(inner, fills)
+            stroke_scale = self.stroke_style(inner, stroke)
+        inner = self.scale_stroke_layer(inner, stroke_scale)
+        if item.get('grad'):
+            g = item['grad']
+            bx, by = icx - lw / 2, icy - lh / 2
+            p0 = [bx + g['h0']['x'] * lw, by + g['h0']['y'] * lh]
+            p1 = [bx + g['h1']['x'] * lw, by + g['h1']['y'] * lh]
+            gradient = {**g, 'start': p0, 'end': p1}
+            fill = self.shape({'comp': inner_comp, 'x': 0, 'y': 0}, {'name': inner.name + ' gradient', 'subpaths': [],
+                'prim': {'k': 'rect', 'cx': icx, 'cy': icy, 'w': inner_w + 16, 'h': inner_h + 16},
+                'gradient': gradient, 'fillOpacity': g.get('opacity', 1),
+                'opacity': 1, 'blend': 'NORMAL', 'hidden': False})
+            self.set_matte(fill, inner, TrackMatteType.ALPHA)
+            self.counts['mattes'] += 1
+        outer = context['comp'].add(inner_comp)
+        self.common(outer, item)
+        if item.get('singleLayer'):
+            outer.label = Label.YELLOW
+        outer.collapse_transformation = not item.get('grad') and not stroke
+        box = item.get('ink') or item
+        outer.transform.anchor_point.value = [icx, icy, 0]
+        self.attach_skew_null(context['comp'], outer,
+                              box['x'] + box['w'] / 2 - context['x'],
+                              box['y'] + box['h'] / 2 - context['y'],
+                              text_skew[0], text_skew[1], text_skew[2], text_skew[3], item)
+        self.counts['texts'] += 1
+        self.counts['precomps'] += 1
+        return outer
 
     def outer_grade_container(self, item):
         """The single-layer precomp wrapping this element, when the export made one."""
