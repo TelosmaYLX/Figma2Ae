@@ -16,6 +16,8 @@ function ui(packet, behavior='success') {
   elements['aep-duration'].value=html.match(/<select id="aep-duration"[^>]*>[\s\S]*?<option value="([^"]+)" selected/)[1];
   elements['aep-fps'].value=html.match(/<select id="aep-fps"[^>]*>[\s\S]*?<option value="([^"]+)" selected/)[1];
   assert.equal(elements['aep-version'].value,'26.0');
+  const versionOptions=[...html.match(/<select id="aep-version"[^>]*>([\s\S]*?)<\/select>/)[1].matchAll(/<option value="([^"]+)"/g)].map(m=>m[1]);
+  assert.deepEqual(versionOptions,['26.0','25.0','24.0','23.0','22.0','18.0','17.0','16.0','15.0'],'all supported AE versions appear newest-first');
   assert.equal(elements['aep-duration'].value,'10');
   assert.equal(elements['aep-fps'].value,'30');
   // The composition panel sits directly under the send button and holds the export action: the
@@ -89,7 +91,7 @@ function ui(packet, behavior='success') {
         healthCalls++;
         if(['offline','launch-error','bridge-offline','bridge-old','missing-component'].includes(behavior)||(behavior==='cold-start'&&healthCalls<4))throw new Error('Offline');
         return {ok:true,json:async()=>({service:'f2a-aep',version:behavior==='old-service'?2:3,
-          aeVersions:behavior==='old-version-service'?undefined:['24.0','25.0','26.0'],
+          aeVersions:behavior==='old-version-service'?undefined:['15.0','16.0','17.0','18.0','22.0','23.0','24.0','25.0','26.0'],
           preserveImageFilters:behavior!=='old-grade-service',
           preserveBackgroundBlur:behavior!=='old-blur-service',
           singleLayerLabel:behavior!=='old-label-service'})};
@@ -164,6 +166,10 @@ function ui(packet, behavior='success') {
   if(behavior==='merged-masks')elements['native-image-masks'].value='merge';
   if(behavior==='editable-text')elements['text-mode'].value='editable';
   if(behavior==='png-text')elements['text-mode'].value='png';
+  if(behavior==='ae15')elements['aep-version'].value='15.0';
+  if(behavior==='ae16')elements['aep-version'].value='16.0';
+  if(behavior==='ae22')elements['aep-version'].value='22.0';
+  if(behavior==='ae23')elements['aep-version'].value='23.0';
   if(behavior==='ae24')elements['aep-version'].value='24.0';
   if(behavior==='ae25')elements['aep-version'].value='25.0';
   if(behavior==='custom-comp'){elements['aep-duration'].value='5';elements['aep-fps'].value='60';}
@@ -242,7 +248,7 @@ assert.match(pluginCode, /figma\.showUI\(__html__, \{ width: 320, height: 800, t
     for(let i=0;i<200&&stale.context.aepBusy;i++)await flush();
     assert.equal(stale.requests.some(r=>r.url.endsWith('/export')),true,'Old AEP service still works when single-layer precomp is turned off');
   }
-  for(const behavior of ['success','ae24','ae25','custom-comp','native-masks','merged-masks','editable-text','png-text','flat','cold-start','shadow','shadow-error','warnings','offline','launch-error','bridge-offline','bridge-old','missing-component','old-service','old-version-service','cancel','picker-error','server-error','layer-error','export-error','missing-image','open-error']){
+  for(const behavior of ['success','ae15','ae16','ae22','ae23','ae24','ae25','custom-comp','native-masks','merged-masks','editable-text','png-text','flat','cold-start','shadow','shadow-error','warnings','offline','launch-error','bridge-offline','bridge-old','missing-component','old-service','old-version-service','cancel','picker-error','server-error','layer-error','export-error','missing-image','open-error']){
     const h=ui(packet,behavior);h.elements['export-aep'].onclick();
     for(let i=0;i<200&&h.context.aepBusy;i++)await flush();
     assert.equal(h.context.aepBusy,false,behavior+' must release the export lock');
@@ -252,11 +258,12 @@ assert.match(pluginCode, /figma\.showUI\(__html__, \{ width: 320, height: 800, t
     assert.equal(h.requests.some(r=>r.url.endsWith('/select-directory')),false,'The UI must not choose a folder ahead of validation');
     const selection=h.posts.find(m=>m.type==='ship-selection');
     if(selection){assert.equal(selection.outlineTexts,!['editable-text','png-text'].includes(behavior));assert.equal(selection.rasterTexts,behavior==='png-text');}
-    if(['success','ae24','ae25','custom-comp','native-masks','merged-masks','editable-text','png-text','flat','cold-start','shadow','warnings','open-error'].includes(behavior)){
+    if(['success','ae15','ae16','ae22','ae23','ae24','ae25','custom-comp','native-masks','merged-masks','editable-text','png-text','flat','cold-start','shadow','warnings','open-error'].includes(behavior)){
       const request=JSON.parse(h.requests.find(r=>r.url.endsWith('/export')).options.body);
       assert.deepEqual(Object.keys(request),['packet']);
       const body=request.packet;
-      assert.equal(body.aeVersion,behavior==='ae24'?'24.0':behavior==='ae25'?'25.0':'26.0');
+      const versionByBehavior={ae15:'15.0',ae16:'16.0',ae22:'22.0',ae23:'23.0',ae24:'24.0',ae25:'25.0'};
+      assert.equal(body.aeVersion,versionByBehavior[behavior]||'26.0');
       assert.equal(body.duration,behavior==='custom-comp'?5:10);
       assert.equal(body.frameRate,behavior==='custom-comp'?60:30);
       assert.equal(body.images.length,packet.images.length);
@@ -298,7 +305,7 @@ assert.match(pluginCode, /figma\.showUI\(__html__, \{ width: 320, height: 800, t
       assert.equal(h.elements['locate-layer'].disabled,false);
     }
     if(behavior==='server-error')assert.equal(h.elements['locate-layer'].hidden,true,'Errors without an original layer ID have no locate action');
-    if(['success','ae24','ae25','custom-comp','native-masks','merged-masks','editable-text','png-text','flat','cold-start','shadow','open-error'].includes(behavior)){
+    if(['success','ae15','ae16','ae22','ae23','ae24','ae25','custom-comp','native-masks','merged-masks','editable-text','png-text','flat','cold-start','shadow','open-error'].includes(behavior)){
       assert.equal(h.elements['open-aep-folder'].hidden,false);
       h.elements['open-aep-folder'].onclick();h.elements['open-aep-folder'].onclick();
       assert.equal(h.requests.filter(r=>r.url.endsWith('/open-directory')).length,1,'Opening has its own click lock');

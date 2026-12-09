@@ -18,7 +18,17 @@ def chunks(data, start=12, end=None):
 
 
 cases = json.loads(Path(sys.argv[1]).read_text(encoding='utf-8'))
-formats = {'24.0': (95, 6), '25.0': (96, 9), '26.0': (97, 2)}
+formats = {
+    '15.0': (92, 14),
+    '16.0': (93, 5),
+    '17.0': (93, 22),
+    '18.0': (93, 29),
+    '22.0': (93, 43),
+    '23.0': (94, 9),
+    '24.0': (95, 6),
+    '25.0': (96, 9),
+    '26.0': (97, 2),
+}
 signatures = {}
 for case in cases:
     data = Path(case['project']).read_bytes()
@@ -49,4 +59,4 @@ for case in cases:
     if case['kind'] in signatures:
         assert signature == signatures[case['kind']], case['name']
     signatures[case['kind']] = signature
-print('PASS: raw AEP headers use 95.6/96.9/97.2 and 24/25/26 application versions; layer transforms, names, hierarchy, opacity and mattes match across targets')
+print('PASS: raw AEP headers use 92.14–97.2 and 15–18/22–26 application versions; layer transforms, names, hierarchy, opacity and mattes match across targets')

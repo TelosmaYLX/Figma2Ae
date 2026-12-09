@@ -12,9 +12,9 @@
  * the LUT grade that scripts/aep/image_grade.py builds.
  *
  * The plug-in only uses long-standing effect APIs; it was verified in After Effects
- * CC 2019 (16.1.3) and AE 2026, so every AE release F2A exports for (2024–2026) loads
- * it. AE releases older than CC 2019 are not touched, and an AEP target older than that
- * (never produced by F2A) would stay on the LUT path.
+ * CC 2019 (16.1.3) and AE 2026, so AE CC 2019–2026 targets (16.0–26.0) load it.
+ * AE releases older than CC 2019 (such as CC 2018 / 15.0) are not touched and stay
+ * on the LUT path.
  *
  * This module is plain Node: the CEP panel uses it for the live import, scripts/
  * export-aep.cjs for the offline AEP writer. `F2A_AE_PLUGINS` overrides the discovered
@@ -135,8 +135,8 @@ function install(ext) {
 }
 
 // Decide how this export reproduces Figma's image filters: the native effect or the
-// LUT fallback. `aeVersion` is the AEP version being written; only a target older than
-// AE CC 2019 (not something F2A writes) stays on the LUT path. `template` is only needed
+// LUT fallback. `aeVersion` is the AEP version being written; targets older than
+// AE CC 2019 (such as CC 2018 / 15.0) stay on the LUT path. `template` is only needed
 // by the offline writer, which clones the effect definition from disk instead of
 // querying AE.
 function resolve(ext, options) {

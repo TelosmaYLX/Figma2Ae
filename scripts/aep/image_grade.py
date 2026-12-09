@@ -216,7 +216,7 @@ def write_import_project(manifest, destination):
     from py_aep import ImportOptions
 
     job = json.loads(manifest.read_text(encoding='utf-8'))
-    project = py_aep.new('24.0x0').project
+    project = py_aep.new('16.0x0').project
     folder = project.root_folder.add_folder('图片调色')
     comps = []
     for image in job['images']:

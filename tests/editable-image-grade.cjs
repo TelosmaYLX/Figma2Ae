@@ -171,12 +171,17 @@ async function check() {
       path.join(directory, 'crop'), {imageGradeMode: 'lut'});
     await run(python, ['-c', inspectLut, cropped.project, packet.name, 'crop'], {windowsHide: true});
 
-    // An AEP targeting AE 2024/2025 uses the same native effect: the plug-in loads in
-    // AE CC 2019 and newer, so every F2A export target can reference it.
-    const older = await exportAep({...gradePacket(), aeVersion: '25.0'}, path.join(directory, 'ae25'),
-      {imageGradeMode: 'effect'});
-    assert.equal(older.imageGrade, 'effect');
-    await run(python, ['-c', inspectEffect, older.project, 'flat', packet.name], {windowsHide: true});
+    // AE CC 2019–2025 targets use the same native effect as AE 2026; AE CC 2018 (15.0)
+    // automatically stays on the LUT fallback.
+    for (const ver of ['16.0', '22.0', '25.0']) {
+      const older = await exportAep({...gradePacket(), aeVersion: ver}, path.join(directory, 'ae-' + ver),
+        {imageGradeMode: 'effect'});
+      assert.equal(older.imageGrade, 'effect', ver);
+      await run(python, ['-c', inspectEffect, older.project, 'flat', packet.name], {windowsHide: true});
+    }
+    const cc2018 = await exportAep({...gradePacket(), aeVersion: '15.0'}, path.join(directory, 'ae-15.0'));
+    assert.equal(cc2018.imageGrade, 'lut');
+    await run(python, ['-c', inspectLut, cc2018.project, packet.name], {windowsHide: true});
 
     // Panel live import fallback: the CEP path builds the same LUT project when the effect
     // cannot be used, and leaves the exported PNG bytes untouched.

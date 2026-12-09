@@ -26,10 +26,10 @@ rendering, use Chinese UI names, and are validated against Figma's own PNG expor
    After Effects only loads new plug-ins on start, so the panel tells the user to
    restart AE and uses the LUT fallback for the running session.
 3. The effect only uses long-standing effect APIs and was verified in **AE CC 2019
-   (16.1.3)** as well as AE 2026, so every AE release F2A exports for (2024–2026)
-   loads it. Only when the copy fails (read-only install, missing AE, …) does the
-   export fall back to the embedded LUT grade ("图片调色" compositions); AEP targets
-   older than CC 2019 — which F2A never writes — also stay on LUT.
+   (16.1.3)** as well as AE 2026, so AE CC 2019–2026 targets (`16.0`–`26.0`) load it.
+   Only when the copy fails (read-only install, missing AE, …) or when exporting for
+   targets older than CC 2019 (`15.0` / CC 2018) does the export fall back to the
+   embedded LUT grade ("图片调色" compositions).
 
 The packaged Windows build ships the binary at `ae-plugins/FigmaImageGrade.aex`;
 `scripts/aep/figma_grade.py` carries the serialized effect definition used by the

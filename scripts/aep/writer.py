@@ -27,7 +27,17 @@ from py_aep.models.properties.shape import Shape
 from py_aep.enums import BlendingMode, Label, MaskMode, ParagraphJustification, TrackMatteType
 from py_aep.svg.fonts import resolve_font, resolve_font_exact, resolve_postscript
 
-AE_VERSIONS = {'24.0': '24.0x0', '25.0': '25.0x0', '26.0': '26.0x67'}
+AE_VERSIONS = {
+    '15.0': '15.0x0',
+    '16.0': '16.0x0',
+    '17.0': '17.0x0',
+    '18.0': '18.0x0',
+    '22.0': '22.0x0',
+    '23.0': '23.0x0',
+    '24.0': '24.0x0',
+    '25.0': '25.0x0',
+    '26.0': '26.0x67',
+}
 CJK_GLYPHS = re.compile(r'[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\ufe30-\ufe4f\uff01-\uff60\uffe0-\uffe6]')
 CJK_FONTS = {
     'regular': ('MicrosoftYaHei', 'NotoSansCJKsc-Regular'),
@@ -116,6 +126,7 @@ class Writer:
     def __init__(self, packet: dict, output: Path):
         self.data, self.output = packet, output
         self.ae_version = packet.get('aeVersion', '26.0')
+        self.ae_major = int(self.ae_version.split('.')[0])
         self.app = py_aep.new(AE_VERSIONS[self.ae_version])
         self.project = self.app.project
         self.folder = self.project.root_folder.add_folder(packet['name'])
@@ -166,6 +177,15 @@ class Writer:
                       [x+width-r,y+height],[x+r,y+height],[x,y+height-r],[x,y+r]],
                      [[-k,0],[0,0],[0,-k],[0,0],[k,0],[0,0],[0,k],[0,0]],
                      [[0,0],[k,0],[0,0],[0,k],[0,0],[-k,0],[0,0],[0,-k]], closed=True)
+
+    def set_matte(self, layer, matte, matte_type):
+        """Attach a dedicated track matte compatible with both AE 23+ and legacy AE 15–22."""
+        matte.move_before(layer)
+        if self.ae_major >= 23:
+            layer.set_track_matte(matte, matte_type)
+        else:
+            matte.enabled = False
+            layer.track_matte_type = matte_type
 
     def parent(self, item):
         return next((self.contexts[key] for key in reversed(item.get('path') or [])
@@ -552,7 +572,7 @@ class Writer:
                          'w': item['w'] + 16, 'h': item['h'] + 16}, 'gradient': gradient, 'fillOpacity': g.get('opacity', 1),
                 'opacity': item.get('opacity', 1), 'blend': item.get('blend', 'NORMAL'), 'hidden': item.get('hidden', False)})
             layer.transform.opacity.value = 100
-            fill.set_track_matte(layer, TrackMatteType.ALPHA)
+            self.set_matte(fill, layer, TrackMatteType.ALPHA)
             self.counts['mattes'] += 1
             return fill
         return layer
@@ -669,7 +689,7 @@ class Writer:
             mask.transform.rotation.value = item.get('rotation', 0)
             if item.get('flipY'):
                 mask.transform.scale.value = [100, -100, 100]
-            layer.set_track_matte(mask, TrackMatteType.ALPHA)
+            self.set_matte(layer, mask, TrackMatteType.ALPHA)
             self.counts['mattes'] += 1
         if grade and self.grade_effect and not item.get('reference'):
             self.queue_grade(layer, item)
@@ -686,7 +706,7 @@ class Writer:
             mask_item, index = image_mask
             matte = self.image(context, mask_item, index)
             matte.name = mask_item['name']
-            layer.set_track_matte(matte, TrackMatteType.LUMA if mask_item.get('maskType') == 'LUMINANCE' else TrackMatteType.ALPHA)
+            self.set_matte(layer, matte, TrackMatteType.LUMA if mask_item.get('maskType') == 'LUMINANCE' else TrackMatteType.ALPHA)
             self.counts['mattes'] += 1
             return
         definitions = self.mask_defs.get(item['maskId'], [])
@@ -703,7 +723,7 @@ class Writer:
                        definition.get('gradient') if luma else None, definition.get('fillOpacity', 1))
         matte.transform.opacity.value = definitions[0].get('opacity', 1) * 100
         self.center_anchor(matte, self.shape_rect({'subpaths': [sub for definition in definitions for sub in definition['subpaths']]}))
-        layer.set_track_matte(matte, TrackMatteType.LUMA if luma else TrackMatteType.ALPHA)
+        self.set_matte(layer, matte, TrackMatteType.LUMA if luma else TrackMatteType.ALPHA)
         self.counts['mattes'] += 1
 
     def write(self):
