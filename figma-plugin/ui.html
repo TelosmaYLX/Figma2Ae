@@ -243,13 +243,12 @@
     <legend>文字</legend>
     <div class="setting-row">
       <label for="text-mode">导出方式</label>
-      <select id="text-mode" aria-describedby="text-mode-hint">
+      <select id="text-mode">
         <option value="editable">可编辑文字</option>
-        <option value="vector" selected>矢量形状（无需字体）</option>
+        <option value="vector" selected>矢量形状</option>
         <option value="png">PNG 图片</option>
       </select>
     </div>
-    <div class="hint" id="text-mode-hint">无需本机字体，文字内容不可编辑。</div>
   </fieldset>
   <fieldset class="settings">
     <legend>图片</legend>
@@ -464,11 +463,6 @@
     var el = $(id), value = el ? Number(el.value) : NaN;
     return isFinite(value) && value > 0 ? value : fallback;
   }
-  function updateTextModeHint() {
-    var hints = {editable:'细描边文字自动转为矢量。',vector:'无需本机字体，文字内容不可编辑。',png:'文字转为图片，内容不可编辑。'};
-    var el = $('text-mode'), hint = el && hints[el.value];
-    if (hint) $('text-mode-hint').textContent = hint;
-  }
   function updateRasterScaleHint() {
     $('raster-scale-hint').textContent = $('raster-scale').value === 'original'
       ? '保留图片原始像素，合成切图按 1× 导出。' : '倍率只影响栅格化图片。';
@@ -508,7 +502,6 @@
       id = SELECT_SETTINGS[i]; el = $(id);
       if (el && !dirtySettings[id] && typeof saved[id] === 'string' && hasOption(el, saved[id])) el.value = saved[id];
     }
-    updateTextModeHint();
     updateRasterScaleHint();
   }
   function bindSettingPersistence() {
@@ -521,7 +514,6 @@
       var el = $(id);
       if (el) el.onchange = function () {
         dirtySettings[id] = true;
-        if (id === 'text-mode') updateTextModeHint();
         if (id === 'raster-scale') updateRasterScaleHint();
         savePanelSettings();
       };

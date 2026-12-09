@@ -12,6 +12,8 @@ function ui(packet, behavior='success') {
   elements['raster-scale'].value='1';
   elements['native-image-masks'].value='separate';
   elements['text-mode'].value=html.match(/<select id="text-mode"[^>]*>[\s\S]*?<option value="([^"]+)" selected/)[1];
+  assert.match(html, /<option value="vector" selected>矢量形状<\/option>/, 'vector text option omits the font parenthetical');
+  assert.equal(html.includes('id="text-mode-hint"'), false, 'text-mode hint element is removed');
   elements['aep-version'].value=html.match(/<select id="aep-version"[^>]*>[\s\S]*?<option value="([^"]+)" selected/)[1];
   elements['aep-duration'].value=html.match(/<select id="aep-duration"[^>]*>[\s\S]*?<option value="([^"]+)" selected/)[1];
   elements['aep-fps'].value=html.match(/<select id="aep-fps"[^>]*>[\s\S]*?<option value="([^"]+)" selected/)[1];
@@ -412,7 +414,7 @@ assert.match(pluginCode, /figma\.showUI\(__html__, \{ width: 320, height: 800, t
   assert.equal(secondOpen.elements['aep-duration'].value, '15');
   assert.equal(secondOpen.elements['aep-fps'].value, '60');
   assert.equal(secondOpen.elements['text-mode'].value, 'editable');
-  assert.match(secondOpen.elements['text-mode-hint'].textContent, /细描边文字自动转为矢量/);
+  assert.equal(secondOpen.elements['text-mode-hint'], undefined);
   assert.equal(secondOpen.elements['native-image-masks'].value, 'merge');
   assert.equal(secondOpen.elements['raster-scale'].value, 'original');
   assert.match(secondOpen.elements['raster-scale-hint'].textContent, /保留图片原始像素/);
