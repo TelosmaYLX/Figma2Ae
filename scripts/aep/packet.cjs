@@ -2,7 +2,7 @@
 
 // Share the production geometry parser; this module never loads ExtendScript or AE.
 const parser = require('../../host/figma/svgParser.js');
-const AE_VERSIONS = ['15.0', '16.0', '17.0', '18.0', '22.0', '23.0', '24.0', '25.0', '26.0'];
+const AE_VERSIONS = ['15.0', '16.0', '17.0', '18.0', '22.0', '23.0', '24.0', '25.0', '26.0', '27.0'];
 function layerError(node, message, cause) {
   const error = new Error(message, {cause});
   error.nodeId = node.sourceId || null;
@@ -11,7 +11,7 @@ function layerError(node, message, cause) {
 
 function normalize(packet) {
   const aeVersion = packet.aeVersion ?? '26.0';
-  if (!AE_VERSIONS.includes(aeVersion)) throw new Error('请选择 AE CC 2018（15.x）至 AE 2026（26.x）工程版本');
+  if (!AE_VERSIONS.includes(aeVersion)) throw new Error('请选择 AE CC 2018（15.x）至 AE 2027（27.x）工程版本');
   if (typeof packet.svg !== 'string' || !packet.svg.includes('<svg')) throw new Error('缺少 Figma 导出数据');
   const viewport = parser.parse(packet.svg);
   const frame = packet.frame || viewport;

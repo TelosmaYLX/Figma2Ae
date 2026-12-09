@@ -44839,7 +44839,7 @@ function registerAepTools(server2, send2) {
     inputSchema: {
       destination: external_exports.string().refine((p) => import_node_path7.default.isAbsolute(p) && /\.aep$/i.test(p), "Supply an absolute .aep path.").describe("Absolute .aep destination. F2A makes a same-named folder and overwrites the same-named project, Assets and report in it."),
       textMode: external_exports.enum(["editable", "vector", "png"]).optional().describe("Override the Figma panel text mode."),
-      aeVersion: external_exports.enum(["15.0", "16.0", "17.0", "18.0", "22.0", "23.0", "24.0", "25.0", "26.0"]).optional().describe("Override the Figma panel AE version (15.0=CC 2018, 16.0=CC 2019, 17.0=2020, 18.0=2021, 22.0\u201326.0=2022\u20132026)."),
+      aeVersion: external_exports.enum(["15.0", "16.0", "17.0", "18.0", "22.0", "23.0", "24.0", "25.0", "26.0", "27.0"]).optional().describe("Override the Figma panel AE version (15.0=CC 2018, 16.0=CC 2019, 17.0=2020, 18.0=2021, 22.0\u201327.0=2022\u20132027)."),
       duration: external_exports.number().positive().max(10800).optional().describe("Override the Figma panel composition duration in seconds."),
       frameRate: external_exports.number().min(1).max(999).optional().describe("Override the Figma panel composition frame rate."),
       preserveImageFilters: external_exports.boolean().optional().describe("Override the panel option to keep editable image-fill color adjustments."),

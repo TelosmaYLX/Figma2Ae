@@ -171,9 +171,9 @@ async function check() {
       path.join(directory, 'crop'), {imageGradeMode: 'lut'});
     await run(python, ['-c', inspectLut, cropped.project, packet.name, 'crop'], {windowsHide: true});
 
-    // AE CC 2019–2025 targets use the same native effect as AE 2026; AE CC 2018 (15.0)
+    // AE CC 2019–2027 targets use the same native effect as AE 2026; AE CC 2018 (15.0)
     // automatically stays on the LUT fallback.
-    for (const ver of ['16.0', '22.0', '25.0']) {
+    for (const ver of ['16.0', '22.0', '25.0', '27.0']) {
       const older = await exportAep({...gradePacket(), aeVersion: ver}, path.join(directory, 'ae-' + ver),
         {imageGradeMode: 'effect'});
       assert.equal(older.imageGrade, 'effect', ver);

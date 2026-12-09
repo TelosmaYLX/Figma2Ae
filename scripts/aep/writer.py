@@ -37,6 +37,7 @@ AE_VERSIONS = {
     '24.0': '24.0x0',
     '25.0': '25.0x0',
     '26.0': '26.0x67',
+    '27.0': '27.0x0',
 }
 CJK_GLYPHS = re.compile(r'[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\ufe30-\ufe4f\uff01-\uff60\uffe0-\uffe6]')
 CJK_FONTS = {

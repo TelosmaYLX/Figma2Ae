@@ -28,6 +28,7 @@ formats = {
     '24.0': (95, 6),
     '25.0': (96, 9),
     '26.0': (97, 2),
+    '27.0': (97, 2),
 }
 signatures = {}
 for case in cases:
@@ -59,4 +60,4 @@ for case in cases:
     if case['kind'] in signatures:
         assert signature == signatures[case['kind']], case['name']
     signatures[case['kind']] = signature
-print('PASS: raw AEP headers use 92.14–97.2 and 15–18/22–26 application versions; layer transforms, names, hierarchy, opacity and mattes match across targets')
+print('PASS: raw AEP headers use 92.14–97.2 and 15–18/22–27 application versions; layer transforms, names, hierarchy, opacity and mattes match across targets')

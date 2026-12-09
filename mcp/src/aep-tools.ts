@@ -11,8 +11,8 @@ export function registerAepTools(server: McpServer,
       destination: z.string().refine(p => path.isAbsolute(p) && /\.aep$/i.test(p), 'Supply an absolute .aep path.')
         .describe('Absolute .aep destination. F2A makes a same-named folder and overwrites the same-named project, Assets and report in it.'),
       textMode: z.enum(['editable', 'vector', 'png']).optional().describe('Override the Figma panel text mode.'),
-      aeVersion: z.enum(['15.0', '16.0', '17.0', '18.0', '22.0', '23.0', '24.0', '25.0', '26.0']).optional()
-        .describe('Override the Figma panel AE version (15.0=CC 2018, 16.0=CC 2019, 17.0=2020, 18.0=2021, 22.0–26.0=2022–2026).'),
+      aeVersion: z.enum(['15.0', '16.0', '17.0', '18.0', '22.0', '23.0', '24.0', '25.0', '26.0', '27.0']).optional()
+        .describe('Override the Figma panel AE version (15.0=CC 2018, 16.0=CC 2019, 17.0=2020, 18.0=2021, 22.0–27.0=2022–2027).'),
       duration: z.number().positive().max(10800).optional().describe('Override the Figma panel composition duration in seconds.'),
       frameRate: z.number().min(1).max(999).optional().describe('Override the Figma panel composition frame rate.'),
       preserveImageFilters: z.boolean().optional().describe('Override the panel option to keep editable image-fill color adjustments.'),

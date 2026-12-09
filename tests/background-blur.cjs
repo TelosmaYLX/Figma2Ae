@@ -70,7 +70,7 @@ async function check() {
   } finally {
     await fs.rm(output, {recursive:true, force:true});
   }
-  console.log('PASS: opt-in background blur, flat and nested parenting, progressive parameters, AE 15–26 project round trips');
+  console.log('PASS: opt-in background blur, flat and nested parenting, progressive parameters, AE 15–27 project round trips');
 }
 
 check().catch(error => { console.error(error); process.exitCode = 1; });

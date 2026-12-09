@@ -17,4 +17,4 @@ for kind in {case['kind'] for case in cases}:
         metrics[case['name']] = {'maxRGBA': int(diff.max()), 'meanRGBA': float(diff.mean())}
         assert not np.any(diff), (case['name'], metrics[case['name']])
 (root / 'render-metrics.json').write_text(json.dumps(metrics, indent=2), encoding='utf-8')
-print('PASS: each 15.x–25.x render matches its 26.x baseline pixel for pixel')
+print('PASS: each 15.x–25.x and 27.x render matches its 26.x baseline pixel for pixel')

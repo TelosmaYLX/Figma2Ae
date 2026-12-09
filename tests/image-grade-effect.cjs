@@ -74,11 +74,11 @@ function check() {
       assert.equal(resolution.available, false);
     });
 
-    // AE CC 2019–2026 targets (16.0–26.0) use the plug-in (verified in AE CC 2019);
+    // AE CC 2019–2027 targets (16.0–27.0) use the plug-in (verified in AE CC 2019, 2026 and 2027);
     // targets older than CC 2019 (15.0 / CC 2018) stay on the LUT path.
     withEnv({F2A_AE_PLUGINS: plugins, F2A_IMAGE_GRADE_MODE: undefined}, () => {
       assert.equal(effect.MIN_AE, 16);
-      for (const aeVersion of ['16.0', '17.0', '18.0', '22.0', '23.0', '24.0', '25.0', '26.0'])
+      for (const aeVersion of ['16.0', '17.0', '18.0', '22.0', '23.0', '24.0', '25.0', '26.0', '27.0'])
         assert.equal(effect.resolve(root, {aeVersion}).mode, 'effect', aeVersion);
       const ancient = effect.resolve(root, {aeVersion: '15.0'});
       assert.equal(ancient.mode, 'lut');
@@ -104,7 +104,7 @@ function check() {
     assert.equal(effect.probeVersion('NO:16.0x...'), 16);
     assert.equal(effect.probeVersion('NO:0'), 0);
     assert.equal(effect.probeVersion('OK'), 0);
-    console.log('PASS: Figma 调色 discovery, copy into AE Plug-ins, AE 15–26 targeting, forced modes, LUT fallback and live probe');
+    console.log('PASS: Figma 调色 discovery, copy into AE Plug-ins, AE 15–27 targeting, forced modes, LUT fallback and live probe');
   } finally { fs.rmSync(base, {recursive: true, force: true}); }
 }
 

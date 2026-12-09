@@ -12,7 +12,7 @@
  * the LUT grade that scripts/aep/image_grade.py builds.
  *
  * The plug-in only uses long-standing effect APIs; it was verified in After Effects
- * CC 2019 (16.1.3) and AE 2026, so AE CC 2019–2026 targets (16.0–26.0) load it.
+ * CC 2019 (16.1.3), AE 2026 and AE 2027, so AE CC 2019–2027 targets (16.0–27.0) load it.
  * AE releases older than CC 2019 (such as CC 2018 / 15.0) are not touched and stay
  * on the LUT path.
  *
