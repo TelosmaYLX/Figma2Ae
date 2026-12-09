@@ -3,6 +3,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const {normalize} = require('../aep/packet.cjs');
+const {redundantImageCrop} = require('../../host/figma/svgParser.js');
 const {controls: gradeControls} = require('../../client/figmaImageGrade.js');
 
 const BLEND_CSS = {
@@ -899,18 +900,19 @@ function buildWebModel(packet) {
         const tf = orientation ? ` transform="${orientation}"` : '';
         imgTag = `<image href="${maskHref}" preserveAspectRatio="none" x="${num(cx - dw / 2)}" y="${num(cy - dh / 2)}" width="${num(dw)}" height="${num(dh)}" opacity="${num(opacity)}"${tf}/>`;
       }
-      if (image.matte) {
+      const maskMatte = image.matte && !redundantImageCrop(image, nw, nh) ? image.matte : null;
+      if (maskMatte) {
         const clipId = nextDef('f2a-mclip-');
         let matteGeom;
         if (image.nodeMatrix && image.nodeMatrix.length === 6) {
           const matAttr = ` transform="matrix(${image.nodeMatrix.map(num).join(' ')})"`;
-          matteGeom = image.matte.kind === 'ellipse'
+          matteGeom = maskMatte.kind === 'ellipse'
             ? `<ellipse cx="${num(w / 2)}" cy="${num(h / 2)}" rx="${num(w / 2)}" ry="${num(h / 2)}"${matAttr}/>`
-            : roundedRectSvgGeom(0, 0, w, h, image.matte.radii, image.matte.r, matAttr);
+            : roundedRectSvgGeom(0, 0, w, h, maskMatte.radii, maskMatte.r, matAttr);
         } else {
-          const mattePrim = image.matte.kind === 'ellipse'
+          const mattePrim = maskMatte.kind === 'ellipse'
             ? {k: 'ellipse', cx: 0, cy: 0, rx: w / 2, ry: h / 2}
-            : {k: 'rect', cx: 0, cy: 0, w, h, r: image.matte.r || 0};
+            : {k: 'rect', cx: 0, cy: 0, w, h, r: maskMatte.r || 0};
           const matteTf = `translate(${num(cx)} ${num(cy)}) rotate(${num(rot)})${image.flipY ? ' scale(1 -1)' : ''}`;
           matteGeom = geometryTag({prim: mattePrim}, ` transform="${matteTf}"`);
         }
@@ -1368,12 +1370,13 @@ function buildWebModel(packet) {
       ? ` data-image-filters="${escapeHtml(JSON.stringify(item.imageFilters))}" data-grade-src="data:image/${asset.ext === 'jpg' ? 'jpeg' : asset.ext};base64,${asset.base64}"`
       : '';
 
+    const itemMatte = item.matte && !redundantImageCrop(item, nw, nh) ? item.matte : null;
     const scale = item.rasterScale ? (1 / item.rasterScale) : (item.scaleMode === 'FIT' ? Math.min(width / nw, height / nh) : Math.max(width / nw, height / nh));
     const dw = nw * scale, dh = nh * scale;
     const imgLeft = cx - dw / 2, imgTop = cy - dh / 2;
     const orientation = imageOrientation(cx, cy, rot, item.flipY);
     const pixelMatrix = resolveImagePixelMatrix(item, nw, nh);
-    const plainGridImg = !item.matte && !pixelMatrix && !orientation && !needsSvgEffectFilter(item) &&
+    const plainGridImg = !itemMatte && !pixelMatrix && !orientation && !needsSvgEffectFilter(item) &&
       [imgLeft, imgTop, imgLeft + dw, imgTop + dh].every(isGridAligned);
 
     let html;
@@ -1394,7 +1397,7 @@ function buildWebModel(packet) {
       // Render through a 4px-grid-aligned inline SVG so Blink never pixel-snaps odd/fractional
       // image positions or dimensions on 125%/150%/175% displays.
       let b;
-      if (item.matte) {
+      if (itemMatte) {
         b = (item.nodeMatrix && item.nodeMatrix.length === 6)
           ? matrixBounds(width, height, item.nodeMatrix)
           : rotatedBounds(cx, cy, width, height, rot);
@@ -1420,19 +1423,19 @@ function buildWebModel(packet) {
       }
 
       let body = imgTag;
-      if (item.matte) {
+      if (itemMatte) {
         const clipId = nextDef('f2a-iclip-');
         let matteGeom;
         if (item.nodeMatrix && item.nodeMatrix.length === 6) {
           const matAttr = ` transform="matrix(${item.nodeMatrix.map(num).join(' ')})"`;
-          matteGeom = item.matte.kind === 'ellipse'
+          matteGeom = itemMatte.kind === 'ellipse'
             ? `<ellipse cx="${num(width / 2)}" cy="${num(height / 2)}" rx="${num(width / 2)}" ry="${num(height / 2)}"${matAttr}/>`
-            : roundedRectSvgGeom(0, 0, width, height, item.matte.radii, item.matte.r, matAttr);
+            : roundedRectSvgGeom(0, 0, width, height, itemMatte.radii, itemMatte.r, matAttr);
         } else {
           const rotAttr = orientation ? ` transform="${orientation}"` : '';
-          matteGeom = item.matte.kind === 'ellipse'
+          matteGeom = itemMatte.kind === 'ellipse'
             ? `<ellipse cx="${num(cx)}" cy="${num(cy)}" rx="${num(width / 2)}" ry="${num(height / 2)}"${rotAttr}/>`
-            : roundedRectSvgGeom(cx - width / 2, cy - height / 2, width, height, item.matte.radii, item.matte.r, rotAttr);
+            : roundedRectSvgGeom(cx - width / 2, cy - height / 2, width, height, itemMatte.radii, itemMatte.r, rotAttr);
         }
         localDefs.push(`<clipPath id="${clipId}">${matteGeom}</clipPath>`);
         body = `<g clip-path="url(#${clipId})">${imgTag}</g>`;

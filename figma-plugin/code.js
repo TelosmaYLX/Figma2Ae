@@ -2015,6 +2015,13 @@ function _wrapSingleLayers(root, organize, realContainerIds, shapes, texts, imag
     if (!realItems.length) continue;
     if (realItems.every(function (entry) { return !!entry.row.shadow; })) continue;
     var ownerNode = g.ownerId ? _exportNodesById[g.ownerId] : null;
+    if (realItems.length === 1 && realItems[0].kind === 'image' && !_editableBackdrops[g.ownerId]) {
+      var skewImg = realItems[0].row;
+      if (!skewImg.rasterScale && skewImg.nodeMatrix && !skewImg.imageMatrix) {
+        skewImg.singleLayer = true;
+        continue;
+      }
+    }
     var primary = realItems.find(function (entry) { return !entry.row.shadow; }) || realItems[0];
     var rasterOnly = realItems.every(function (entry) {
       return entry.kind === 'image' && !entry.row.fillOnly && (entry.row.rasterNode || entry.row.rasterScale || entry.row.mergedBlend);
@@ -3336,6 +3343,7 @@ async function shipImages(images, commandId, deferHashImages) {
         blend: im.blend || 'NORMAL', path: im.path || null, z: (im.z || 0), maskId: im.maskId || null,
         hidden: !!im.hidden, reference: !!im.reference, shadow: !!im.shadow, shadowBase: im.shadowBase || null, mergedBlend: !!im.mergedBlend, external: !!im.external };
       if (im.backgroundBlur) deferredMeta.backgroundBlur = im.backgroundBlur;
+      if (im.singleLayer) deferredMeta.singleLayer = true;
       if (_useOriginalImages) deferredMeta.originalImage = true;
       if (im.imageFilters) {
         deferredMeta.imageFilters = {};
@@ -3383,12 +3391,13 @@ async function shipImages(images, commandId, deferHashImages) {
                  blend: im.blend || 'NORMAL', path: im.path || null, z: (im.z || 0), maskId: im.maskId || null,
                  hidden: !!im.hidden, reference: !!im.reference, shadow: !!im.shadow, shadowBase: im.shadowBase || null, mergedBlend: !!im.mergedBlend, external: !!im.external };
     if (im.backgroundBlur) meta.backgroundBlur = im.backgroundBlur;
+    if (im.singleLayer) meta.singleLayer = true;
     if (_useOriginalImages && im.hash && !im.rasterScale) meta.originalImage = true;
     if (im.imageFilters) {
       meta.imageFilters = {};
       _imageAdjustmentNames.forEach(function (key) { meta.imageFilters[key] = im.imageFilters[key] || 0; });
       // A rectangular FILL at the source aspect ratio has no overflow to crop.
-      if (!im.nodeMatrix && im.scaleMode === 'FILL' && meta.matte && meta.matte.kind === 'rect' && !meta.matte.r &&
+      if (im.scaleMode === 'FILL' && meta.matte && meta.matte.kind === 'rect' && !meta.matte.r &&
           natW > 0 && natH > 0 && Math.abs(im.cw - im.ch * natW / natH) < 0.00001) meta.matte = null;
     }
     if (_bicubicExport && !(im.preserveSource && !im.rasterScale)) {

@@ -15,10 +15,6 @@ const {readPsd} = require('../scripts/psd/ag-psd.cjs');
 const {exportWeb} = require('../scripts/export-web.cjs');
 const run = promisify(execFile);
 
-function applyMat(m, x, y) {
-  return [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
-}
-
 function boxFromTransform(m, w, h) {
   const pts = [[0, 0], [w, 0], [0, h], [w, h]].map(([x, y]) => [
     m[0][0] * x + m[0][1] * y + m[0][2],
@@ -53,15 +49,20 @@ function expectedPixelMatrix(im, nw, nh) {
   return [na * sc, nb * sc, nc * sc, nd * sc, ntx + na * ox + nc * oy, nty + nb * ox + nd * oy];
 }
 
-function composeAeRig(rotOuterDeg, sxPct, syPct, rotInnerDeg) {
-  const bo = rotOuterDeg * Math.PI / 180, bi = rotInnerDeg * Math.PI / 180;
-  const co = Math.cos(bo), so = Math.sin(bo), ci = Math.cos(bi), si = Math.sin(bi);
-  const sx = sxPct / 100, sy = syPct / 100;
-  // R(bo) * diag(sx, sy) * R(bi)
-  const a = co * sx * ci - so * sy * si;
-  const b = so * sx * ci + co * sy * si;
-  const c = -co * sx * si - so * sy * ci;
-  const d = -so * sx * si + co * sy * ci;
+// Reconstruct pixel linear 2x2 from outer layer (R(rot) * diag(sx, sy) * ShearX(sum k)) * inner upright scale
+function composeOuterSkew(rotDeg, outerScalePct, skewDegs, innerScalePct) {
+  const rad = rotDeg * Math.PI / 180;
+  const co = Math.cos(rad), so = Math.sin(rad);
+  const sx = outerScalePct[0] / 100, sy = outerScalePct[1] / 100;
+  const isx = innerScalePct[0] / 100, isy = innerScalePct[1] / 100;
+  // AE ADBE Geometry2 with Skew Axis = 90 maps y -> x - y*tan(skewDeg) => k = -tan(skewDeg)
+  let k = 0;
+  for (const deg of skewDegs) k += -Math.tan(deg * Math.PI / 180);
+  // M = R(rot) * diag(sx, sy) * [[1, k], [0, 1]] * diag(isx, isy)
+  const a = (co * sx) * isx;
+  const b = (so * sx) * isx;
+  const c = (co * sx * k - so * sy) * isy;
+  const d = (so * sx * k + co * sy) * isy;
   return [a, b, c, d];
 }
 
@@ -78,22 +79,35 @@ function assemblePacket(h, ship) {
 }
 
 function buildSkewScene() {
-  const skewA = [[1, 0.35, 30], [0.1, 1, 20]];
-  const skewFlipped = [[0.9, -0.4, 220], [0.25, -0.85, 110]];
+  const skewPlain = [[1, 0.35, 30], [0.1, 1, 20]];
+  const skewRounded = [[1, 0.28, 170], [0, 1, 20]];
+  const skewFlipped = [[0.9, -0.4, 300], [0.25, -0.85, 110]];
   const straight = [[1, 0, 40], [0, 1, 150]];
   const maskedPos = [[1, 0, 200], [0, 1, 150]];
 
-  const roundedFill = skewedNode('RECTANGLE', 'Skew rounded fill', skewA, 100, 60, {
+  // 1) Plain skewed FILL matching exact 2:1 source aspect ratio (100x50 for 160x80 photo): NO matte needed!
+  const plainFill = skewedNode('RECTANGLE', 'Skew plain fill', skewPlain, 100, 50, {
+    fills: [{type: 'IMAGE', imageHash: 'photo', scaleMode: 'FILL'}],
+  });
+  // 2) Plain skewed FIT on sharp rectangle (90x60): NO matte needed!
+  const plainFit = skewedNode('RECTANGLE', 'Skew plain fit', [[1, -0.25, 40], [0, 1, 230]], 90, 60, {
+    fills: [{type: 'IMAGE', imageHash: 'photo', scaleMode: 'FIT'}],
+  });
+  // 3) Skewed rounded FILL: genuinely needs rounded matte inside upright precomp / PSD vectorMask / Web clipPath
+  const roundedFill = skewedNode('RECTANGLE', 'Skew rounded fill', skewRounded, 100, 60, {
     cornerRadius: 12,
     fills: [{type: 'IMAGE', imageHash: 'photo', scaleMode: 'FILL'}],
   });
+  // 4) Skewed + flipped ellipse FIT: genuinely needs ellipse matte
   const ellipseFit = skewedNode('ELLIPSE', 'Skew flipped ellipse', skewFlipped, 90, 60, {
     fills: [{type: 'IMAGE', imageHash: 'photo', scaleMode: 'FIT'}],
   });
+  // 5) Straight rounded rect with skewed CROP (overflows box -> needs outer matte)
   const skewedCrop = skewedNode('RECTANGLE', 'Skewed crop', straight, 100, 60, {
     cornerRadius: 6,
     fills: [{type: 'IMAGE', imageHash: 'photo', scaleMode: 'CROP', imageTransform: [[0.5, 0.22, 0.1], [-0.08, 0.6, 0.12]]}],
   });
+  // 6) Masked skewed CROP (external independent alpha mask + skewed crop)
   const maskShape = skewedNode('RECTANGLE', 'Alpha mask', maskedPos, 100, 60, {
     isMask: true, maskType: 'ALPHA',
     fills: [{type: 'SOLID', color: {r: 1, g: 1, b: 1}}],
@@ -101,15 +115,17 @@ function buildSkewScene() {
   const maskedSkew = skewedNode('RECTANGLE', 'Masked skewed crop', maskedPos, 100, 60, {
     fills: [{type: 'IMAGE', imageHash: 'photo', scaleMode: 'CROP', imageTransform: [[0.45, 0.25, 0.15], [0, 0.5, 0.1]]}],
   });
-  const frameBg = skewedNode('FRAME', 'Skewed frame', [[1, 0.2, 40], [0, 1, 240]], 120, 50, {
+  // 7) Skewed FRAME matching 2:1 photo aspect (120x60) with stroke + editable child text: NO matte needed!
+  const frameBg = skewedNode('FRAME', 'Skewed frame', [[1, 0.2, 180], [0, 1, 230]], 120, 60, {
     fills: [{type: 'IMAGE', imageHash: 'photo', scaleMode: 'FILL'}],
     strokes: [{type: 'SOLID', color: {r: 1, g: 0.2, b: 0.2}}], strokeWeight: 2,
     children: [node('TEXT', 'Editable label', {characters: 'Hello', fills: [{type: 'SOLID', color: {r: 1, g: 1, b: 1}}]})],
   });
-  const root = skewedNode('FRAME', 'Skewed images root', [[1, 0, 10], [0, 1, 10]], 380, 320, {
-    children: [roundedFill, ellipseFit, skewedCrop, group('Masked scope', [maskShape, maskedSkew]), frameBg],
+
+  const root = skewedNode('FRAME', 'Skewed images root', [[1, 0, 10], [0, 1, 10]], 420, 320, {
+    children: [plainFill, plainFit, roundedFill, ellipseFit, skewedCrop, group('Masked scope', [maskShape, maskedSkew]), frameBg],
   });
-  return {root, roundedFill, ellipseFit, skewedCrop, maskShape, maskedSkew, frameBg};
+  return {root, plainFill, plainFit, roundedFill, ellipseFit, skewedCrop, maskShape, maskedSkew, frameBg};
 }
 
 async function verifyAep(packet, rawBytes, tempDir, aeVersion) {
@@ -118,8 +134,7 @@ async function verifyAep(packet, rawBytes, tempDir, aeVersion) {
   assert.equal(result.warnings.length, 0, JSON.stringify(result.warnings));
   const python = process.env.F2A_PYTHON || path.resolve(__dirname, '../.venv-aep/Scripts/python.exe');
   const inspector = `
-import json, math, sys
-from pathlib import Path
+import json, sys
 import py_aep
 
 proj = py_aep.parse(sys.argv[1]).project
@@ -127,63 +142,85 @@ report = {'comps': {}}
 for comp in proj.compositions:
     layers = []
     for lyr in comp.layers:
-        info = {
+        skews = []
+        try:
+            for fx in lyr['ADBE Effect Parade']:
+                if fx.match_name == 'ADBE Geometry2':
+                    skews.append({
+                        'name': fx.name,
+                        'anchor': list(fx['ADBE Geometry2-0001'].value),
+                        'pos': list(fx['ADBE Geometry2-0002'].value),
+                        'skew': float(fx['ADBE Geometry2-0005'].value),
+                        'axis': float(fx['ADBE Geometry2-0006'].value),
+                    })
+        except Exception:
+            pass
+        layers.append({
             'name': lyr.name,
             'index': lyr.index,
             'enabled': lyr.enabled,
             'null': bool(getattr(lyr, 'null_layer', False)),
-            'parent': lyr.parent.name if lyr.parent else None,
             'source': lyr.source.name if getattr(lyr, 'source', None) else None,
             'source_file': str(lyr.source.file) if getattr(lyr, 'source', None) and getattr(lyr.source, 'file', None) else None,
             'pos': list(lyr.transform.position.value),
             'anchor': list(lyr.transform.anchor_point.value),
             'scale': list(lyr.transform.scale.value),
             'rot': float(lyr.transform.rotation.value),
-            'has_matte': lyr.track_matte_layer is not None or str(getattr(lyr, 'track_matte_type', '')) not in ('', 'TrackMatteType.NO_TRACK_MATTE', 'None'),
-            'matte_name': lyr.track_matte_layer.name if lyr.track_matte_layer else None,
-        }
-        try:
-            rv = lyr['ADBE Root Vectors Group']
-            verts = []
-            for group in rv:
-                for p in group['ADBE Vectors Group']:
-                    if p.match_name == 'ADBE Vector Shape - Group':
-                        sh = p['ADBE Vector Shape'].value
-                        verts.append({'vertices': sh.vertices, 'closed': sh.closed})
-            if verts:
-                info['shapes'] = verts
-        except Exception:
-            pass
-        layers.append(info)
+            'skews': skews,
+        })
     report['comps'][comp.name] = {'width': comp.width, 'height': comp.height, 'layers': layers}
 print(json.dumps(report))
 `;
   const {stdout} = await run(python, ['-c', inspector, result.project], {env: {...process.env, PYTHONUTF8: '1'}});
   const parsed = JSON.parse(stdout);
+
+  // Confirm ZERO Null helper layers were created anywhere
+  for (const [cname, c] of Object.entries(parsed.comps)) {
+    assert.ok(c.layers.every(l => !l.null), `AE ${aeVersion}: comp ${cname} must not contain hidden skew Nulls`);
+  }
+
+  const noMatteNames = new Set(['Skew_plain_fill', 'Skew_plain_fit', 'Skewed_frame']);
   for (const im of packet.images) {
-    const compName = im.name + (im.matte ? ' crop' : ' skew');
-    const innerComp = parsed.comps[compName];
-    assert.ok(innerComp, `AE ${aeVersion}: missing wrapper comp ${compName}`);
-    const nullLyr = innerComp.layers.find(l => l.null);
+    const innerCompName = im.name + ' 原图';
+    const innerComp = parsed.comps[innerCompName];
+    assert.ok(innerComp, `AE ${aeVersion}: missing upright inner comp ${innerCompName}`);
+
+    // Inside upright precomp: footage must be upright (rot === 0, uniform positive scale)
     const imgLyr = innerComp.layers.find(l => l.source_file);
-    assert.ok(nullLyr && imgLyr, `AE ${aeVersion}: missing skew null/footage in ${compName}`);
-    assert.equal(nullLyr.enabled, false, `AE ${aeVersion}: skew null must stay disabled`);
-    assert.equal(imgLyr.parent, nullLyr.name, `AE ${aeVersion}: footage must parent to skew null`);
-    assert.ok(nullLyr.index > imgLyr.index, `AE ${aeVersion}: skew null must sit below footage (keep track matte adjacent)`);
+    assert.ok(imgLyr, `AE ${aeVersion}: missing upright footage in ${innerCompName}`);
+    assertClose(imgLyr.rot, 0, 1e-6, `AE ${aeVersion} ${innerCompName} inner rotation must be 0`);
+    assert.ok(imgLyr.scale[0] > 0 && imgLyr.scale[1] > 0, `AE ${aeVersion} ${innerCompName} inner scale must be upright positive`);
     assert.deepEqual(await fs.readFile(imgLyr.source_file), rawBytes, `AE ${aeVersion}: original image bytes preserved`);
-    if (im.matte) {
+
+    // Uncropped skewed images must have ZERO matte layers inside or outside
+    if (noMatteNames.has(im.name)) {
+      assert.equal(innerComp.layers.length, 1, `AE ${aeVersion} ${im.name}: uncropped skewed image must NOT have a matte layer`);
+      assert.equal(parsed.comps[im.name + ' crop'], undefined, `AE ${aeVersion} ${im.name}: must not create unnecessary crop wrapper`);
+    } else if (im.nodeMatrix && !im.imageMatrix) {
+      // Rounded/ellipse skewed node keeps upright matte inside upright precomp
+      assert.equal(innerComp.layers.length, 2, `AE ${aeVersion} ${im.name}: rounded/ellipse skewed image keeps matte inside upright comp`);
       const matteLyr = innerComp.layers.find(l => l.name.endsWith(' matte'));
-      assert.ok(matteLyr, `AE ${aeVersion}: missing matte layer in ${compName}`);
-      assert.equal(matteLyr.index, imgLyr.index - 1, `AE ${aeVersion}: matte must sit directly above footage`);
-      if (im.nodeMatrix) {
-        assert.ok(matteLyr.shapes && matteLyr.shapes.length === 1, `AE ${aeVersion}: skewed matte must emit bezier path`);
-        assert.equal(matteLyr.shapes[0].closed, true);
-      }
+      assert.ok(matteLyr && matteLyr.index === imgLyr.index - 1 && matteLyr.rot === 0, `AE ${aeVersion} ${im.name}: upright matte sits directly above footage`);
+    }
+
+    // Find the outer layer referencing innerCompName in its parent comp
+    let outerLyr = null;
+    for (const c of Object.values(parsed.comps)) {
+      const hit = c.layers.find(l => l.source === innerCompName);
+      if (hit) { outerLyr = hit; break; }
+    }
+    assert.ok(outerLyr, `AE ${aeVersion}: missing outer layer referencing ${innerCompName}`);
+    assert.ok(outerLyr.skews.length >= 1, `AE ${aeVersion} ${im.name}: outer precomp layer must carry ADBE Geometry2 skew effect`);
+    for (const fx of outerLyr.skews) {
+      assertClose(fx.axis, 90, 1e-6, `AE ${aeVersion} ${im.name} Skew Axis`);
+      assertClose(fx.anchor[0], innerComp.width / 2, 1e-4, `AE ${aeVersion} ${im.name} effect anchor X`);
+      assertClose(fx.anchor[1], innerComp.height / 2, 1e-4, `AE ${aeVersion} ${im.name} effect anchor Y`);
+      assert.deepEqual(fx.anchor, fx.pos, `AE ${aeVersion} ${im.name}: effect anchor and position must coincide`);
     }
     const expected = expectedPixelMatrix(im, 160, 80);
-    const got = composeAeRig(nullLyr.rot, nullLyr.scale[0], nullLyr.scale[1], imgLyr.rot);
+    const got = composeOuterSkew(outerLyr.rot, outerLyr.scale, outerLyr.skews.map(s => s.skew), imgLyr.scale);
     for (let k = 0; k < 4; k++) {
-      assertClose(got[k], expected[k], 1e-4, `AE ${aeVersion} ${im.name} M[${k}]`);
+      assertClose(got[k], expected[k], 1e-4, `AE ${aeVersion} ${im.name} reconstructed M[${k}]`);
     }
   }
 }
@@ -191,10 +228,12 @@ print(json.dumps(report))
 async function verifyAeShapeBuilder(packet) {
   const parserSrc = await fs.readFile(path.resolve(__dirname, '../host/figma/svgParser.js'), 'utf8');
   const jsxSrc = await fs.readFile(path.resolve(__dirname, '../host/figma/aeShapeBuilder.jsx'), 'utf8');
-  const compLayers = [];
+  const allComps = [];
+
   function makePropBag(initial = {}) {
     const store = {...initial};
     return {
+      value: initial.value,
       _store: store,
       property(key) {
         if (!store[key]) store[key] = makePropBag();
@@ -211,59 +250,66 @@ async function verifyAeShapeBuilder(packet) {
       setValue(v) { this.value = v; },
     };
   }
-  function makeLayer(kind, source) {
-    const lyr = {
-      kind, source: source || null, name: '', enabled: true, parent: null,
-      _props: makePropBag({
-        'ADBE Transform Group': makePropBag({
-          'ADBE Anchor Point': makePropBag({value: [0, 0, 0]}),
-          'ADBE Position': makePropBag({value: [0, 0, 0]}),
-          'ADBE Scale': makePropBag({value: [100, 100, 100]}),
-          'ADBE Rotate Z': makePropBag({value: 0}),
-          'ADBE Opacity': makePropBag({value: 100}),
-        }),
-        'ADBE Root Vectors Group': makePropBag(),
-      }),
-      property(k) { return this._props.property(k); },
-      get index() { return compLayers.indexOf(this) + 1; },
-      moveBefore(other) {
-        const i = compLayers.indexOf(this); if (i >= 0) compLayers.splice(i, 1);
-        compLayers.splice(compLayers.indexOf(other), 0, this);
-      },
-      moveAfter(other) {
-        const i = compLayers.indexOf(this); if (i >= 0) compLayers.splice(i, 1);
-        compLayers.splice(compLayers.indexOf(other) + 1, 0, this);
-      },
-      setTrackMatte(mt, type) { this._matte = mt; this._matteType = type; },
-    };
-    compLayers.unshift(lyr);
-    return lyr;
-  }
-  const precomposed = [];
   class CompItem {}
   class FootageItem {}
-  const comp = new CompItem();
-  Object.defineProperty(comp, 'numLayers', {get() { return compLayers.length; }});
-  Object.assign(comp, {
-    width: 380, height: 320,
-    layer(idx) { return compLayers[idx - 1]; },
-    layers: {
-      add(src) { return makeLayer('av', src); },
-      addNull() { return makeLayer('null'); },
-      addShape() { return makeLayer('shape'); },
-      precompose(indices, name) {
-        const list = Array.from(indices);
-        const sorted = [...list].sort((a, b) => a - b);
-        assert.deepEqual(list, sorted, 'precompose indices must be ascending');
-        const members = list.map(i => compLayers[i - 1]);
-        for (const m of members) compLayers.splice(compLayers.indexOf(m), 1);
-        const sub = Object.assign(new CompItem(), {name, members, numLayers: members.length, layer: i => members[i - 1]});
-        precomposed.push(sub);
-        makeLayer('comp', sub);
-        return sub;
+  function makeComp(name, width, height) {
+    const list = [];
+    function makeLayer(kind, source) {
+      const lyr = {
+        kind, source: source || null, name: '', enabled: true, parent: null,
+        _props: makePropBag({
+          'ADBE Transform Group': makePropBag({
+            'ADBE Anchor Point': makePropBag({value: [0, 0, 0]}),
+            'ADBE Position': makePropBag({value: [0, 0, 0]}),
+            'ADBE Scale': makePropBag({value: [100, 100, 100]}),
+            'ADBE Rotate Z': makePropBag({value: 0}),
+            'ADBE Opacity': makePropBag({value: 100}),
+          }),
+          'ADBE Effect Parade': makePropBag(),
+          'ADBE Root Vectors Group': makePropBag(),
+        }),
+        property(k) { return this._props.property(k); },
+        get index() { return list.indexOf(this) + 1; },
+        moveBefore(other) {
+          const i = list.indexOf(this); if (i >= 0) list.splice(i, 1);
+          list.splice(list.indexOf(other), 0, this);
+        },
+        moveAfter(other) {
+          const i = list.indexOf(this); if (i >= 0) list.splice(i, 1);
+          list.splice(list.indexOf(other) + 1, 0, this);
+        },
+        setTrackMatte(mt, type) { this._matte = mt; this._matteType = type; },
+      };
+      list.unshift(lyr);
+      return lyr;
+    }
+    const c = new CompItem();
+    Object.defineProperty(c, 'numLayers', {get() { return list.length; }});
+    Object.assign(c, {
+      name, width, height, duration: 10, frameRate: 30, _layers: list,
+      layer(idx) { return list[idx - 1]; },
+      layers: {
+        add(src) { return makeLayer(src instanceof CompItem ? 'comp' : 'av', src); },
+        addNull() { throw new Error('Should not create Null layers for skewed images'); },
+        addShape() { return makeLayer('shape'); },
+        precompose(indices, pcName) {
+          const arr = Array.from(indices);
+          const sorted = [...arr].sort((a, b) => a - b);
+          assert.deepEqual(arr, sorted, 'precompose indices must be ascending');
+          const members = arr.map(i => list[i - 1]);
+          for (const m of members) list.splice(list.indexOf(m), 1);
+          const sub = makeComp(pcName, width, height);
+          sub._layers.push(...members);
+          makeLayer('comp', sub);
+          return sub;
+        },
       },
-    },
-  });
+    });
+    allComps.push(c);
+    return c;
+  }
+
+  const rootComp = makeComp('Main', 420, 320);
   const sandbox = {
     CompItem, FootageItem,
     TrackMatteType: {ALPHA: 1, LUMA: 2},
@@ -276,6 +322,7 @@ async function verifyAeShapeBuilder(packet) {
       project: {
         numItems: 0,
         item() { return null; },
+        items: {addComp(name, w, h) { return makeComp(name, w, h); }},
         importFile() { return Object.assign(new FootageItem(), {width: 160, height: 80}); },
       },
     },
@@ -285,33 +332,44 @@ async function verifyAeShapeBuilder(packet) {
   vm.runInContext(jsxSrc, sandbox);
 
   const hostImages = packet.images.map((im, i) => ({...im, file: `${String(i).padStart(4, '0')}.png`}));
-  const made = sandbox.AEShapeBuilder.buildImages(comp, hostImages, '/tmp/assets', []);
-  assert.equal(made, packet.images.length, 'AE importer must build every skewed image without throwing: ' + sandbox.AEShapeBuilder.getDiag());
-  assert.equal(precomposed.length, packet.images.length, 'Every skewed image must pack into its wrapper comp');
+  const made = sandbox.AEShapeBuilder.buildImages(rootComp, hostImages, '/tmp/assets', []);
+  assert.equal(made, packet.images.length, 'AE importer must build every skewed image: ' + sandbox.AEShapeBuilder.getDiag());
 
-  for (let i = 0; i < packet.images.length; i++) {
-    const im = packet.images[i];
-    const sub = precomposed[i];
-    const nullLyr = sub.members.find(m => m.kind === 'null');
-    const imgLyr = sub.members.find(m => m.kind === 'av');
-    assert.ok(nullLyr && imgLyr, `JSX ${im.name}: missing skew null or footage`);
-    assert.equal(imgLyr.parent, nullLyr, `JSX ${im.name}: footage must parent to skew null`);
-    const nullScale = nullLyr.property('ADBE Transform Group').property('ADBE Scale').value;
-    const nullRot = nullLyr.property('ADBE Transform Group').property('ADBE Rotate Z').value;
-    const imgRot = imgLyr.property('ADBE Transform Group').property('ADBE Rotate Z').value;
+  const noMatteNames = new Set(['Skew_plain_fill', 'Skew_plain_fit', 'Skewed_frame']);
+  for (const im of packet.images) {
+    const innerComp = allComps.find(c => c.name === im.name + ' 原图');
+    assert.ok(innerComp, `JSX: missing upright inner comp for ${im.name}`);
+    const imgLyr = innerComp._layers.find(l => l.kind === 'av');
+    assert.ok(imgLyr, `JSX: missing upright footage inside ${innerComp.name}`);
+    assertClose(imgLyr.property('ADBE Transform Group').property('ADBE Rotate Z').value, 0, 1e-6, `JSX ${im.name} inner rotation must be 0`);
+    if (noMatteNames.has(im.name)) {
+      assert.equal(innerComp._layers.length, 1, `JSX ${im.name}: uncropped skewed image must NOT have a matte`);
+    }
+    let outerLyr = null;
+    for (const c of allComps) {
+      const hit = c._layers.find(l => l.source === innerComp);
+      if (hit) { outerLyr = hit; break; }
+    }
+    assert.ok(outerLyr, `JSX: missing outer layer referencing ${innerComp.name}`);
+    const fxList = outerLyr.property('ADBE Effect Parade')._store._list || [];
+    const skewEffects = fxList.filter(fx => fx.matchName === 'ADBE Geometry2');
+    assert.ok(skewEffects.length >= 1, `JSX ${im.name}: outer layer must carry ADBE Geometry2`);
+    const outerTg = outerLyr.property('ADBE Transform Group');
+    const innerTg = imgLyr.property('ADBE Transform Group');
     const expected = expectedPixelMatrix(im, 160, 80);
-    const got = composeAeRig(nullRot, nullScale[0], nullScale[1], imgRot);
+    const got = composeOuterSkew(
+      outerTg.property('ADBE Rotate Z').value,
+      outerTg.property('ADBE Scale').value,
+      skewEffects.map(fx => fx.property('ADBE Geometry2-0005').value),
+      innerTg.property('ADBE Scale').value
+    );
     for (let k = 0; k < 4; k++) {
       assertClose(got[k], expected[k], 1e-4, `JSX ${im.name} M[${k}]`);
-    }
-    if (im.matte) {
-      const matteLyr = sub.members.find(m => m.kind === 'shape');
-      assert.ok(matteLyr && imgLyr._matte === matteLyr, `JSX ${im.name}: matte must attach to footage`);
     }
   }
 }
 
-async function verifyPsd(packet) {
+async function verifyPsd(packet, rawBytes, label) {
   const {buffer} = await buildPsdBuffer(packet);
   const psd = readPsd(buffer, {useImageData: true});
   const allLayers = [];
@@ -322,63 +380,98 @@ async function verifyPsd(packet) {
     }
   })(psd.children);
 
-  const rounded = allLayers.find(l => l.name === 'Skew_rounded_fill');
-  assert.ok(rounded && rounded.placedLayer && rounded.vectorMask, 'PSD skewed rounded image keeps smart object and vectorMask');
-  const tf = rounded.placedLayer.transform;
-  // Non-orthogonal corners: top edge (0->1) and left edge (0->3) must not be perpendicular
-  const dot = (tf[2] - tf[0]) * (tf[6] - tf[0]) + (tf[3] - tf[1]) * (tf[7] - tf[1]);
-  assert.ok(Math.abs(dot) > 100, 'PSD smart object corners must preserve skew');
-  // Vector mask knots must include skewed X extent beyond unskewed right edge (20 + 100 = 120)
-  const knotXs = rounded.vectorMask.paths[0].knots.map(k => k.points[2]);
-  assert.ok(Math.max(...knotXs) > 135, `PSD skewed rounded matte must shear beyond x=135, got ${Math.max(...knotXs)}`);
+  // Every skewed image (even at default 1x!) must be an editable Smart Object holding unskewed original bytes
+  for (const im of packet.images) {
+    const lyr = allLayers.find(l => l.name === im.name);
+    assert.ok(lyr && lyr.placedLayer, `PSD (${label}) ${im.name}: must be a Smart Object`);
+    assert.deepEqual([lyr.placedLayer.width, lyr.placedLayer.height], [160, 80], `PSD (${label}) ${im.name}: Smart Object holds unskewed original size`);
+    const linked = (psd.linkedFiles || []).find(f => f.id === lyr.placedLayer.id);
+    assert.ok(linked && Buffer.from(linked.data).equals(rawBytes), `PSD (${label}) ${im.name}: Smart Object holds exact unskewed original bytes`);
+    const tf = lyr.placedLayer.transform;
+    const dot = (tf[2] - tf[0]) * (tf[6] - tf[0]) + (tf[3] - tf[1]) * (tf[7] - tf[1]);
+    assert.ok(Math.abs(dot) > 100, `PSD (${label}) ${im.name}: Smart Object transform must carry skew`);
+  }
 
-  // Flipped skewed ellipse ([[0.9, -0.4], [0.25, -0.85]]) puts vertices at top-left & bottom-right;
-  // center must be opaque while exterior top-right and bottom-left bounding corners stay transparent.
+  // Uncropped skewed images must NOT have an unnecessary vectorMask
+  for (const name of ['Skew_plain_fill', 'Skew_plain_fit', 'Skewed_frame']) {
+    const lyr = allLayers.find(l => l.name === name);
+    assert.equal(lyr.vectorMask, undefined, `PSD (${label}) ${name}: uncropped skewed image must NOT have a vectorMask`);
+  }
+
+  // Rounded & ellipse skewed images DO keep their skewed vectorMask
+  const rounded = allLayers.find(l => l.name === 'Skew_rounded_fill');
+  assert.ok(rounded && rounded.vectorMask, `PSD (${label}) Skew_rounded_fill: rounded corners keep vectorMask`);
   const ellipse = allLayers.find(l => l.name === 'Skew_flipped_ellipse');
-  assert.ok(ellipse && ellipse.imageData && ellipse.vectorMask, 'PSD skewed ellipse exports imageData and skewed vectorMask');
+  assert.ok(ellipse && ellipse.imageData && ellipse.vectorMask, `PSD (${label}) Skew_flipped_ellipse: ellipse keeps vectorMask`);
   const {width, height, data} = ellipse.imageData;
   const midIdx = (Math.floor(height / 2) * width + Math.floor(width / 2)) * 4;
-  const topRightIdx = (width - 1) * 4;
-  const bottomLeftIdx = (height - 1) * width * 4;
-  assert.ok(data[midIdx + 3] > 0, 'PSD warped skewed ellipse center must be opaque');
-  assert.equal(data[topRightIdx + 3], 0, 'PSD warped skewed ellipse top-right exterior corner must be transparent');
-  assert.equal(data[bottomLeftIdx + 3], 0, 'PSD warped skewed ellipse bottom-left exterior corner must be transparent');
+  assert.ok(data[midIdx + 3] > 0, `PSD (${label}) Skew_flipped_ellipse center opaque`);
+  assert.equal(data[(width - 1) * 4 + 3], 0, `PSD (${label}) Skew_flipped_ellipse top-right exterior transparent`);
+  assert.equal(data[((height - 1) * width) * 4 + 3], 0, `PSD (${label}) Skew_flipped_ellipse bottom-left exterior transparent`);
 }
 
 async function verifyWeb(packet, tempDir) {
   const outDir = path.join(tempDir, 'web');
   await exportWeb(packet, outDir);
   const html = await fs.readFile(path.join(outDir, 'index.html'), 'utf8');
-  // Both <image> and <clipPath> shapes must carry matrix(...) transforms for skewed nodes
   const matrixImages = html.match(/<image [^>]*transform="matrix\([^)]+\)"/g) || [];
   assert.equal(matrixImages.length, packet.images.length, 'Every skewed image in HTML must render via SVG matrix(...)');
-  assert.match(html, /<clipPath id="f2a-iclip-\d+"><(?:rect|path)[^>]*transform="matrix\(/, 'Skewed rect matte must carry matrix(...)');
-  assert.match(html, /<clipPath id="f2a-iclip-\d+"><ellipse[^>]*transform="matrix\(/, 'Skewed ellipse matte must carry matrix(...)');
+  // Uncropped skewed images (plainFill, plainFit, frameBg) must NOT emit <clipPath>;
+  // only roundedFill, ellipseFit, skewedCrop, maskedSkew (= 4) have clip paths.
+  const clipPaths = html.match(/<clipPath id="f2a-iclip-\d+">/g) || [];
+  assert.equal(clipPaths.length, 4, `Expected exactly 4 clipPaths (none for uncropped skewed images), got ${clipPaths.length}`);
+  assert.match(html, /<clipPath id="f2a-iclip-\d+"><(?:rect|path)[^>]*transform="matrix\(/, 'Skewed rounded matte carries matrix(...)');
+  assert.match(html, /<clipPath id="f2a-iclip-\d+"><ellipse[^>]*transform="matrix\(/, 'Skewed ellipse matte carries matrix(...)');
 }
 
 async function check() {
   const rawBytes = png(160, 80);
-  const {root, roundedFill, ellipseFit, skewedCrop, maskedSkew} = buildSkewScene();
+  const {root, plainFill, plainFit, roundedFill, ellipseFit, skewedCrop, maskedSkew} = buildSkewScene();
   const h = harness(root);
   h.figma.getImageByHash = () => ({
     getBytesAsync: async () => rawBytes,
     getSizeAsync: async () => ({width: 160, height: 80}),
   });
 
-  // 1) Original mode with imageCrops disabled: all skewed primitives export cleanly without error
-  const res = await h.run(true, true, true, false, {
+  // 1) Original mode with imageCrops disabled: all 7 skewed primitives export cleanly without error
+  const resOrig = await h.run(true, true, true, false, {
     target: 'aep', rasterScale: 'original', nativeImageMasks: true, skipReferences: true,
     rasterize: {effects: false, paints: false, imageCrops: false, masks: false, booleans: false},
   });
-  const packet = assemblePacket(h, res.ship);
-  assert.equal(packet.images.length, 5);
-  assert.ok(packet.images.every(im => im.rasterScale === null && im.originalImage === true), 'All 5 skewed images retain original assets');
-  assert.ok(packet.images.find(im => im.sourceId === roundedFill.id).nodeMatrix, 'Skewed FILL carries nodeMatrix');
-  assert.ok(packet.images.find(im => im.sourceId === ellipseFit.id).nodeMatrix, 'Skewed flipped ELLIPSE carries nodeMatrix');
-  assert.ok(packet.images.find(im => im.sourceId === skewedCrop.id).imageMatrix, 'Skewed CROP carries imageMatrix');
-  assert.ok(packet.images.find(im => im.sourceId === maskedSkew.id).maskId, 'Masked skewed CROP keeps external maskId');
+  const packetOrig = assemblePacket(h, resOrig.ship);
+  assert.equal(packetOrig.images.length, 7);
+  assert.ok(packetOrig.images.every(im => im.rasterScale === null && im.originalImage === true));
+  assert.ok(packetOrig.images.find(im => im.sourceId === plainFill.id).nodeMatrix);
+  assert.ok(packetOrig.images.find(im => im.sourceId === plainFit.id).nodeMatrix);
+  assert.ok(packetOrig.images.find(im => im.sourceId === roundedFill.id).nodeMatrix);
+  assert.ok(packetOrig.images.find(im => im.sourceId === ellipseFit.id).nodeMatrix);
+  assert.ok(packetOrig.images.find(im => im.sourceId === skewedCrop.id).imageMatrix);
+  assert.ok(packetOrig.images.find(im => im.sourceId === maskedSkew.id).maskId);
 
-  // 2) Degenerate (zero-area) skewed matrix must be rejected with exact source nodeId
+  // 2) Default 1x PSD export (NOT 'original'): skewed images MUST STILL become editable Smart Objects in PSD
+  const res1x = await h.run(true, true, true, false, {
+    target: 'psd', rasterScale: 1, nativeImageMasks: true, skipReferences: true,
+    rasterize: {effects: false, paints: false, imageCrops: true, masks: false, booleans: false},
+  });
+  const packet1x = assemblePacket(h, res1x.ship);
+  // Filter to the non-baked skewed images (all except standalone skewedCrop which bakes at 1x)
+  const skewed1x = {...packet1x, images: packet1x.images.filter(im => !im.rasterScale)};
+  assert.equal(skewed1x.images.length, 6, '1x PSD keeps 6 unbaked skewed images (all node-skew + masked crop)');
+  assert.ok(skewed1x.images.every(im => !im.originalImage), '1x mode does not set originalImage flag');
+
+  // 2b) Default precompLayers: true must NOT double-nest standalone skewed images:
+  // their single yellow precomp holds the upright image directly, with skew on that outer layer.
+  const resSingle = await h.run(true, true, true, false, {
+    target: 'aep', rasterScale: 'original', nativeImageMasks: true, precompLayers: true, skipReferences: true,
+    rasterize: {effects: false, paints: false, imageCrops: false, masks: false, booleans: false},
+  });
+  const packetSingle = assemblePacket(h, resSingle.ship);
+  const plainSingle = packetSingle.images.find(im => im.sourceId === plainFill.id);
+  assert.equal(plainSingle.singleLayer, true, 'precompLayers: true marks skewed node image as its own singleLayer precomp');
+  assert.ok(!packetSingle.containers.some(c => c.singleLayer && c.name === 'Skew plain fill'),
+    'precompLayers: true must not create a duplicate outer singleLayer container for a skewed image');
+
+  // 3) Degenerate (zero-area) skewed matrix must be rejected with exact source nodeId
   const bad = skewedNode('RECTANGLE', 'Degenerate', [[1, 1, 0], [1, 1, 0]], 100, 60, {
     fills: [{type: 'IMAGE', imageHash: 'photo', scaleMode: 'FILL'}],
   });
@@ -388,18 +481,19 @@ async function check() {
   const badErr = badH.messages.find(m => m.type === 'error');
   assert.ok(badErr && /零面积/.test(badErr.message) && badErr.nodeId === bad.id, 'Degenerate matrix must fail with layer locator');
 
-  // 3) End-to-end verification across AEP (AE 26 + legacy AE 22), AE JSX, PSD, and Web
+  // 4) End-to-end verification across AEP (AE 26 & 22), AE JSX, PSD (1x & original), and Web
   const tempDir = await fs.mkdtemp(path.join(os.tmpdir(), 'f2a-skewed-images-'));
   try {
-    await verifyAep(packet, rawBytes, tempDir, '26.0');
-    await verifyAep(packet, rawBytes, tempDir, '22.0');
-    await verifyAeShapeBuilder(packet);
-    await verifyPsd(packet);
-    await verifyWeb(packet, tempDir);
+    await verifyAep(packetOrig, rawBytes, tempDir, '26.0');
+    await verifyAep(packetOrig, rawBytes, tempDir, '22.0');
+    await verifyAeShapeBuilder(packetOrig);
+    await verifyPsd(packetOrig, rawBytes, 'original');
+    await verifyPsd(skewed1x, rawBytes, '1x');
+    await verifyWeb(packetOrig, tempDir);
   } finally {
     await fs.rm(tempDir, {recursive: true, force: true});
   }
-  console.log('PASS: skewed images (node skew, flipped skew, skewed CROP, rounded/ellipse matte, independent mask, frame fill) verified end-to-end across Collector, AEP (26 & 22), AE JSX, PSD and Web');
+  console.log('PASS: editable skewed images (upright precomp + outer ADBE Geometry2 skew in AE/AEP, unskewed Smart Object + outer skew in PSD even at 1x, zero redundant mattes) verified across all targets');
 }
 
 check().catch(error => { console.error(error); process.exitCode = 1; });

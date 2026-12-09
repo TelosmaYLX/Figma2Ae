@@ -7,6 +7,7 @@ const { writePsd } = require('./ag-psd.cjs');
 const { detectImageExt } = require('../../openpencil/png.cjs');
 const { decodeImageRgba } = require('../../openpencil/decode-image.cjs');
 const safeFilename = require('../../host/figma/aeFilename.js');
+const { redundantImageCrop } = require('../../host/figma/svgParser.js');
 
 const PSD_BLEND_MAP = {
   PASS_THROUGH: 'pass through',
@@ -807,7 +808,7 @@ async function buildPsdImageLayers(im, vectorMasksById, rasterMasksById, linkedF
   let imageData = null;
   let matteVectorMask = null;
 
-  if (im.matte) {
+  if (im.matte && !redundantImageCrop(im, nw, nh)) {
     const mw = im.cw || im.w || 1, mh = im.ch || im.h || 1;
     const mcx = im.cx != null ? im.cx : (im.x || 0) + mw / 2;
     const mcy = im.cy != null ? im.cy : (im.y || 0) + mh / 2;
@@ -862,7 +863,8 @@ async function buildPsdImageLayers(im, vectorMasksById, rasterMasksById, linkedF
     const right = Math.ceil(Math.max(...xs) - 1e-6);
     const bottom = Math.ceil(Math.max(...ys) - 1e-6);
     imageData = warpRgbaAffine(src, right - left, bottom - top, [a, b, c, d, x - left, y - top]);
-    if (im.rasterScale > 1 || im.originalImage) {
+    const isSkewed = Boolean(im.nodeMatrix) || Math.abs(a * c + b * d) > 1e-5 * len1 * len2;
+    if (im.rasterScale > 1 || im.originalImage || isSkewed) {
       const id = randomUUID();
       const name = safeFilename(im.name, 'Image', 100) + '.' + detectImageExt(encoded);
       linkedFiles.push({ id, name, data: encoded });

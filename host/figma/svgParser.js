@@ -1049,12 +1049,46 @@ var SVGParser = (function () {
 
   function redundantImageCrop(im, nw, nh) {
     var m = im.matte;
-    if (!m || m.kind !== 'rect' || m.r || im.imageMatrix || im.nodeMatrix || im.rasterScale || im.rotation ||
+    if (!m || m.kind !== 'rect' || m.r || im.rasterScale ||
         (m.radii && (m.radii[0] || m.radii[1] || m.radii[2] || m.radii[3]))) return false;
     var w = im.cw != null ? im.cw : im.w, h = im.ch != null ? im.ch : im.h;
+    if (!(nw > 0 && nh > 0 && w > 0 && h > 0)) return false;
+    if (im.nodeMatrix && !im.imageMatrix) {
+      if (im.scaleMode === 'FIT') return true;
+      if (im.scaleMode === 'FILL') {
+        var sc = Math.max(w / nw, h / nh);
+        return Math.abs(nw * sc - w) <= 0.05 && Math.abs(nh * sc - h) <= 0.05;
+      }
+      return false;
+    }
+    if (im.imageMatrix) {
+      var nm = im.nodeMatrix;
+      if (!nm) {
+        var rad = (im.rotation || 0) * Math.PI / 180, cs = Math.cos(rad), sn = Math.sin(rad);
+        var sy = im.flipY ? -1 : 1;
+        var cx = im.cx != null ? im.cx : im.x + w / 2, cy = im.cy != null ? im.cy : im.y + h / 2;
+        nm = [cs, sn, -sn * sy, cs * sy, cx - (cs * w - sn * sy * h) / 2, cy - (sn * w + cs * sy * h) / 2];
+      }
+      var det = nm[0] * nm[3] - nm[1] * nm[2];
+      if (!det) return false;
+      var imM = im.imageMatrix;
+      var corners = [
+        [imM[4], imM[5]],
+        [imM[4] + imM[0], imM[5] + imM[1]],
+        [imM[4] + imM[2], imM[5] + imM[3]],
+        [imM[4] + imM[0] + imM[2], imM[5] + imM[1] + imM[3]]
+      ];
+      for (var i = 0; i < 4; i++) {
+        var dx = corners[i][0] - nm[4], dy = corners[i][1] - nm[5];
+        var lx = (nm[3] * dx - nm[2] * dy) / det;
+        var ly = (-nm[1] * dx + nm[0] * dy) / det;
+        if (lx < -0.05 || ly < -0.05 || lx > w + 0.05 || ly > h + 0.05) return false;
+      }
+      return true;
+    }
+    if (im.rotation) return false;
     var x = im.cx != null ? im.cx - w / 2 : im.x, y = im.cy != null ? im.cy - h / 2 : im.y;
-    return nw > 0 && nh > 0 && w > 0 && h > 0 &&
-      x === Math.floor(x) && y === Math.floor(y) && w === Math.floor(w) && h === Math.floor(h) &&
+    return x === Math.floor(x) && y === Math.floor(y) && w === Math.floor(w) && h === Math.floor(h) &&
       (im.scaleMode === 'FIT' || (im.scaleMode === 'FILL' && w * nh === h * nw));
   }
 

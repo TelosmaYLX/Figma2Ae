@@ -203,7 +203,6 @@ function hydrateDeferredImage(deferred, fetched) {
   const meta = { ...deferred.meta, ext, natW, natH };
   if (meta.imageFilters) {
     if (
-      !meta.nodeMatrix &&
       meta.scaleMode === 'FILL' &&
       meta.matte &&
       meta.matte.kind === 'rect' &&

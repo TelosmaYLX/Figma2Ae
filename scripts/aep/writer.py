@@ -638,28 +638,69 @@ class Writer:
         return not (len1 > 0 and len2 > 0) or abs(a * c + b * d) > 1e-5 * len1 * len2
 
     @staticmethod
-    def image_pixel_matrix(item, nw, nh):
-        if item.get('imageMatrix') and len(item['imageMatrix']) == 6:
-            m = item['imageMatrix']
-            return [m[0] / nw, m[1] / nw, m[2] / nh, m[3] / nh, m[4], m[5]]
-        if item.get('nodeMatrix') and len(item['nodeMatrix']) == 6 and not item.get('rasterScale'):
-            width, height = item.get('cw', item['w']), item.get('ch', item['h'])
-            scales = [width / nw, height / nh]
-            scale = min(scales) if item.get('scaleMode') == 'FIT' else max(scales)
-            ox, oy = (width - nw * scale) / 2, (height - nh * scale) / 2
-            na, nb, nc, nd, ntx, nty = item['nodeMatrix']
-            return [na * scale, nb * scale, nc * scale, nd * scale,
-                    ntx + na * ox + nc * oy, nty + nb * ox + nd * oy]
-        return None
+    def decompose_shear(a, b, c, d):
+        sx = math.hypot(a, b)
+        det = a * d - b * c
+        sy = det / sx
+        rot = math.degrees(math.atan2(b, a))
+        k = (a * c + b * d) / (sx * sx)
+        return sx, sy, rot, k
 
     @staticmethod
-    def decompose_affine(a, b, c, d):
-        e, f = (a + d) / 2, (a - d) / 2
-        g, h = (b + c) / 2, (b - c) / 2
-        q, r = math.hypot(e, h), math.hypot(f, g)
-        sx, sy = q + r, q - r
-        a1, a2 = math.atan2(h, e), math.atan2(g, f)
-        return sx, sy, math.degrees((a1 + a2) / 2), math.degrees((a1 - a2) / 2)
+    def add_skew_effect(layer, pivot_x, pivot_y, k):
+        if abs(k) <= 1e-6:
+            return
+        max_k = math.tan(math.radians(65))
+        steps = max(1, math.ceil(abs(k) / max_k))
+        skew_deg = -math.degrees(math.atan(k / steps))
+        parade = layer['ADBE Effect Parade']
+        for i in range(steps):
+            fx = parade.add_property('ADBE Geometry2')
+            fx.name = 'Figma 倾斜' if steps == 1 else f'Figma 倾斜 {i + 1}'
+            fx['ADBE Geometry2-0001'].value = [pivot_x, pivot_y]
+            fx['ADBE Geometry2-0002'].value = [pivot_x, pivot_y]
+            fx['ADBE Geometry2-0005'].value = skew_deg
+            fx['ADBE Geometry2-0006'].value = 90.0
+
+    @staticmethod
+    def is_redundant_matte(item, nw, nh):
+        matte = item.get('matte')
+        if not matte or matte.get('kind', 'rect') != 'rect' or matte.get('r') or item.get('rasterScale'):
+            return False
+        radii = matte.get('radii')
+        if radii and any(v for v in radii):
+            return False
+        width, height = item.get('cw', item['w']), item.get('ch', item['h'])
+        if not (nw > 0 and nh > 0 and width > 0 and height > 0):
+            return False
+        if item.get('nodeMatrix') and not item.get('imageMatrix'):
+            if item.get('scaleMode') == 'FIT':
+                return True
+            if item.get('scaleMode') == 'FILL':
+                sc = max(width / nw, height / nh)
+                return abs(nw * sc - width) <= 0.05 and abs(nh * sc - height) <= 0.05
+            return False
+        if item.get('imageMatrix'):
+            nm = item.get('nodeMatrix')
+            if not nm:
+                rad = math.radians(item.get('rotation', 0))
+                cs, sn = math.cos(rad), math.sin(rad)
+                sy = -1 if item.get('flipY') else 1
+                cx, cy = item.get('cx', item['x'] + width / 2), item.get('cy', item['y'] + height / 2)
+                nm = [cs, sn, -sn * sy, cs * sy, cx - (cs * width - sn * sy * height) / 2, cy - (sn * width + cs * sy * height) / 2]
+            det = nm[0] * nm[3] - nm[1] * nm[2]
+            if not det:
+                return False
+            im_m = item['imageMatrix']
+            for px, py in ((im_m[4], im_m[5]), (im_m[4] + im_m[0], im_m[5] + im_m[1]),
+                           (im_m[4] + im_m[2], im_m[5] + im_m[3]), (im_m[4] + im_m[0] + im_m[2], im_m[5] + im_m[1] + im_m[3])):
+                dx, dy = px - nm[4], py - nm[5]
+                lx = (nm[3] * dx - nm[2] * dy) / det
+                ly = (-nm[1] * dx + nm[0] * dy) / det
+                if lx < -0.05 or ly < -0.05 or lx > width + 0.05 or ly > height + 0.05:
+                    return False
+            return True
+        return False
 
     @staticmethod
     def matte_subpath(matte, width, height, matrix):
@@ -705,14 +746,32 @@ class Writer:
             'closed': True,
         }
 
+    def import_image_source(self, item, index):
+        ext = item.get('ext', 'png').lower()
+        if ext not in ('png', 'jpg', 'jpeg', 'gif', 'webp'):
+            raise ValueError('不支持的图片格式：' + ext)
+        asset = self.output / 'Assets' / f'{index:04d}.{ext}'
+        asset.parent.mkdir(exist_ok=True)
+        asset.write_bytes(base64.b64decode(item['data'], validate=True))
+        footage = self.project.import_file(ImportOptions(str(asset)))
+        footage.parent_folder = self.assets
+        source = footage
+        if item.get('imageFilters') and not self.grade_effect:
+            from image_grade import build_grade
+            source = build_grade(self.precomps, footage, item['imageFilters'], item['gradeId'],
+                                 Path(self.data['gradeTables']), self.data['duration'], self.data['frameRate'])
+        return footage, source
+
     def image(self, context, item, index):
         filters = item.get('imageFilters')
-        has_skew = bool(item.get('nodeMatrix')) or self.matrix_has_skew(item.get('imageMatrix'))
-        wrap_crop = (item.get('matte') and (filters or item.get('maskId') or item.get('maskSource'))) or has_skew
+        # Skewed node without custom CROP: keep upright image (+ upright matte only if needed)
+        # inside a precomp, and apply native Transform Skew + Scale + Rotation on the outer layer.
+        if item.get('nodeMatrix') and len(item['nodeMatrix']) == 6 and not item.get('imageMatrix') and not item.get('rasterScale'):
+            return self.skewed_node_image(context, item, index)
+        wrap_crop = item.get('matte') and (filters or item.get('maskId') or item.get('maskSource'))
         if not wrap_crop:
             return self.image_layer(context, item, index)
-        suffix = ' crop' if item.get('matte') else ' skew'
-        crop_comp = self.comp(item['name'] + suffix, context['comp'].width, context['comp'].height, self.precomps)
+        crop_comp = self.comp(item['name'] + ' crop', context['comp'].width, context['comp'].height, self.precomps)
         inner = self.image_layer({**context, 'comp': crop_comp}, {**item, 'blend': 'NORMAL', 'hidden': False}, index, grade=False)
         if filters and not self.grade_effect:
             from image_grade import bind_grade_controls, publish_inputs
@@ -729,69 +788,139 @@ class Writer:
         self.counts['precomps'] += 1
         return layer
 
-    def image_layer(self, context, item, index, grade=True):
-        ext = item.get('ext', 'png').lower()
-        if ext not in ('png', 'jpg', 'jpeg', 'gif', 'webp'):
-            raise ValueError('不支持的图片格式：' + ext)
-        asset = self.output / 'Assets' / f'{index:04d}.{ext}'
-        asset.parent.mkdir(exist_ok=True)
-        asset.write_bytes(base64.b64decode(item['data'], validate=True))
-        footage = self.project.import_file(ImportOptions(str(asset)))
-        footage.parent_folder = self.assets
-        source = footage
-        if item.get('imageFilters') and not self.grade_effect:
-            from image_grade import build_grade
-            source = build_grade(self.precomps, footage, item['imageFilters'], item['gradeId'],
-                                 Path(self.data['gradeTables']), self.data['duration'], self.data['frameRate'])
-        layer = context['comp'].add(source)
-        if item.get('imageFilters') and not self.grade_effect:
-            from image_grade import bind_grade_controls
-            bind_grade_controls(layer, item['imageFilters'])
+    def skewed_node_image(self, context, item, index):
+        footage, source = self.import_image_source(item, index)
+        nw, nh = footage.width, footage.height
+        width, height = item.get('cw', item['w']), item.get('ch', item['h'])
+        nm = item['nodeMatrix']
+        len1, len2 = math.hypot(nm[0], nm[1]), math.hypot(nm[2], nm[3])
+        det = nm[0] * nm[3] - nm[1] * nm[2]
+        if not (len1 > 1e-8 and len2 > 1e-8) or abs(det) <= 1e-8 * len1 * len2:
+            self.fail('image-transform', item, '图片变形无效（零面积），无法导出')
+        sx, sy, rot, k = self.decompose_shear(nm[0], nm[1], nm[2], nm[3])
+        inner_w = max(4, math.ceil(width + abs(k) * height) + 4)
+        inner_h = max(4, math.ceil(height) + 4)
+        icx, icy = inner_w / 2, inner_h / 2
+        inner_name = item['name'] if item.get('singleLayer') else item['name'] + ' 原图'
+        inner_comp = self.comp(inner_name, inner_w, inner_h, self.precomps)
+        if item.get('singleLayer'):
+            inner_comp.label = Label.YELLOW
+        inner = inner_comp.add(source)
+        inner.name = item.get('name') or 'Image'
+        filters = item.get('imageFilters')
+        if filters and not self.grade_effect:
+            from image_grade import bind_grade_controls, publish_inputs
+            bind_grade_controls(inner, filters)
+            publish_inputs(inner_comp, inner)
+        scales = [width / nw, height / nh]
+        sc = min(scales) if item.get('scaleMode') == 'FIT' else max(scales)
+        inner.transform.anchor_point.value = [source.width / 2, source.height / 2, 0]
+        inner.transform.position.value = [icx, icy, 0]
+        inner.transform.scale.value = [sc * 100, sc * 100, 100]
+        inner.transform.rotation.value = 0
+        if item.get('matte') and not self.is_redundant_matte(item, nw, nh):
+            matte = item['matte']
+            primitive = {'k': matte.get('kind', 'rect'), 'cx': 0, 'cy': 0, 'w': width, 'h': height,
+                         'r': matte.get('r', 0), 'rx': width / 2, 'ry': height / 2}
+            mask = self.shape({'comp': inner_comp, 'x': 0, 'y': 0},
+                              {'name': inner.name + ' matte', 'prim': primitive, 'subpaths': []}, white=True)
+            mask.transform.position.value = [icx, icy, 0]
+            mask.transform.rotation.value = 0
+            self.set_matte(inner, mask, TrackMatteType.ALPHA)
+            self.counts['mattes'] += 1
+        layer = context['comp'].add(inner_comp)
+        if item.get('singleLayer'):
+            layer.label = Label.YELLOW
         self.common(layer, item)
+        node_cx = nm[4] + (nm[0] * width + nm[2] * height) / 2
+        node_cy = nm[5] + (nm[1] * width + nm[3] * height) / 2
+        layer.transform.anchor_point.value = [icx, icy, 0]
+        layer.transform.position.value = [node_cx - context['x'], node_cy - context['y'], 0]
+        layer.transform.scale.value = [sx * 100, sy * 100, 100]
+        layer.transform.rotation.value = rot
+        self.add_skew_effect(layer, icx, icy, k)
+        if filters:
+            if self.grade_effect:
+                self.queue_grade(layer, item)
+            else:
+                from image_grade import bind_grade_controls
+                bind_grade_controls(layer, filters)
+        self.counts['images'] += 1
+        self.counts['precomps'] += 1
+        return layer
+
+    def image_layer(self, context, item, index, grade=True):
+        footage, source = self.import_image_source(item, index)
         nw, nh = footage.width, footage.height
         width, height = item.get('cw', item['w']), item.get('ch', item['h'])
         scales = [width / nw, height / nh]
         scale = 1 / item['rasterScale'] if item.get('rasterScale') else min(scales) if item.get('scaleMode') == 'FIT' else max(scales)
         cx, cy = item.get('cx', item['x'] + item['w'] / 2), item.get('cy', item['y'] + item['h'] / 2)
-        layer.transform.anchor_point.value = [source.width / 2, source.height / 2, 0]
-        layer.transform.position.value = [cx - context['x'], cy - context['y'], 0]
-        layer.transform.scale.value = [scale * 100, (-scale if item.get('flipY') else scale) * 100, 100]
-        layer.transform.rotation.value = item.get('rotation', 0)
-        pixel_matrix = self.image_pixel_matrix(item, nw, nh)
-        if pixel_matrix:
-            a, b, c, d, e, f = pixel_matrix
+        filters = item.get('imageFilters')
+        if item.get('imageMatrix') and self.matrix_has_skew(item['imageMatrix']):
+            m = item['imageMatrix']
+            a, b, c, d, e, f = m[0] / nw, m[1] / nw, m[2] / nh, m[3] / nh, m[4], m[5]
             len1, len2 = math.hypot(a, b), math.hypot(c, d)
             det = a * d - b * c
             if not (len1 > 1e-8 and len2 > 1e-8) or abs(det) <= 1e-8 * len1 * len2:
                 self.fail('image-transform', item, '图片变形无效（零面积），无法导出')
-            pos_x = e + (a * nw + c * nh) / 2 - context['x']
-            pos_y = f + (b * nw + d * nh) / 2 - context['y']
-            if abs(a * c + b * d) > 1e-5 * len1 * len2:
-                sx, sy, rot_outer, rot_inner = self.decompose_affine(a, b, c, d)
-                skew_parent = context['comp'].add_null()
-                skew_parent.name = layer.name + ' skew'
-                skew_parent.enabled = False
-                skew_parent.transform.anchor_point.value = [0, 0, 0]
-                skew_parent.transform.position.value = [pos_x, pos_y, 0]
-                skew_parent.transform.scale.value = [sx * 100, sy * 100, 100]
-                skew_parent.transform.rotation.value = rot_outer
-                skew_parent.move_after(layer)
-                layer.parent = skew_parent
-                layer.transform.position.value = [0, 0, 0]
-                layer.transform.scale.value = [100, 100, 100]
-                layer.transform.rotation.value = rot_inner
-            else:
+            sx, sy, rot, k = self.decompose_shear(a, b, c, d)
+            inner_scale = min(1.0, 4096.0 / max(nw + abs(k) * nh, nh, 1.0))
+            inner_w = max(4, math.ceil((nw + abs(k) * nh) * inner_scale) + 4)
+            inner_h = max(4, math.ceil(nh * inner_scale) + 4)
+            icx, icy = inner_w / 2, inner_h / 2
+            inner_comp = self.comp(item['name'] + ' 原图', inner_w, inner_h, self.precomps)
+            inner = inner_comp.add(source)
+            inner.name = item.get('name') or 'Image'
+            inner.transform.anchor_point.value = [source.width / 2, source.height / 2, 0]
+            inner.transform.position.value = [icx, icy, 0]
+            inner.transform.scale.value = [inner_scale * 100, inner_scale * 100, 100]
+            inner.transform.rotation.value = 0
+            if filters and not self.grade_effect:
+                from image_grade import bind_grade_controls, publish_inputs
+                bind_grade_controls(inner, filters)
+                publish_inputs(inner_comp, inner)
+            layer = context['comp'].add(inner_comp)
+            if filters and not self.grade_effect:
+                from image_grade import bind_grade_controls
+                bind_grade_controls(layer, filters)
+            self.common(layer, item)
+            layer.transform.anchor_point.value = [icx, icy, 0]
+            layer.transform.position.value = [e + (a * nw + c * nh) / 2 - context['x'],
+                                              f + (b * nw + d * nh) / 2 - context['y'], 0]
+            layer.transform.scale.value = [(sx / inner_scale) * 100, (sy / inner_scale) * 100, 100]
+            layer.transform.rotation.value = rot
+            self.add_skew_effect(layer, icx, icy, k)
+            self.counts['precomps'] += 1
+        else:
+            layer = context['comp'].add(source)
+            if filters and not self.grade_effect:
+                from image_grade import bind_grade_controls
+                bind_grade_controls(layer, filters)
+            self.common(layer, item)
+            layer.transform.anchor_point.value = [source.width / 2, source.height / 2, 0]
+            layer.transform.position.value = [cx - context['x'], cy - context['y'], 0]
+            layer.transform.scale.value = [scale * 100, (-scale if item.get('flipY') else scale) * 100, 100]
+            layer.transform.rotation.value = item.get('rotation', 0)
+            if item.get('imageMatrix'):
+                m = item['imageMatrix']
+                a, b, c, d = m[0] / nw, m[1] / nw, m[2] / nh, m[3] / nh
+                len1, len2 = math.hypot(a, b), math.hypot(c, d)
+                det = a * d - b * c
+                if not (len1 > 1e-8 and len2 > 1e-8) or abs(det) <= 1e-8 * len1 * len2:
+                    self.fail('image-transform', item, '图片变形无效（零面积），无法导出')
                 sx = len1
                 sy = det / sx
                 layer.transform.scale.value = [sx * 100, sy * 100, 100]
                 layer.transform.rotation.value = math.degrees(math.atan2(b, a))
-                layer.transform.position.value = [pos_x, pos_y, 0]
+                layer.transform.position.value = [m[4] + (m[0] + m[2]) / 2 - context['x'],
+                                                   m[5] + (m[1] + m[3]) / 2 - context['y'], 0]
         if item.get('reference'):
             layer.enabled = False
             layer.guide_layer = True
         if item.get('shadowBase'):
             self.fail('shadow-image', item, '投影图片未完成处理')
-        if item.get('matte'):
+        if item.get('matte') and not self.is_redundant_matte(item, nw, nh):
             matte = item['matte']
             if item.get('nodeMatrix') and len(item['nodeMatrix']) == 6:
                 subpath = self.matte_subpath(matte, width, height, item['nodeMatrix'])
