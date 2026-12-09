@@ -25,7 +25,7 @@
   :root { --bg:#1e1e1e; --panel:#2a2a2a; --surface:#383838; --surface-hover:#464646; --surface-active:#303030; --line:#4b4b4b; --line-hover:#5a5a5a; --accent:#a78bfa; --text:#e8e8e8; --muted:#a3a3a3; --ok:#22c55e; --err:#ef4444; }
   html,body { margin:0; font:12px/1.4 -apple-system,"Segoe UI","Microsoft YaHei UI","Microsoft YaHei",Roboto,sans-serif; background:var(--bg); color:var(--text); color-scheme:dark; scrollbar-width:thin; }
   .wrap { padding:14px; box-sizing:border-box; max-width:480px; margin:0 auto; }
-  .update-banner { margin-bottom:8px; padding:12px; border-radius:8px; background:var(--panel); }
+  .update-banner { margin-bottom:8px; padding:10px 12px; border-radius:8px; background:var(--panel); }
   .update-banner[hidden] { display:none; }
   .update-row { display:flex; align-items:center; justify-content:space-between; gap:8px; }
   .update-text { min-width:0; flex:1; }
@@ -33,10 +33,11 @@
   .update-banner.is-done .update-title { color:var(--ok); }
   .update-banner.is-error .update-title { color:var(--err); }
   .update-sub { margin-top:2px; font-size:11px; line-height:1.5; color:var(--muted); overflow-wrap:anywhere; }
+  .update-sub:empty { display:none; }
   .update-banner.is-error .update-sub { color:var(--err); }
   .update-btn {
-    width:auto; flex:0 0 auto; padding:8px 12px; border:1px solid var(--line); border-radius:8px;
-    background:var(--surface); color:var(--text); font-weight:600; white-space:nowrap;
+    width:auto; flex:0 0 auto; padding:4px 10px; border:1px solid var(--line); border-radius:8px;
+    background:var(--surface); color:var(--text); font-size:11px; font-weight:600; line-height:1.4; white-space:nowrap;
   }
   .update-btn:hover:not(:disabled) { background:var(--surface-hover); border-color:var(--line-hover); }
   .update-btn:active:not(:disabled) { background:var(--surface-active); }
@@ -400,7 +401,7 @@
       }
       if (data.update && data.update.version) {
         availableUpdate = data.update;
-        renderUpdateBanner('available', '发现新版 v' + data.update.version, '无需启动 AE，点击即可直接更新', {
+        renderUpdateBanner('available', '发现新版 v' + data.update.version, '', {
           actionText: '立即更新', notes: data.update.notes
         });
       }

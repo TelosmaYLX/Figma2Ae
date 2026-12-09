@@ -238,7 +238,7 @@ async function verifyFigmaBannerUi() {
     await ui.flushTimers(150);
     assert.equal(ui.elements['update-banner'].hidden, false);
     assert.equal(ui.elements['update-title'].textContent, '发现新版 v1.4.0');
-    assert.match(ui.elements['update-sub'].textContent, /无需启动 AE/);
+    assert.equal(ui.elements['update-sub'].textContent, '');
     assert.equal(ui.elements['update-action'].textContent, '立即更新');
     assert.equal(ui.elements['update-notes-wrap'].hidden, false);
     assert.equal(ui.elements['update-notes'].textContent, '新增直接更新\n支持 <免 AE> 升级');
