@@ -28,7 +28,7 @@ formats = {
     '24.0': (95, 6),
     '25.0': (96, 9),
     '26.0': (97, 2),
-    '27.0': (97, 2),
+    '27.0': (98, 6),
 }
 signatures = {}
 for case in cases:
@@ -39,6 +39,9 @@ for case in cases:
     word = struct.unpack_from('>I', head, 4)[0]
     major = ((word >> 26) & 31) * 8 + ((word >> 19) & 7)
     assert major == int(case['aeVersion'].split('.')[0]), case
+    if case['aeVersion'] == '27.0':
+        svap = next(body for tag, body in chunks(data) if tag == b'svap')
+        assert svap == head[4:8], (svap.hex(), head[4:8].hex())
     app = py_aep.parse(case['project'])
     main = app.project.active_item
     assert isinstance(main, py_aep.CompItem), case['name']
@@ -60,4 +63,4 @@ for case in cases:
     if case['kind'] in signatures:
         assert signature == signatures[case['kind']], case['name']
     signatures[case['kind']] = signature
-print('PASS: raw AEP headers use 92.14–97.2 and 15–18/22–27 application versions; layer transforms, names, hierarchy, opacity and mattes match across targets')
+print('PASS: raw AEP headers use 92.14–98.6 and 15–18/22–27 application versions; layer transforms, names, hierarchy, opacity and mattes match across targets')

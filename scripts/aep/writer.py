@@ -37,7 +37,12 @@ AE_VERSIONS = {
     '24.0': '24.0x0',
     '25.0': '25.0x0',
     '26.0': '26.0x67',
-    '27.0': '27.0x0',
+    '27.0': '27.0x78',
+}
+# py-aep 0.19.0 stops FORMAT_VERSIONS at AE 26 (97.2). Stamp AE 27's native
+# open-gate header (98.6) and matching svap version word captured from AE 27.0x78.
+AE_FORMAT_OVERRIDES = {
+    '27.0': (98, 6),
 }
 CJK_GLYPHS = re.compile(r'[\u3000-\u303f\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\ufe30-\ufe4f\uff01-\uff60\uffe0-\uffe6]')
 CJK_FONTS = {
@@ -130,6 +135,15 @@ class Writer:
         self.ae_major = int(self.ae_version.split('.')[0])
         self.app = py_aep.new(AE_VERSIONS[self.ae_version])
         self.project = self.app.project
+        fmt = AE_FORMAT_OVERRIDES.get(self.ae_version)
+        if fmt is not None:
+            head = self.project._head
+            head.file_format_version, head._format_subversion = fmt
+            svap = find_by_type(self.project._rifx.chunks, 'svap')
+            if svap is not None:
+                word = head._version_word.to_bytes(4, 'big')
+                svap._prefix = word[:3]
+                svap.build_number = word[3]
         self.folder = self.project.root_folder.add_folder(packet['name'])
         self.assets = self.folder.add_folder('Assets')
         self.precomps = self.folder.add_folder('Precomps')

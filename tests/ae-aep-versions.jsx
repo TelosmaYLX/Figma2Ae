@@ -10,9 +10,17 @@
       var om=rq.outputModule(1);om.applyTemplate('_HIDDEN X-Factor 8');om.file=new File(dir+name+'_[#####].png');queue.render();
     }finally{if(rq)rq.remove();for(var d=0;d<disabled.length;d++)disabled[d].render=true;}
   }
-  try{app.beginSuppressDialogs();var cases=read(dir+'cases.json');
+  try{app.beginSuppressDialogs();var cases=read(dir+'cases.json'),hostMajor=parseInt(app.version,10);
     for(var ci=0;ci<cases.length;ci++){
-      var spec=cases[ci],main=null,row={name:spec.name,aeVersion:spec.aeVersion,missing:[],shapes:0,texts:0,mattes:0};
+      var spec=cases[ci],specMajor=parseInt(spec.aeVersion,10),main=null,row={name:spec.name,aeVersion:spec.aeVersion,missing:[],shapes:0,texts:0,mattes:0};
+      if(specMajor>hostMajor){
+        var rejected=false;
+        try{folder=app.project.importFile(new ImportOptions(new File(spec.project)));if(!folder)rejected=true;}
+        catch(err){rejected=true;}
+        finally{if(folder){try{folder.remove();}catch(e2){}folder=null;}}
+        if(!rejected)throw Error('Expected host AE '+hostMajor+' to reject higher-version AEP '+spec.name);
+        row.rejectedByOlderHost=true;report.cases.push(row);write();continue;
+      }
       folder=app.project.importFile(new ImportOptions(new File(spec.project)));
       function walk(f){for(var i=1;i<=f.numItems;i++){var c=f.item(i);
         if(c instanceof FolderItem)walk(c);
