@@ -763,9 +763,21 @@ async function buildPsdTextLayers(t, vectorMasksById, rasterMasksById) {
   }
 
   const boxW = t.lw || t.w || 0, boxH = t.lh || t.h || 0;
-  const transform = t.rotation
-    ? psdBoxMatrix(t.cx != null ? t.cx : t.x + boxW / 2, t.cy != null ? t.cy : t.y + boxH / 2, boxW, boxH, t.rotation)
-    : [1, 0, 0, 1, Math.round(t.x || 0), Math.round(t.y || 0)];
+  let transform;
+  if (t.nodeMatrix && t.nodeMatrix.length === 6) {
+    transform = t.nodeMatrix.slice();
+  } else if (t.rotation || t.skewX) {
+    const cx = t.cx != null ? t.cx : (t.x || 0) + boxW / 2;
+    const cy = t.cy != null ? t.cy : (t.y || 0) + boxH / 2;
+    const rad = (t.rotation || 0) * Math.PI / 180;
+    const cos = Math.cos(rad), sin = Math.sin(rad);
+    const k = t.skewX ? Math.tan(t.skewX * Math.PI / 180) : 0;
+    const a = cos, b = sin, c = cos * k - sin, d = sin * k + cos;
+    const lx = -boxW / 2, ly = -boxH / 2;
+    transform = [a, b, c, d, cx + a * lx + c * ly, cy + b * lx + d * ly];
+  } else {
+    transform = [1, 0, 0, 1, Math.round(t.x || 0), Math.round(t.y || 0)];
+  }
 
   const alignMap = { LEFT: 'left', CENTER: 'center', RIGHT: 'right', JUSTIFIED: 'justify-all' };
   const paraStyle = {};

@@ -187,26 +187,33 @@ var AEShapeBuilder = (function () {
   // gradient text case, where the text layer mattes the gradient underneath it. The text stops
   // being moved on its own and travels with the gradient instead, exactly like a cropped photo.
   function pairMatte(contentLyr, matteLyr, path, z) {
+    var follower = null;
     for (var i = 0; i < _layerPaths.length; i++) {
-      if (_layerPaths[i].lyr === matteLyr) { _layerPaths[i].isMatte = true; break; }
+      if (_layerPaths[i].lyr === matteLyr) {
+        _layerPaths[i].isMatte = true;
+        if (_layerPaths[i].follower) { follower = _layerPaths[i].follower; _layerPaths[i].follower = null; }
+        break;
+      }
     }
-    trackLayer(contentLyr, path, z, matteLyr);
+    trackLayer(contentLyr, path, z, matteLyr, false, false, follower);
+    if (follower) { try { follower.moveAfter(contentLyr); } catch (efm) {} }
     _mattePairs.push({ lyr: contentLyr, mt: matteLyr });
   }
 
   var _trackSeq = 0;
   var _referenceLayers = [];
+  var _lastImageSkewNull = null;
   function placeReferences(comp) {
     for (var i = _referenceLayers.length - 1; i >= 0; i--) {
       var layer = _referenceLayers[i];
       try { if (layer.containingComp === comp) { layer.moveToBeginning(); layer.enabled = false; } } catch (e) {}
     }
   }
-  function trackLayer(lyr, path, z, matte, isMatte, external) {
+  function trackLayer(lyr, path, z, matte, isMatte, external, follower) {
     if (!lyr) return;
     _layerPaths.push({ lyr: lyr, path: path || [], z: (z == null ? 0 : z),
                        seq: _trackSeq++,          // tie-break: ExtendScript's sort is NOT stable
-                       matte: matte || null, isMatte: !!isMatte, external: !!external });
+                       matte: matte || null, follower: follower || null, isMatte: !!isMatte, external: !!external });
   }
 
   // Put the comp back into Figma's paint order WITHOUT blindly moving every layer. The old
@@ -236,6 +243,9 @@ var AEShapeBuilder = (function () {
       for (i = 0; i < top.length; i++) {
         if (top[i].matte) {
           try { if (top[i].matte.index !== top[i].lyr.index - 1) already = false; } catch (em0) {}
+        }
+        if (top[i].follower) {
+          try { if (top[i].follower.index !== top[i].lyr.index + 1) already = false; } catch (ef0) {}
         }
       }
     }
@@ -267,7 +277,10 @@ var AEShapeBuilder = (function () {
       if (u.matte) {
         try { if (u.matte.index !== u.lyr.index - 1) u.matte.moveBefore(u.lyr); } catch (em) {}
       }
-      anchor = u;
+      if (u.follower) {
+        try { if (u.follower.index !== u.lyr.index + 1) u.follower.moveAfter(u.lyr); } catch (ef1) {}
+      }
+      anchor = u.follower ? { lyr: u.follower } : u;
     }
     for (i = 0; i < units.length; i++) { units[i]._mkRank = null; units[i]._mkKeep = null; }
     _diag.push("stack: moved " + moved + "/" + top.length + ", kept " + keepCount(keep) + " in place");
@@ -455,6 +468,7 @@ var AEShapeBuilder = (function () {
         // precomp layer is then placed so every pixel lands back exactly where Figma had it.
         for (j = 1; j <= pc.numLayers; j++) {
           try {
+            if (pc.layer(j).parent) continue;
             var pos = pc.layer(j).property("ADBE Transform Group").property("ADBE Position");
             var v = pos.value;
             pos.setValue([v[0] + dx, v[1] + dy, (v.length > 2 ? v[2] : 0)]);
@@ -1143,34 +1157,8 @@ var AEShapeBuilder = (function () {
     } catch (e) { return false; }
   }
 
-  // Figma skewX -> AE's editable Transform effect. A font family such as Source Han Sans has
-  // no true italic face: Figma stores the slant in the node matrix, not in fontName.style.
-  // Rotate around the measured ink centre so the alignment already calculated from Figma's
-  // (also sheared) render bounds remains exact. AE's skew sign is opposite Figma's matrix shear.
-  function applyTextSkew(comp, tl, t) {
-    if (!t || !t.skewX) return false;
-    try {
-      var r = measureRect(comp, tl);
-      if (!r) { _diag.push("skew: text not measurable"); return false; }
-      var cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-      var tg = tl.property("ADBE Transform Group");
-      var pos = tg.property("ADBE Position").value, anc = tg.property("ADBE Anchor Point").value;
-      // Text-layer effect points use COMP coordinates, unlike sourceRectAtTime's layer-local
-      // rect. Setting the pivot to r.left/r.top directly shears around the wrong place.
-      var pivot = [pos[0] + cx - anc[0], pos[1] + cy - anc[1]];
-      var fx = tl.property("ADBE Effect Parade").addProperty("ADBE Geometry2");
-      fx.name = "Figma 斜体";
-      fx.property(1).setValue(pivot);                  // effect Anchor Point, in comp space
-      fx.property(2).setValue(pivot);                  // same Position -> pivot does not travel
-      fx.property("ADBE Geometry2-0005").setValue(-t.skewX);
-      fx.property("ADBE Geometry2-0006").setValue(90); // horizontal glyph shear; 0 shears the LINE vertically
-      return true;
-    } catch (e) { _diag.push("skew:" + String(e).substr(0, 40)); return false; }
-  }
-
   // Apply text-node effects (drop shadow / blur / inner shadow) + gradient fill to a text layer.
   function applyTextDecor(comp, tl, t) {
-    applyTextSkew(comp, tl, t);
     try { if (t.fx && t.fx.length) addLayerEffects(tl, t.fx); } catch (e1) {}
     // Blur is skipped inside addLayerEffects (shapes get it from their own channel), so a
     // blurred text layer needs it applied here — including a blur set on its parent group.
@@ -1282,6 +1270,8 @@ var AEShapeBuilder = (function () {
     var isLuma = ((imageMask || defs[0]).maskType === 'LUMINANCE');
     var matteKind = isLuma ? TrackMatteType.LUMA : TrackMatteType.ALPHA;
     var mt = imageMask ? createImageFootage(comp, imageMask, _imageMaskFolder) : comp.layers.addShape();
+    var maskSkewNull = imageMask ? _lastImageSkewNull : null;
+    _lastImageSkewNull = null;
     mt.name = "Figma 遮罩 - " + (lyr.name || "图层");
     var contents = imageMask ? null : mt.property("ADBE Root Vectors Group");
     for (var i = 0; !imageMask && i < defs.length; i++) {
@@ -1306,6 +1296,10 @@ var AEShapeBuilder = (function () {
     }
     if (!imageMask) zeroTransform(mt);
     mt.moveBefore(lyr);                       // AE requires the matte directly above its content
+    if (maskSkewNull) {
+      try { maskSkewNull.moveAfter(lyr); } catch (emsn) {}
+      trackLayer(maskSkewNull, sdata.path, sdata.z, null, true, sdata.external);
+    }
     try { lyr.setTrackMatte(mt, matteKind); }
     catch (e1) { try { lyr.trackMatteType = matteKind; } catch (e2) {} }
     mt.enabled = false;
@@ -1765,7 +1759,11 @@ var AEShapeBuilder = (function () {
     // Box text when the paragraph wraps, otherwise point text (same rule as plain text).
     // Without this, every multi-style paragraph became one endless non-wrapping line.
     var tl = null;
-    if (t.box) { try { tl = comp.layers.addBoxText([t.w || 100, t.h || 100], full); } catch (eb) { tl = null; } }
+    if (t.box) {
+      var rbW = (textSkewMatrix(t) ? (t.lw || t.w) : t.w) || 100;
+      var rbH = (textSkewMatrix(t) ? (t.lh || t.h) : t.h) || 100;
+      try { tl = comp.layers.addBoxText([rbW, rbH], full); } catch (eb) { tl = null; }
+    }
     if (!tl) tl = comp.layers.addText(full);
     var tp = tl.property("ADBE Text Properties").property("ADBE Text Document");
 
@@ -1897,7 +1895,9 @@ var AEShapeBuilder = (function () {
           // paragraph sprawls into one long line (that was the "text flies off" case).
           var tl = null, isBox = !!t.box;
           if (isBox) {
-            try { tl = comp.layers.addBoxText([t.w || 100, t.h || 100], aeLines(t.characters)); }
+            var tbW = (textSkewMatrix(t) ? (t.lw || t.w) : t.w) || 100;
+            var tbH = (textSkewMatrix(t) ? (t.lh || t.h) : t.h) || 100;
+            try { tl = comp.layers.addBoxText([tbW, tbH], aeLines(t.characters)); }
             catch (eb) { tl = null; isBox = false; }
           }
           if (!tl) tl = comp.layers.addText(aeLines(t.characters));
@@ -1917,9 +1917,10 @@ var AEShapeBuilder = (function () {
       for (var j = 0; j < pending.length; j++) {
         try {
         var p = pending[j], tt = p.t;
-        if (tt.rotation) {
-          // rotated text (box or point/rich): centre-anchor + rotate
-          var tgr = placeRotated(comp, p.tl, tt);
+        var textSkew = textSkewMatrix(tt);
+        if (tt.rotation || textSkew) {
+          // rotated or skewed text (box or point/rich): centre-anchor + outer transform
+          var tgr = placeRotated(comp, p.tl, textSkew ? { ink: tt.ink, x: tt.x, y: tt.y, w: tt.w, h: tt.h, rotation: 0 } : tt);
           var opr = tt.opacity;
           if (opr != null && opr < 1) tgr.property("ADBE Opacity").setValue(opr * 100);
         } else if (p.box && tt.ink) {
@@ -1947,11 +1948,19 @@ var AEShapeBuilder = (function () {
         if (tt.name) { try { p.tl.name = tt.name; } catch (enm) {} }   // keep Figma's layer name
         applyBlend(p.tl, tt.blend);
         p.tl = scaleStrokeLayer(p.tl, tt.stroke);
+        var textSkewNull = null;
+        if (textSkew) {
+          var tpos = p.tl.property("ADBE Transform Group").property("ADBE Position").value;
+          var tscale = p.tl.property("ADBE Transform Group").property("ADBE Scale").value;
+          var sdiv = (tscale && tscale[0]) ? (100 / tscale[0]) : 1;
+          textSkewNull = attachSkewNull(comp, p.tl, tpos[0], tpos[1], textSkew[0], textSkew[1], textSkew[2], textSkew[3], sdiv);
+        }
         // Track BEFORE the decoration: a gradient fill turns this very layer into a matte, and
         // pairMatte has to find the record that already exists to re-tag it.
         var textMatte = applyNodeMask(p.tl, tt);
-        trackLayer(p.tl, tt.path, tt.z, textMatte);
+        trackLayer(p.tl, tt.path, tt.z, textMatte, false, false, textSkewNull);
         if (textMatte) trackLayer(textMatte, tt.path, tt.z, null, true);
+        if (textSkewNull) trackLayer(textSkewNull, tt.path, tt.z, null, true);
         applyTextDecor(comp, p.tl, tt);   // drop shadow / blur / gradient overlay on the text layer
         // Hidden in Figma (its own eye or a parent's) -> hidden here too.
         if (tt.hidden) { try { p.tl.enabled = false; } catch (ehd) {} }
@@ -1999,33 +2008,60 @@ var AEShapeBuilder = (function () {
     }
   }
 
-  function decomposeShear(a, b, c, d) {
+  function matrixHasSkew(m) {
+    if (!m || m.length < 4) return false;
+    var len1 = Math.sqrt(m[0] * m[0] + m[1] * m[1]), len2 = Math.sqrt(m[2] * m[2] + m[3] * m[3]);
+    return !(len1 > 0 && len2 > 0) || Math.abs(m[0] * m[2] + m[1] * m[3]) > 0.00001 * len1 * len2;
+  }
+
+  function textSkewMatrix(t) {
+    if (t && t.nodeMatrix && t.nodeMatrix.length >= 4 && matrixHasSkew(t.nodeMatrix)) {
+      return [t.nodeMatrix[0], t.nodeMatrix[1], t.nodeMatrix[2], t.nodeMatrix[3]];
+    }
+    if (t && t.skewX) {
+      var rad = (t.rotation || 0) * Math.PI / 180, cs = Math.cos(rad), sn = Math.sin(rad);
+      var k = Math.tan(t.skewX * Math.PI / 180);
+      return [cs, sn, cs * k - sn, sn * k + cs];
+    }
+    return null;
+  }
+
+  function decomposeAffine(a, b, c, d) {
     var len1 = Math.sqrt(a * a + b * b), len2 = Math.sqrt(c * c + d * d), det = a * d - b * c;
     if (!(len1 > 1e-8 && len2 > 1e-8) || Math.abs(det) <= 1e-8 * len1 * len2)
-      throw new Error('图片变形无效（零面积），无法导出');
+      throw new Error('变形无效（零面积），无法导出');
+    var e = (a + d) / 2, f = (a - d) / 2, g = (b + c) / 2, h = (b - c) / 2;
+    var q = Math.sqrt(e * e + h * h), r = Math.sqrt(f * f + g * g);
+    var a1 = Math.atan2(h, e), a2 = Math.atan2(g, f);
     return {
-      sx: len1,
-      sy: det / len1,
-      rot: Math.atan2(b, a) * 180 / Math.PI,
-      k: (a * c + b * d) / (len1 * len1),
+      sx: q + r,
+      sy: q - r,
+      rotOuter: (a1 + a2) * 90 / Math.PI,
+      rotInner: (a1 - a2) * 90 / Math.PI,
+      len1: len1,
+      det: det,
       hasSkew: Math.abs(a * c + b * d) > 0.00001 * len1 * len2
     };
   }
 
-  function addSkewEffect(layer, px, py, k) {
-    if (Math.abs(k) <= 1e-6) return;
-    var maxK = Math.tan(65 * Math.PI / 180);
-    var steps = Math.max(1, Math.ceil(Math.abs(k) / maxK));
-    var skewDeg = -Math.atan(k / steps) * 180 / Math.PI;
-    var parade = layer.property("ADBE Effect Parade");
-    for (var i = 0; i < steps; i++) {
-      var fx = parade.addProperty("ADBE Geometry2");
-      fx.name = steps === 1 ? "Figma 倾斜" : ("Figma 倾斜 " + (i + 1));
-      fx.property("ADBE Geometry2-0001").setValue([px, py]);
-      fx.property("ADBE Geometry2-0002").setValue([px, py]);
-      fx.property("ADBE Geometry2-0005").setValue(skewDeg);
-      fx.property("ADBE Geometry2-0006").setValue(90);
-    }
+  function attachSkewNull(comp, layer, posX, posY, a, b, c, d, scaleDiv) {
+    var dec = decomposeAffine(a, b, c, d);
+    var div = scaleDiv || 1;
+    var skewNull = comp.layers.addNull();
+    skewNull.name = layer.name + " 倾斜";
+    skewNull.enabled = false;
+    var stg = skewNull.property("ADBE Transform Group");
+    stg.property("ADBE Anchor Point").setValue([0, 0, 0]);
+    stg.property("ADBE Position").setValue([posX, posY, 0]);
+    stg.property("ADBE Scale").setValue([(dec.sx / div) * 100, (dec.sy / div) * 100, 100]);
+    try { stg.property("ADBE Rotate Z").setValue(dec.rotOuter); } catch (ero) {}
+    skewNull.moveAfter(layer);
+    layer.parent = skewNull;
+    var ltg = layer.property("ADBE Transform Group");
+    ltg.property("ADBE Position").setValue([0, 0, 0]);
+    ltg.property("ADBE Scale").setValue([100, 100, 100]);
+    try { ltg.property("ADBE Rotate Z").setValue(dec.rotInner); } catch (eri) {}
+    return skewNull;
   }
 
   function addParametricMatte(comp, targetLyr, name, matte, fw, fh, cx, cy, rot, flipY) {
@@ -2106,6 +2142,7 @@ var AEShapeBuilder = (function () {
   }
 
   function createImageFootage(comp, im, folder, gradeSource) {
+    _lastImageSkewNull = null;
     // ExtendScript decodes URI escapes even when given a filesystem path.
     var f = new File(File.encode(folder + "/" + im.file));
     if (!f.exists) throw new Error("IMG missing " + im.file);
@@ -2135,12 +2172,10 @@ var AEShapeBuilder = (function () {
     var sc = im.rasterScale ? 1 / im.rasterScale : (im.scaleMode === 'FIT') ? Math.min(sx, sy) : Math.max(sx, sy);
 
     // Skewed node (without custom CROP imageMatrix): put the upright unskewed image (+ upright
-    // matte only when actually needed) inside a precomp, and skew the outer precomp layer.
+    // matte only when actually needed) inside a tight precomp, and skew the outer precomp via Null.
     if (im.nodeMatrix && im.nodeMatrix.length === 6 && !im.imageMatrix && !im.rasterScale) {
       var nm = im.nodeMatrix;
-      var decN = decomposeShear(nm[0], nm[1], nm[2], nm[3]);
-      var innerW = Math.max(4, Math.ceil(fw + Math.abs(decN.k) * fh) + 4);
-      var innerH = Math.max(4, Math.ceil(fh) + 4);
+      var innerW = Math.max(4, Math.ceil(fw)), innerH = Math.max(4, Math.ceil(fh));
       var icx = innerW / 2, icy = innerH / 2;
       var innerName = im.singleLayer ? (im.name || "Image") : ((im.name || "Image") + " 原图");
       var innerComp = app.project.items.addComp(innerName, innerW, innerH, 1, comp.duration, comp.frameRate);
@@ -2157,32 +2192,30 @@ var AEShapeBuilder = (function () {
       if (im.matte) addParametricMatte(innerComp, innerLyr, im.name || "Image", im.matte, fw, fh, icx, icy, 0, false);
 
       var outerLyr = comp.layers.add(innerComp);
-      if (im.singleLayer) { try { outerLyr.label = 2; } catch (ell) {} }
       if (gradeSource) outerLyr = copyGradeControlsToPlacement(outerLyr, gradeSource);
+      if (im.singleLayer) { try { outerLyr.label = 2; } catch (ell) {} }
       outerLyr.name = im.name || "Image";
       var otg = outerLyr.property("ADBE Transform Group");
       var nodeCx = nm[4] + (nm[0] * fw + nm[2] * fh) / 2;
       var nodeCy = nm[5] + (nm[1] * fw + nm[3] * fh) / 2;
       otg.property("ADBE Anchor Point").setValue([icx, icy, 0]);
-      otg.property("ADBE Position").setValue([nodeCx, nodeCy, 0]);
-      otg.property("ADBE Scale").setValue([decN.sx * 100, decN.sy * 100, 100]);
-      try { otg.property("ADBE Rotate Z").setValue(decN.rot); } catch (ern) {}
       if (im.opacity != null && im.opacity < 1) otg.property("ADBE Opacity").setValue(im.opacity * 100);
-      addSkewEffect(outerLyr, icx, icy, decN.k);
+      _lastImageSkewNull = attachSkewNull(comp, outerLyr, nodeCx, nodeCy, nm[0], nm[1], nm[2], nm[3], 1);
       if (gradeSource) bindImageGradeControls(outerLyr, im.imageFilters);
       return outerLyr;
     }
 
-    var lyr, tg;
+    var lyr, tg, cropSkewNull = null;
     var cropDec = null;
     if (im.imageMatrix && im.imageMatrix.length === 6) {
       var m = im.imageMatrix;
-      cropDec = decomposeShear(m[0] / nw, m[1] / nw, m[2] / nh, m[3] / nh);
+      cropDec = decomposeAffine(m[0] / nw, m[1] / nw, m[2] / nh, m[3] / nh);
     }
     if (cropDec && cropDec.hasSkew) {
-      var innerScale = Math.min(1, 4096 / Math.max(nw + Math.abs(cropDec.k) * nh, nh, 1));
-      var cW = Math.max(4, Math.ceil((nw + Math.abs(cropDec.k) * nh) * innerScale) + 4);
-      var cH = Math.max(4, Math.ceil(nh * innerScale) + 4);
+      var m0 = im.imageMatrix;
+      var innerScale = Math.min(1, 4096 / Math.max(nw, nh, 1));
+      var cW = Math.max(4, Math.ceil(nw * innerScale));
+      var cH = Math.max(4, Math.ceil(nh * innerScale));
       var ccx = cW / 2, ccy = cH / 2;
       var upComp = app.project.items.addComp((im.name || "Image") + " 原图", cW, cH, 1, comp.duration, comp.frameRate);
       try { if (comp.parentFolder) upComp.parentFolder = comp.parentFolder; } catch (efp2) {}
@@ -2199,11 +2232,9 @@ var AEShapeBuilder = (function () {
       lyr.name = im.name || "Image";
       tg = lyr.property("ADBE Transform Group");
       tg.property("ADBE Anchor Point").setValue([ccx, ccy, 0]);
-      tg.property("ADBE Position").setValue([im.imageMatrix[4] + (im.imageMatrix[0] + im.imageMatrix[2]) / 2,
-                                            im.imageMatrix[5] + (im.imageMatrix[1] + im.imageMatrix[3]) / 2, 0]);
-      tg.property("ADBE Scale").setValue([(cropDec.sx / innerScale) * 100, (cropDec.sy / innerScale) * 100, 100]);
-      try { tg.property("ADBE Rotate Z").setValue(cropDec.rot); } catch (erc) {}
-      addSkewEffect(lyr, ccx, ccy, cropDec.k);
+      cropSkewNull = attachSkewNull(comp, lyr,
+        m0[4] + (m0[0] + m0[2]) / 2, m0[5] + (m0[1] + m0[3]) / 2,
+        m0[0] / nw, m0[1] / nw, m0[2] / nh, m0[3] / nh, innerScale);
     } else {
       lyr = comp.layers.add(item);
       if (gradeSource) lyr = copyGradeControlsToPlacement(lyr, gradeSource);
@@ -2214,10 +2245,11 @@ var AEShapeBuilder = (function () {
       tg.property("ADBE Scale").setValue([sc * 100, (im.flipY ? -sc : sc) * 100, 100]);
       if (im.rotation) { try { tg.property("ADBE Rotate Z").setValue(im.rotation); } catch (er) {} }
       if (cropDec) {
-        tg.property("ADBE Scale").setValue([cropDec.sx * 100, cropDec.sy * 100, 100]);
-        try { tg.property("ADBE Rotate Z").setValue(cropDec.rot); } catch (er1) {}
-        tg.property("ADBE Position").setValue([im.imageMatrix[4] + (im.imageMatrix[0] + im.imageMatrix[2]) / 2,
-                                              im.imageMatrix[5] + (im.imageMatrix[1] + im.imageMatrix[3]) / 2, 0]);
+        var m1 = im.imageMatrix;
+        var sx2 = cropDec.len1, sy2 = cropDec.det / sx2;
+        tg.property("ADBE Scale").setValue([sx2 * 100, sy2 * 100, 100]);
+        try { tg.property("ADBE Rotate Z").setValue(Math.atan2(m1[1] / nw, m1[0] / nw) * 180 / Math.PI); } catch (er1) {}
+        tg.property("ADBE Position").setValue([m1[4] + (m1[0] + m1[2]) / 2, m1[5] + (m1[1] + m1[3]) / 2, 0]);
       }
     }
     if (im.opacity != null && im.opacity < 1) tg.property("ADBE Opacity").setValue(im.opacity * 100);
@@ -2248,11 +2280,12 @@ var AEShapeBuilder = (function () {
     }
     // Two different masks cannot share one AE track-matte slot. More importantly, a crop
     // matte must never be separated from its footage by a later group precompose. Pack the
-    // pair into its own small comp immediately; the Figma mask (if any) can then be applied
-    // to this precomp on the outside.
+    // pair (and any skew parent null) into its own small comp immediately; the Figma mask
+    // (if any) can then be applied to this precomp on the outside.
     if (mt) {
       try {
         var cropIndices = [mt.index, lyr.index];
+        if (cropSkewNull) cropIndices.push(cropSkewNull.index);
         cropIndices.sort(function (x, y) { return x - y; });
         var cropComp = comp.layers.precompose(cropIndices, (im.name || "Image") + " crop", true);
         if (gradeSource) {
@@ -2271,8 +2304,10 @@ var AEShapeBuilder = (function () {
         lyr = gradeSource ? copyGradeControlsToPlacement(cropLayer, gradeSource) : cropLayer;
         lyr.name = im.name || "Image";
         mt = null;
+        cropSkewNull = null;
       } catch (eipc) { throw new Error("IMG crop precomp: " + String(eipc)); }
     }
+    _lastImageSkewNull = cropSkewNull;
     if (gradeSource) bindImageGradeControls(lyr, im.imageFilters);
     return lyr;
   }
@@ -2404,6 +2439,8 @@ var AEShapeBuilder = (function () {
           if (im.maskSource) { made++; continue; }
           if (im.gradeComp && !gradeSources[im.gradeComp]) throw Error("找不到图片调色合成");
           var lyr = createImageFootage(comp, im, folder, im.gradeComp && gradeSources[im.gradeComp]);
+          var imgSkewNull = _lastImageSkewNull;
+          _lastImageSkewNull = null;
           // References stay outside the artwork hierarchy and never consume image slots.
           if (im.reference) {
             lyr.enabled = false; lyr.moveToBeginning(); _referenceLayers.push(lyr);
@@ -2440,15 +2477,16 @@ var AEShapeBuilder = (function () {
           applyBlend(lyr, im.blend);
           // A Figma mask mattes footage directly; the crop+mask case was nested just above.
           var nodeMatte = null;
-          if (im.maskId && !mt) nodeMatte = applyNodeMask(lyr, { maskId: im.maskId, name: im.name });
+          if (im.maskId && !mt) nodeMatte = applyNodeMask(lyr, { maskId: im.maskId, name: im.name, path: im.path, z: imz, external: im.external });
           else if (im.maskId && mt) _diag.push("IMG mask+crop nesting failed " + (im.name || ""));
           // Fall back to the slot's paint index: the placeholder sat in the right place already.
           var imz = (im.z != null) ? im.z : (slotZ != null ? slotZ : 0);
           if (mt) _mattePairs.push({ lyr: lyr, mt: mt });
-          trackLayer(lyr, im.path, imz, nodeMatte || mt, false, im.external);
+          trackLayer(lyr, im.path, imz, nodeMatte || mt, false, im.external, imgSkewNull);
           queueBackgroundBlur(lyr, im);
           if (mt) trackLayer(mt, im.path, im.z, null, true);   // rides with its footage
           if (nodeMatte) trackLayer(nodeMatte, im.path, imz, null, true);
+          if (imgSkewNull) trackLayer(imgSkewNull, im.path, imz, null, true, im.external);
           if (im.hidden) { try { lyr.enabled = false; } catch (ehi) {} }
           if (im.imageGradeEffect && im.imageFilters) queueImageGrade(lyr, im, containers);
           made++;

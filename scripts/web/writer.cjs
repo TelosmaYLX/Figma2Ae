@@ -1280,10 +1280,16 @@ function buildWebModel(packet) {
       (item.grad ? fillDecls : decls).push(`-webkit-text-stroke: ${px(sw)} ${sc};`, 'paint-order: stroke fill;');
     }
 
-    const transforms = [];
-    if (item.rotation) transforms.push(`rotate(${num(item.rotation)}deg)`);
-    if (item.skewX) transforms.push(`skewX(${num(item.skewX)}deg)`);
-    if (transforms.length) decls.push(`transform: ${transforms.join(' ')};`);
+    if (item.nodeMatrix && item.nodeMatrix.length === 6) {
+      const [a, b, c, d] = item.nodeMatrix;
+      if (widthSlack) decls.push(`transform-origin: ${px(boxW / 2)} ${px(boxH / 2)};`);
+      decls.push(`transform: matrix(${num(a)}, ${num(b)}, ${num(c)}, ${num(d)}, 0, 0);`);
+    } else {
+      const transforms = [];
+      if (item.rotation) transforms.push(`rotate(${num(item.rotation)}deg)`);
+      if (item.skewX) transforms.push(`skewX(${num(item.skewX)}deg)`);
+      if (transforms.length) decls.push(`transform: ${transforms.join(' ')};`);
+    }
 
     cssRules.push(`/* ${escapeCssComment(pathNames.join(' / '))} */\n#${domId} { ${decls.join(' ')} }`);
 

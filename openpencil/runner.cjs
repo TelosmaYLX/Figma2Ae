@@ -208,10 +208,11 @@ function hydrateDeferredImage(deferred, fetched) {
       meta.matte.kind === 'rect' &&
       !meta.matte.r &&
       natW > 0 &&
-      natH > 0 &&
-      Math.abs(meta.cw - (meta.ch * natW) / natH) < 0.00001
+      natH > 0
     ) {
-      meta.matte = null;
+      const sc = Math.max(meta.cw / natW, meta.ch / natH);
+      const dx = Math.abs(natW * sc - meta.cw), dy = Math.abs(natH * sc - meta.ch);
+      if (dx <= 1.0 && dy <= 1.0 && dx / meta.cw <= 0.02 && dy / meta.ch <= 0.02) meta.matte = null;
     }
   }
   if (deferred.bicubicExport && !(deferred.preserveSource && !deferred.rasterScale)) {

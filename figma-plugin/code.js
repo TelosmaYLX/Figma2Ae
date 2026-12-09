@@ -3147,6 +3147,7 @@ function shiftToOrigin(texts, effects, o) {
     texts[i].x -= o.x; texts[i].y -= o.y;
     if (typeof texts[i].cx === 'number') texts[i].cx -= o.x;
     if (typeof texts[i].cy === 'number') texts[i].cy -= o.y;
+    if (texts[i].nodeMatrix) { texts[i].nodeMatrix[4] -= o.x; texts[i].nodeMatrix[5] -= o.y; }
     if (texts[i].ink) { texts[i].ink.x -= o.x; texts[i].ink.y -= o.y; }
     shiftGrad(texts[i].grad);
     if (texts[i].segs) for (var q = 0; q < texts[i].segs.length; q++) shiftGrad(texts[i].segs[q].grad);
@@ -3396,9 +3397,13 @@ async function shipImages(images, commandId, deferHashImages) {
     if (im.imageFilters) {
       meta.imageFilters = {};
       _imageAdjustmentNames.forEach(function (key) { meta.imageFilters[key] = im.imageFilters[key] || 0; });
-      // A rectangular FILL at the source aspect ratio has no overflow to crop.
+      // A rectangular FILL at the source aspect ratio (within integer rounding) has no overflow to crop.
       if (im.scaleMode === 'FILL' && meta.matte && meta.matte.kind === 'rect' && !meta.matte.r &&
-          natW > 0 && natH > 0 && Math.abs(im.cw - im.ch * natW / natH) < 0.00001) meta.matte = null;
+          natW > 0 && natH > 0) {
+        var gsc = Math.max(im.cw / natW, im.ch / natH);
+        var gdx = Math.abs(natW * gsc - im.cw), gdy = Math.abs(natH * gsc - im.ch);
+        if (gdx <= 1.0 && gdy <= 1.0 && gdx / im.cw <= 0.02 && gdy / im.ch <= 0.02) meta.matte = null;
+      }
     }
     if (_bicubicExport && !(im.preserveSource && !im.rasterScale)) {
       var factor = im.rasterScale ? 0.5 : _rasterScale * (im.scaleMode === 'FIT'
@@ -3683,7 +3688,7 @@ function _inkBounds(n, rootBox) {
       var stroke = _textStroke(n);
       // Layer Styles do not enlarge sourceRectAtTime(). Align the glyphs using
       // their unstroked bounds, rather than moving/scaling them to the outer edge.
-      if (stroke && !_rotOf(n) && !_skewOf(n)) {
+      if (stroke && !_rotOf(n) && !_skewOf(n) && !_nodeHasSkew(n)) {
         var amount = stroke.width * (stroke.align === 'OUTSIDE' ? 1 : stroke.align === 'CENTER' ? 0.5 : 0);
         var matrix = n.absoluteTransform;
         var dx = amount * Math.abs(matrix[0][0]), dy = amount * Math.abs(matrix[1][1]);
@@ -3701,7 +3706,7 @@ function _inkBounds(n, rootBox) {
 // em tall, a wrapped one is at least a line-height more. Rotation inflates the box, so skip it.
 function _rendersMultiline(n, fsz) {
   try {
-    if (_rotOf(n)) return false;
+    if (_rotOf(n) || _nodeHasSkew(n)) return false;
     var rb = n.absoluteRenderBounds;
     return !!(rb && rb.height > fsz * 1.45);
   } catch (e) { return false; }
@@ -3778,11 +3783,16 @@ function collectTexts(root, rootBox, rootId, organize, vectorTexts) {
           var lw = (typeof n.width === 'number' && n.width > 0) ? n.width : b.width;
           var lh = (typeof n.height === 'number' && n.height > 0) ? n.height : b.height;
           var cx = x + b.width / 2, cy = y + b.height / 2;
+          var textNodeMatrix = _nodeHasSkew(n) ? _nodeMatrix(n) : null;
+          if (textNodeMatrix && _matrixIsDegenerate(textNodeMatrix[0], textNodeMatrix[1], textNodeMatrix[2], textNodeMatrix[3])) {
+            throw new Error('存在无效的零面积变形，无法导出');
+          }
           try {
             var tm = n.absoluteTransform;
             if (tm && tm[0] && tm[1]) {
               cx = tm[0][0] * (lw / 2) + tm[0][1] * (lh / 2) + tm[0][2] - rootBox.x;
               cy = tm[1][0] * (lw / 2) + tm[1][1] * (lh / 2) + tm[1][2] - rootBox.y;
+              if (textNodeMatrix) { textNodeMatrix[4] -= rootBox.x; textNodeMatrix[5] -= rootBox.y; }
             }
           } catch (etm) {}
           var align = n.textAlignHorizontal || 'LEFT';
@@ -3820,11 +3830,11 @@ function collectTexts(root, rootBox, rootId, organize, vectorTexts) {
             var rFixed = (n.textAutoResize && n.textAutoResize !== 'WIDTH_AND_HEIGHT');
             var rChars = n.characters || '';
             var rSize = (typeof n.fontSize === 'number') ? n.fontSize : (runs.length ? runs[0].fontSize : 16);
-            var rWraps = /[\n\u2028\u2029]/.test(rChars) || (rChars.length * rSize * 0.52) > (b.width * 1.05) ||
+            var rWraps = /[\n\u2028\u2029]/.test(rChars) || (rChars.length * rSize * 0.52) > ((textNodeMatrix ? lw : b.width) * 1.05) ||
                          _rendersMultiline(n, rSize);
             out.push({ _ownerId: n.id, _node: n, sourceId: _exportSourceIds[n.id] || n.id, runs: true, name: _stripStarPrefix(n.name) || 'Text', opacity: nodeOp, maskId: _maskByNode[n.id] || null, x: x, y: y, w: b.width, h: b.height, lw: lw, lh: lh, cx: cx, cy: cy, align: align, vAlign: vAlign, autoResize: autoResize, truncation: truncation, maxLines: maxLines, decoration: decoration, segs: runs,
                        path: _pathOf(n, rootId), z: _zOf(n), box: !!(rFixed && rWraps), hidden: _hid, blur: _blurOf(n), blend: n.blendMode || 'NORMAL',
-                       rotation: _rotOf(n), skewX: _skewOf(n), stroke: _textStroke(n), fx: _textEffects(n), grad: _gradFill(n), ink: _inkBounds(n, rootBox),
+                       rotation: _rotOf(n), skewX: _skewOf(n), nodeMatrix: textNodeMatrix, stroke: _textStroke(n), fx: _textEffects(n), grad: _gradFill(n), ink: _inkBounds(n, rootBox),
                        leading: _leading(n.lineHeight, rSize), paragraphSpacing: typeof n.paragraphSpacing === 'number' ? n.paragraphSpacing : null,
                        paragraphIndent: typeof n.paragraphIndent === 'number' ? n.paragraphIndent : null });
           } else {
@@ -3845,7 +3855,7 @@ function collectTexts(root, rootBox, rootId, organize, vectorTexts) {
             var estW = (n.characters ? n.characters.length : 0) * fsz * 0.52;
             // Real paragraphs overflow the width by a lot; single-line labels don't. Bias hard
             // toward point text (reliable centring) — mis-boxing a single line slips it on Y.
-            var wraps = /[\n\u2028\u2029]/.test(n.characters || '') || estW > (b.width * 1.05) ||
+            var wraps = /[\n\u2028\u2029]/.test(n.characters || '') || estW > ((textNodeMatrix ? lw : b.width) * 1.05) ||
                         _rendersMultiline(n, fsz);
             var isBox = fixedW && wraps;
             out.push({
@@ -3855,7 +3865,7 @@ function collectTexts(root, rootBox, rootId, organize, vectorTexts) {
               fontSize: fsz, family: fam2, style: sty2,
               color: cc.color, opacity: nodeOp, fillOpacity: cc.opacity, align: align, vAlign: vAlign, autoResize: autoResize, truncation: truncation, maxLines: maxLines, decoration: dec2, box: !!isBox, hidden: _hid, blur: _blurOf(n),
               blend: n.blendMode || 'NORMAL',
-              tracking: _tracking(ls, fsz), rotation: _rotOf(n), skewX: _skewOf(n), stroke: _textStroke(n), fx: _textEffects(n), grad: _gradFill(n), ink: _inkBounds(n, rootBox),
+              tracking: _tracking(ls, fsz), rotation: _rotOf(n), skewX: _skewOf(n), nodeMatrix: textNodeMatrix, stroke: _textStroke(n), fx: _textEffects(n), grad: _gradFill(n), ink: _inkBounds(n, rootBox),
               leading: _leading(n.lineHeight, fsz), paragraphSpacing: typeof n.paragraphSpacing === 'number' ? n.paragraphSpacing : null,
               paragraphIndent: typeof n.paragraphIndent === 'number' ? n.paragraphIndent : null
             });

@@ -519,7 +519,13 @@ class Writer:
         chars = ''.join(s['characters'] for s in segments) if segments else item.get('characters', '')
         if not chars:
             return None
-        layer = context['comp'].add_box_text([item['w'], item['h']], chars) if item.get('box') else context['comp'].add_text(chars)
+        text_skew = self.text_skew_matrix(item)
+        if item.get('box'):
+            box_w = (item.get('lw') or item['w']) if text_skew else item['w']
+            box_h = (item.get('lh') or item['h']) if text_skew else item['h']
+            layer = context['comp'].add_box_text([box_w, box_h], chars)
+        else:
+            layer = context['comp'].add_text(chars)
         # AE text always rasterizes continuously. py-aep 0.19's text factory omits this
         # read-only flag, making AE report the entire comp as the text's source rectangle.
         layer._ldta.collapse_transformation = True
@@ -553,13 +559,13 @@ class Writer:
             elif item.get('align') == 'RIGHT':
                 x += box['w'] - rect['width']
             y = box['y'] + box['h'] / 2 - rect['top'] - rect['height'] / 2
-            if item.get('rotation'):
+            if item.get('rotation') or text_skew:
                 layer.transform.anchor_point.value = [rect['left'] + rect['width'] / 2, rect['top'] + rect['height'] / 2, 0]
                 x, y = box['x'] + box['w'] / 2, box['y'] + box['h'] / 2
         except NotImplementedError as error:
             self.fail('text-metrics', item, '无法计算文字排版：' + str(error))
         layer.transform.position.value = [x - context['x'], y - context['y'], 0]
-        layer.transform.rotation.value = item.get('rotation', 0)
+        layer.transform.rotation.value = 0 if text_skew else item.get('rotation', 0)
         self.center_anchor(layer, rect)
         # Alpha does not change glyph geometry. Measure before adding text animators,
         # which the library's text-metrics implementation does not model.
@@ -570,13 +576,14 @@ class Writer:
         else:
             self.text_fill_opacity(layer, fills)
             stroke_scale = self.stroke_style(layer, item.get('stroke'))
-        if item.get('skewX'):
-            animator = layer['ADBE Text Properties']['ADBE Text Animators'].add_property('ADBE Text Animator')
-            animator.name = 'Figma skew'
-            animator['ADBE Text Animator Properties'].add_property('ADBE Text Skew').value = item['skewX']
-            animator['ADBE Text Selectors'].add_property('ADBE Text Selector')
         self.counts['texts'] += 1
         layer = self.scale_stroke_layer(layer, stroke_scale)
+        skew_null = None
+        if text_skew:
+            pos = list(layer.transform.position.value)
+            skew_null = self.attach_skew_null(context['comp'], layer, pos[0], pos[1],
+                                              text_skew[0], text_skew[1], text_skew[2], text_skew[3],
+                                              item, scale_div=stroke_scale)
         if item.get('grad'):
             g = item['grad']
             p0 = g.get('p0') or [item['x'] + g['h0']['x'] * item['w'], item['y'] + g['h0']['y'] * item['h']]
@@ -588,6 +595,8 @@ class Writer:
                 'opacity': item.get('opacity', 1), 'blend': item.get('blend', 'NORMAL'), 'hidden': item.get('hidden', False)})
             layer.transform.opacity.value = 100
             self.set_matte(fill, layer, TrackMatteType.ALPHA)
+            if skew_null is not None:
+                skew_null.move_after(fill)
             self.counts['mattes'] += 1
             return fill
         return layer
@@ -637,30 +646,47 @@ class Writer:
         len1, len2 = math.hypot(a, b), math.hypot(c, d)
         return not (len1 > 0 and len2 > 0) or abs(a * c + b * d) > 1e-5 * len1 * len2
 
-    @staticmethod
-    def decompose_shear(a, b, c, d):
-        sx = math.hypot(a, b)
-        det = a * d - b * c
-        sy = det / sx
-        rot = math.degrees(math.atan2(b, a))
-        k = (a * c + b * d) / (sx * sx)
-        return sx, sy, rot, k
+    @classmethod
+    def text_skew_matrix(cls, item):
+        nm = item.get('nodeMatrix')
+        if nm and len(nm) >= 4 and cls.matrix_has_skew(nm):
+            return [nm[0], nm[1], nm[2], nm[3]]
+        skew_x = item.get('skewX')
+        if skew_x:
+            rad = math.radians(item.get('rotation', 0))
+            cs, sn = math.cos(rad), math.sin(rad)
+            k = math.tan(math.radians(skew_x))
+            return [cs, sn, cs * k - sn, sn * k + cs]
+        return None
 
     @staticmethod
-    def add_skew_effect(layer, pivot_x, pivot_y, k):
-        if abs(k) <= 1e-6:
-            return
-        max_k = math.tan(math.radians(65))
-        steps = max(1, math.ceil(abs(k) / max_k))
-        skew_deg = -math.degrees(math.atan(k / steps))
-        parade = layer['ADBE Effect Parade']
-        for i in range(steps):
-            fx = parade.add_property('ADBE Geometry2')
-            fx.name = 'Figma 倾斜' if steps == 1 else f'Figma 倾斜 {i + 1}'
-            fx['ADBE Geometry2-0001'].value = [pivot_x, pivot_y]
-            fx['ADBE Geometry2-0002'].value = [pivot_x, pivot_y]
-            fx['ADBE Geometry2-0005'].value = skew_deg
-            fx['ADBE Geometry2-0006'].value = 90.0
+    def decompose_affine(a, b, c, d):
+        e, f = (a + d) / 2, (a - d) / 2
+        g, h = (b + c) / 2, (b - c) / 2
+        q, r = math.hypot(e, h), math.hypot(f, g)
+        sx, sy = q + r, q - r
+        a1, a2 = math.atan2(h, e), math.atan2(g, f)
+        return sx, sy, math.degrees((a1 + a2) / 2), math.degrees((a1 - a2) / 2)
+
+    def attach_skew_null(self, comp, layer, pos_x, pos_y, a, b, c, d, item, scale_div=1.0):
+        len1, len2 = math.hypot(a, b), math.hypot(c, d)
+        det = a * d - b * c
+        if not (len1 > 1e-8 and len2 > 1e-8) or abs(det) <= 1e-8 * len1 * len2:
+            self.fail('image-transform', item, '变形无效（零面积），无法导出')
+        sx, sy, rot_outer, rot_inner = self.decompose_affine(a, b, c, d)
+        skew_null = comp.add_null()
+        skew_null.name = layer.name + ' 倾斜'
+        skew_null.enabled = False
+        skew_null.transform.anchor_point.value = [0, 0, 0]
+        skew_null.transform.position.value = [pos_x, pos_y, 0]
+        skew_null.transform.scale.value = [(sx / scale_div) * 100, (sy / scale_div) * 100, 100]
+        skew_null.transform.rotation.value = rot_outer
+        skew_null.move_after(layer)
+        layer.parent = skew_null
+        layer.transform.position.value = [0, 0, 0]
+        layer.transform.scale.value = [100, 100, 100]
+        layer.transform.rotation.value = rot_inner
+        return skew_null
 
     @staticmethod
     def is_redundant_matte(item, nw, nh):
@@ -678,7 +704,8 @@ class Writer:
                 return True
             if item.get('scaleMode') == 'FILL':
                 sc = max(width / nw, height / nh)
-                return abs(nw * sc - width) <= 0.05 and abs(nh * sc - height) <= 0.05
+                dx, dy = abs(nw * sc - width), abs(nh * sc - height)
+                return dx <= 1.0 and dy <= 1.0 and dx / width <= 0.02 and dy / height <= 0.02
             return False
         if item.get('imageMatrix'):
             nm = item.get('nodeMatrix')
@@ -691,13 +718,14 @@ class Writer:
             det = nm[0] * nm[3] - nm[1] * nm[2]
             if not det:
                 return False
+            tol = min(0.5, 0.01 * min(width, height))
             im_m = item['imageMatrix']
             for px, py in ((im_m[4], im_m[5]), (im_m[4] + im_m[0], im_m[5] + im_m[1]),
                            (im_m[4] + im_m[2], im_m[5] + im_m[3]), (im_m[4] + im_m[0] + im_m[2], im_m[5] + im_m[1] + im_m[3])):
                 dx, dy = px - nm[4], py - nm[5]
                 lx = (nm[3] * dx - nm[2] * dy) / det
                 ly = (-nm[1] * dx + nm[0] * dy) / det
-                if lx < -0.05 or ly < -0.05 or lx > width + 0.05 or ly > height + 0.05:
+                if lx < -tol or ly < -tol or lx > width + tol or ly > height + tol:
                     return False
             return True
         return False
@@ -793,13 +821,8 @@ class Writer:
         nw, nh = footage.width, footage.height
         width, height = item.get('cw', item['w']), item.get('ch', item['h'])
         nm = item['nodeMatrix']
-        len1, len2 = math.hypot(nm[0], nm[1]), math.hypot(nm[2], nm[3])
-        det = nm[0] * nm[3] - nm[1] * nm[2]
-        if not (len1 > 1e-8 and len2 > 1e-8) or abs(det) <= 1e-8 * len1 * len2:
-            self.fail('image-transform', item, '图片变形无效（零面积），无法导出')
-        sx, sy, rot, k = self.decompose_shear(nm[0], nm[1], nm[2], nm[3])
-        inner_w = max(4, math.ceil(width + abs(k) * height) + 4)
-        inner_h = max(4, math.ceil(height) + 4)
+        inner_w = max(4, math.ceil(width))
+        inner_h = max(4, math.ceil(height))
         icx, icy = inner_w / 2, inner_h / 2
         inner_name = item['name'] if item.get('singleLayer') else item['name'] + ' 原图'
         inner_comp = self.comp(inner_name, inner_w, inner_h, self.precomps)
@@ -835,10 +858,8 @@ class Writer:
         node_cx = nm[4] + (nm[0] * width + nm[2] * height) / 2
         node_cy = nm[5] + (nm[1] * width + nm[3] * height) / 2
         layer.transform.anchor_point.value = [icx, icy, 0]
-        layer.transform.position.value = [node_cx - context['x'], node_cy - context['y'], 0]
-        layer.transform.scale.value = [sx * 100, sy * 100, 100]
-        layer.transform.rotation.value = rot
-        self.add_skew_effect(layer, icx, icy, k)
+        self.attach_skew_null(context['comp'], layer, node_cx - context['x'], node_cy - context['y'],
+                              nm[0], nm[1], nm[2], nm[3], item)
         if filters:
             if self.grade_effect:
                 self.queue_grade(layer, item)
@@ -860,14 +881,9 @@ class Writer:
         if item.get('imageMatrix') and self.matrix_has_skew(item['imageMatrix']):
             m = item['imageMatrix']
             a, b, c, d, e, f = m[0] / nw, m[1] / nw, m[2] / nh, m[3] / nh, m[4], m[5]
-            len1, len2 = math.hypot(a, b), math.hypot(c, d)
-            det = a * d - b * c
-            if not (len1 > 1e-8 and len2 > 1e-8) or abs(det) <= 1e-8 * len1 * len2:
-                self.fail('image-transform', item, '图片变形无效（零面积），无法导出')
-            sx, sy, rot, k = self.decompose_shear(a, b, c, d)
-            inner_scale = min(1.0, 4096.0 / max(nw + abs(k) * nh, nh, 1.0))
-            inner_w = max(4, math.ceil((nw + abs(k) * nh) * inner_scale) + 4)
-            inner_h = max(4, math.ceil(nh * inner_scale) + 4)
+            inner_scale = min(1.0, 4096.0 / max(nw, nh, 1.0))
+            inner_w = max(4, math.ceil(nw * inner_scale))
+            inner_h = max(4, math.ceil(nh * inner_scale))
             icx, icy = inner_w / 2, inner_h / 2
             inner_comp = self.comp(item['name'] + ' 原图', inner_w, inner_h, self.precomps)
             inner = inner_comp.add(source)
@@ -886,11 +902,10 @@ class Writer:
                 bind_grade_controls(layer, filters)
             self.common(layer, item)
             layer.transform.anchor_point.value = [icx, icy, 0]
-            layer.transform.position.value = [e + (a * nw + c * nh) / 2 - context['x'],
-                                              f + (b * nw + d * nh) / 2 - context['y'], 0]
-            layer.transform.scale.value = [(sx / inner_scale) * 100, (sy / inner_scale) * 100, 100]
-            layer.transform.rotation.value = rot
-            self.add_skew_effect(layer, icx, icy, k)
+            self.attach_skew_null(context['comp'], layer,
+                                  e + (a * nw + c * nh) / 2 - context['x'],
+                                  f + (b * nw + d * nh) / 2 - context['y'],
+                                  a, b, c, d, item, scale_div=inner_scale)
             self.counts['precomps'] += 1
         else:
             layer = context['comp'].add(source)

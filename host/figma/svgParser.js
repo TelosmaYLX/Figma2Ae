@@ -1053,13 +1053,13 @@ var SVGParser = (function () {
         (m.radii && (m.radii[0] || m.radii[1] || m.radii[2] || m.radii[3]))) return false;
     var w = im.cw != null ? im.cw : im.w, h = im.ch != null ? im.ch : im.h;
     if (!(nw > 0 && nh > 0 && w > 0 && h > 0)) return false;
+    function fillMatchesBox() {
+      var sc = Math.max(w / nw, h / nh);
+      var dx = Math.abs(nw * sc - w), dy = Math.abs(nh * sc - h);
+      return dx <= 1.0 && dy <= 1.0 && dx / w <= 0.02 && dy / h <= 0.02;
+    }
     if (im.nodeMatrix && !im.imageMatrix) {
-      if (im.scaleMode === 'FIT') return true;
-      if (im.scaleMode === 'FILL') {
-        var sc = Math.max(w / nw, h / nh);
-        return Math.abs(nw * sc - w) <= 0.05 && Math.abs(nh * sc - h) <= 0.05;
-      }
-      return false;
+      return im.scaleMode === 'FIT' || (im.scaleMode === 'FILL' && fillMatchesBox());
     }
     if (im.imageMatrix) {
       var nm = im.nodeMatrix;
@@ -1071,6 +1071,7 @@ var SVGParser = (function () {
       }
       var det = nm[0] * nm[3] - nm[1] * nm[2];
       if (!det) return false;
+      var tol = Math.min(0.5, 0.01 * Math.min(w, h));
       var imM = im.imageMatrix;
       var corners = [
         [imM[4], imM[5]],
@@ -1082,14 +1083,14 @@ var SVGParser = (function () {
         var dx = corners[i][0] - nm[4], dy = corners[i][1] - nm[5];
         var lx = (nm[3] * dx - nm[2] * dy) / det;
         var ly = (-nm[1] * dx + nm[0] * dy) / det;
-        if (lx < -0.05 || ly < -0.05 || lx > w + 0.05 || ly > h + 0.05) return false;
+        if (lx < -tol || ly < -tol || lx > w + tol || ly > h + tol) return false;
       }
       return true;
     }
     if (im.rotation) return false;
     var x = im.cx != null ? im.cx - w / 2 : im.x, y = im.cy != null ? im.cy - h / 2 : im.y;
     return x === Math.floor(x) && y === Math.floor(y) && w === Math.floor(w) && h === Math.floor(h) &&
-      (im.scaleMode === 'FIT' || (im.scaleMode === 'FILL' && w * nh === h * nw));
+      (im.scaleMode === 'FIT' || (im.scaleMode === 'FILL' && fillMatchesBox()));
   }
 
   return { parse: parse, parseColor: parseColor, parseTransform: parseTransform, parsePathData: parsePathData,
