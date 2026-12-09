@@ -363,9 +363,9 @@ async function checkMaskedBlendsAndMinification() {
   assert.ok(aepIdx > 0 && psdIdx > 0 && webIdx > 0);
   assert.ok(aepIdx < psdIdx && psdIdx < webIdx, 'export-psd sits above export-web and below export-aep');
   assert.ok(aepIdx < sendIdx && sendIdx < psdIdx, 'Photoshop send sits beside PSD export');
-  assert.match(uiHtml, /--ps-accent:#0c8ce9;/i, 'PSD/Photoshop accent token uses #0C8CE9');
-  assert.match(uiHtml, /<button id="send-photoshop" class="format-action ps-action"/, 'send-photoshop uses the #0C8CE9 action class');
-  assert.match(uiHtml, /<button id="export-psd" class="format-action ps-action"/, 'export-psd uses the #0C8CE9 action class');
+  assert.match(uiHtml, /--ps-accent:#31a8ff;/i, 'PSD/Photoshop accent token uses #31A8FF');
+  assert.match(uiHtml, /<button id="send-photoshop" class="format-action ps-action"/, 'send-photoshop uses the #31A8FF action class');
+  assert.match(uiHtml, /<button id="export-psd" class="format-action ps-action"/, 'export-psd uses the #31A8FF action class');
   assert.ok(packageFiles.includes('scripts/psd/insert-photoshop.jsx'));
   assert.equal((uiHtml.match(/<script>/g) || []).length, 1);
   assert.equal((uiHtml.match(/<\/script>/g) || []).length, 1);
