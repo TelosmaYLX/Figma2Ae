@@ -108,9 +108,12 @@ async function checkSmartObject(scratch) {
     linkedFiles: [{id, name: 'Art.png', data: png}]})));
   const skewPlan = layout.planLayout(await layout.readLayout(skewFile), null, true);
   assert.strictEqual((await smart.extract(skewFile, skewPlan.smartObjects, () => scratch, {files: []})).job.instances.length, 0);
-  const skewData = await smart.extract(skewFile, skewPlan.smartObjects, () => scratch, {files: []}, skewFile, {preserveSkew: true});
+  const skewData = await smart.extract(skewFile, skewPlan.smartObjects, () => scratch, {files: []}, skewFile, {expandAll: false, preserveSkew: true});
   assert.strictEqual(skewData.job.instances.length, 1);
   assert.ok(skewData.job.instances[0].skew);
+  const plainOnlySkew = await smart.extract(file, plan.smartObjects, () => scratch, {files: []}, file, {expandAll: false, preserveSkew: true});
+  assert.strictEqual(plainOnlySkew.job.instances.length, 0);
+  assert.strictEqual(plainOnlySkew.job.skipped, 0);
   const support = path.join(transfer.directory, '.f2a');
   fs.mkdirSync(support);
   await smart.linkedSources().register(support, {source: file, stamp: smart.stamp(fs.statSync(file)), assets: data.bindings});

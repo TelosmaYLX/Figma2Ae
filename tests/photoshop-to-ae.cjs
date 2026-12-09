@@ -436,6 +436,7 @@ async function checkPanelSend() {
   assert.deepEqual(allRadios.filter(option => option.checked).map(option => option.value), ['new', 'COMP']);
   for (const html of [uxpHtml, cepHtml]) {
     assert.doesNotMatch(html, /link-source|链接原\s*PSD/);
+    assert.doesNotMatch(html, /sub-check/);
     assert.match(html, /id="preserve-smart-skew"/);
     assert.match(html, /保留斜切变换/);
   }
@@ -566,22 +567,19 @@ async function checkPanelSend() {
     selection: [{name: '其他'}, {name: '组', group: true, selected: true}]});
 
   receiver.canPreserveSmartSkew = true;
-  await vm.runInContext('refresh()', context);
-  assert.equal(controls['preserve-smart-skew'].disabled, false, 'skew toggle enables once expand is checked and supported');
   controls['expand-smart-objects'].checked = false;
-  controls['expand-smart-objects'].change?.();
-  assert.equal(controls['preserve-smart-skew'].disabled, true, 'unchecking expand immediately disables skew toggle');
-  controls['expand-smart-objects'].checked = true;
-  controls['expand-smart-objects'].change?.();
-  assert.equal(controls['preserve-smart-skew'].disabled, false);
+  await vm.runInContext('refresh()', context);
+  assert.equal(controls['preserve-smart-skew'].disabled, false, 'skew toggle is independent of expand-smart-objects');
   controls['preserve-smart-skew'].checked = true;
 
   choose(destinations, 'current');
   await controls.send.click();
   assert.equal(sourcePosts.length, 2);
   assert.equal(sourcePosts[1].query.get('compId'), '12');
+  assert.equal(sourcePosts[1].query.has('expandSmartObjects'), false, 'skew-only send omits expandSmartObjects');
   assert.equal(sourcePosts[1].query.get('preserveSkew'), '1');
   assert.equal(controls.result.textContent, '已添加到「当前合成」 · 已展开 7 个智能对象 · 栅格化导入 25 个');
+  controls['expand-smart-objects'].checked = true;
   controls['preserve-smart-skew'].checked = false;
   document.saved = false;
   await controls.send.click();
@@ -612,10 +610,16 @@ async function checkPanelSend() {
   assert.equal(binaryReads, previousReads);
   document.cloudDocument = false;
   document.path = 'C:/Design/大画布 %20.psb';
+  controls['expand-smart-objects'].checked = false;
+  controls['preserve-smart-skew'].checked = true;
   await vm.runInContext('refresh()', context);
   assert.equal(controls['convert-shapes'].disabled, false);
   await controls.send.click();
-  assert.equal(posts.at(-1).get('sourceDocument'), document.path);
+  assert.equal(posts.at(-1).get('sourceDocument'), document.path, 'skew-only staged send includes sourceDocument');
+  assert.equal(posts.at(-1).has('expandSmartObjects'), false);
+  assert.equal(posts.at(-1).get('preserveSkew'), '1');
+  controls['expand-smart-objects'].checked = true;
+  controls['preserve-smart-skew'].checked = false;
 
   document.path = 'C:/Design/原稿.psd';
   document.saved = true;

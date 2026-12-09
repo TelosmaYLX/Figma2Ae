@@ -540,10 +540,16 @@ async function checkSkewedSmartObjects(root) {
     placedLayer: {id: bitmap, type: 'raster', width, height, transform: [10, 240, 100, 245, 120, 310, 5, 300]},
   };
 
+  // 5) Plain upright (unskewed) Smart Object: must NOT be extracted or counted in skipped in skew-only mode!
+  const plainSmart = {
+    name: 'Plain Smart', id: 105, left: 10, top: 280, imageData: pixels,
+    placedLayer: {id: bitmap, type: 'raster', width, height, transform: [10, 280, 106, 280, 106, 344, 10, 344]},
+  };
+
   const docFile = path.join(root, 'skewed-smart.psd');
   const docBytes = Buffer.from(writePsd({
     width: 420, height: 360,
-    children: [skewedRaster, skewedFlippedMasked, skewedPsb, perspective],
+    children: [skewedRaster, skewedFlippedMasked, skewedPsb, perspective, plainSmart],
     linkedFiles: [
       {id: bitmap, name: 'Photo.png', data: srcPng},
       {id: documentId, name: 'SkewText.psb', data: innerPsb},
@@ -552,20 +558,30 @@ async function checkSkewedSmartObjects(root) {
   await fs.writeFile(docFile, docBytes);
 
   const plan = planLayout(await readLayout(docFile), null, true);
-  assert.equal(plan.smartObjects.length, 4);
+  assert.equal(plan.smartObjects.length, 5);
 
-  // With preserveSkew OFF (default): all 4 are skipped (3 skewed + 1 perspective)
+  // With expandAll=true, preserveSkew=false (default): plain extracts, 3 skewed + 1 perspective are skipped
   const offDir = path.join(root, 'skew-off');
   await fs.mkdir(offDir);
   const off = await extract(docFile, plan.smartObjects, () => offDir, {files: []});
-  assert.equal(off.job.instances.length, 0, 'default preserveSkew=false must skip all skewed smart objects');
+  assert.equal(off.job.instances.length, 1, 'default preserveSkew=false expands only plain smart objects');
+  assert.equal(off.job.resources[off.job.instances[0].resource].name, 'Plain Smart');
   assert.equal(off.job.skipped, 4);
 
-  // With preserveSkew ON: all 3 affine skewed smart objects + nested skewed child extract; perspective still skipped!
+  // Independent skew-only mode (expandAll=false, preserveSkew=true): extracts ONLY the 3 affine skewed smart objects,
+  // leaves Plain Smart untouched (NOT counted in skipped!), and still skips perspective (skipped=1)!
+  const skewOnlyDir = path.join(root, 'skew-only');
+  await fs.mkdir(skewOnlyDir);
+  const skewOnly = await extract(docFile, plan.smartObjects, () => skewOnlyDir, {files: []}, docFile, {expandAll: false, preserveSkew: true});
+  assert.equal(skewOnly.job.instances.length, 3, 'skew-only mode extracts only the 3 affine skewed smart objects');
+  assert.ok(skewOnly.job.instances.every(i => i.skew), 'skew-only mode never extracts unskewed smart objects');
+  assert.equal(skewOnly.job.skipped, 1, 'skew-only mode counts only non-affine perspective as skipped, not unskewed plain smart objects');
+
+  // With expandAll=true, preserveSkew=true: plain + all 3 affine skewed smart objects + nested skewed child extract; perspective still skipped!
   const onDir = path.join(root, 'skew-on');
   await fs.mkdir(onDir);
-  const on = await extract(docFile, plan.smartObjects, () => onDir, {files: []}, docFile, {preserveSkew: true});
-  assert.equal(on.job.instances.length, 3, 'preserveSkew=true extracts all 3 affine skewed smart objects');
+  const on = await extract(docFile, plan.smartObjects, () => onDir, {files: []}, docFile, {expandAll: true, preserveSkew: true});
+  assert.equal(on.job.instances.length, 4, 'expandAll+preserveSkew extracts plain + all 3 affine skewed smart objects');
   assert.equal(on.job.skipped, 1, 'perspective trapezoid must remain skipped');
 
   const inst1 = on.job.instances.find(i => on.job.resources[i.resource].name === 'Skew Photo');
@@ -598,6 +614,7 @@ async function checkSkewedSmartObjects(root) {
 
   // Verify AE host/photoshop/smartObjects.jsx + import.jsx appendLayers with mock AE VM
   const smartJsx = await fs.readFile(path.resolve(__dirname, '../host/photoshop/smartObjects.jsx'), 'utf8');
+  assert.ok(!/[^\x00-\x7f]/.test(smartJsx), 'host/photoshop/smartObjects.jsx must stay pure ASCII to prevent ExtendScript mojibake');
   const importJsx = await fs.readFile(path.resolve(__dirname, '../host/photoshop/import.jsx'), 'utf8');
   let nextId = 1;
   const projectItems = [];
@@ -651,10 +668,15 @@ async function checkSkewedSmartObjects(root) {
         anchorPoint: mkProp([0, 0]), position: mkProp([0, 0]), scale: mkProp([100, 100]), rotation: mkProp(0),
         property(k) { if (k === 'ADBE Mask Parade') return maskParade; return null; },
         replaceSource(newSrc) { this.source = newSrc; },
+        moveBefore(other) {
+          const i = comp._layers.indexOf(this); if (i >= 0) comp._layers.splice(i, 1);
+          comp._layers.splice(comp._layers.indexOf(other), 0, this);
+        },
         moveAfter(other) {
           const i = comp._layers.indexOf(this); if (i >= 0) comp._layers.splice(i, 1);
           comp._layers.splice(comp._layers.indexOf(other) + 1, 0, this);
         },
+        setTrackMatte(matte, type) { this.hasTrackMatte = !!matte; this.trackMatteLayer = matte || null; this.trackMatteType = type; },
         setParentWithJump(p) { this.parent = p; },
         copyToComp(dest) {
           const c = dest._makeLayer(this.source);
@@ -686,7 +708,7 @@ async function checkSkewedSmartObjects(root) {
   const destComp = new CompItem('Active Target', 420, 360, rootFolder);
   projectItems.push(sourceComp, destComp);
   // Build native PSD placeholder layers in PSD paint order (bottom to top so top is index 1)
-  for (const [nm, w, h] of [['Skew Photo', w1, h1], ['Skew Flip Mask', 10, 10], ['Skew Text Comp', 10, 10], ['Perspective', 10, 10]]) {
+  for (const [nm, w, h] of [['Skew Photo', w1, h1], ['Skew Flip Mask', 10, 10], ['Skew Text Comp', 10, 10], ['Perspective', 10, 10], ['Plain Smart', 10, 10]]) {
     const f = new FootageItem(nm, w, h, rootFolder);
     projectItems.push(f);
     const l = sourceComp.layers.add(f);
@@ -710,6 +732,22 @@ async function checkSkewedSmartObjects(root) {
     File: Object.assign(function File(p) { this.fsName = p; this.exists = true; }, {encode: s => s}),
     ImportOptions: function ImportOptions(f) { this.file = f; this.canImportAs = () => true; },
     isValid: x => !!x,
+    // Simulate F2APhotoshopLayout inserting a group track matte between capture() and smartObjects.apply()
+    F2APhotoshopLayout: {
+      prepare() { return {}; },
+      capture() {},
+      apply(comp) {
+        const target = comp._layers.find(l => l.name === 'Skew Flip Mask');
+        const mf = new FootageItem('Group Matte', 10, 10, rootFolder);
+        projectItems.push(mf);
+        const ml = comp.layers.add(mf);
+        ml.name = 'Group Matte';
+        ml.enabled = false;
+        ml.moveBefore(target);
+        target.setTrackMatte(ml, 'ALPHA');
+        return 1;
+      },
+    },
     app: {
       beginUndoGroup() {}, endUndoGroup() {},
       project: {
@@ -738,51 +776,63 @@ async function checkSkewedSmartObjects(root) {
   vm.runInContext(smartJsx, aeSandbox);
   vm.runInContext(importJsx, aeSandbox);
 
-  // Run full F2APhotoshop.receive into active destComp (exercises capture + apply + appendLayers copyToComp + setParentWithJump!)
+  // Run full F2APhotoshop.receive into active destComp using skew-only job (exercises capture + layout matte + apply + appendLayers!)
   const reply = aeSandbox.F2APhotoshop.receive({
     projectFile: '', importAs: 'COMP_CROPPED_LAYERS', compId: destComp.id,
-    file: docFile, smartObjects: on.job,
+    file: docFile, layout: {stacks: [], masks: []}, smartObjects: skewOnly.job,
   });
   const fields = reply.split('\t');
   assert.equal(fields[0], 'ok', 'AE receive with skewed smart objects must succeed: ' + reply);
   assert.equal(Number(fields[6]), 4, '3 outer skewed + 1 nested skewed = 4 expanded');
   assert.equal(Number(fields[7]), 1, 'perspective layer remains 1 skipped');
 
-  // Verify destination active comp layers:
+  // Verify destination active comp layers (Null sits ABOVE layer, or ABOVE adjacent matte):
   const photoLyr = destComp._layers.find(l => l.name === 'Skew Photo');
   assert.ok(photoLyr && photoLyr.source instanceof CompItem && photoLyr.source.name === 'Skew Photo 原图',
     'Skewed raster Smart Object must wrap unskewed footage in upright 原图 precomp');
   assert.equal(photoLyr.source._layers[0].rotation.value, 0, 'Inner raster footage must be upright 0 deg');
   assert.ok(photoLyr.parent && photoLyr.parent.nullLayer && !photoLyr.parent.enabled && photoLyr.parent.name === 'Skew Photo 倾斜',
     'Skewed raster precomp layer must parent to disabled 倾斜 Null in destination comp');
-  assert.equal(photoLyr.parent.index, photoLyr.index + 1, 'Null sits directly after layer');
+  assert.equal(photoLyr.parent.index, photoLyr.index - 1, 'Null sits directly above unmatted layer');
   assert.deepEqual(Array.from(photoLyr.position.value), [0, 0], 'Child local position stays [0,0] after appendLayers');
   assert.deepEqual(Array.from(photoLyr.scale.value), [100, 100], 'Child local scale stays [100,100] after appendLayers');
   const photoGot = composeNullSkew(photoLyr.parent.rotation.value, photoLyr.parent.scale.value, photoLyr.rotation.value);
   for (let k = 0; k < 4; k++) close(photoGot[k], [a1, b1, c1, d1][k], 1e-4, `AE dest Skew Photo M[${k}]`);
 
   const maskLyr = destComp._layers.find(l => l.name === 'Skew Flip Mask');
-  assert.ok(maskLyr, 'Skew Flip Mask layer missing');
+  const matteLyr = destComp._layers.find(l => l.name === 'Group Matte');
+  assert.ok(maskLyr && matteLyr, 'Skew Flip Mask and its track matte missing');
   assert.ok(maskLyr.parent && maskLyr.parent.nullLayer, 'Skew Flip Mask must parent to skew Null');
+  assert.equal(matteLyr.index, maskLyr.index - 1, 'Track matte stays directly above Skew Flip Mask');
+  assert.equal(maskLyr.parent.index, matteLyr.index - 1, 'Skew Null sits directly above the adjacent track matte');
   assert.equal(maskLyr.property('ADBE Mask Parade').numProperties, 1, 'Skew Flip Mask keeps its affine-mapped vector mask');
 
   const psbLyr = destComp._layers.find(l => l.name === 'Skew Text Comp');
   assert.ok(psbLyr && psbLyr.source instanceof CompItem && psbLyr.source.name === 'Skew Text Comp',
     'Skewed .psb Smart Object reuses its upright .psb CompItem directly without double-nesting');
   assert.ok(psbLyr.parent && psbLyr.parent.nullLayer && !psbLyr.parent.enabled && psbLyr.parent.name === 'Skew Text Comp 倾斜');
+  assert.equal(psbLyr.parent.index, psbLyr.index - 1, 'Skew Null sits directly above Skew Text Comp');
   const nestedLyr = psbLyr.source._layers.find(l => l.name === 'Nested Skew');
   assert.ok(nestedLyr && nestedLyr.source instanceof CompItem && nestedLyr.source.name === 'Nested Skew 原图',
     'Nested skewed raster inside .psb also gets upright precomp + skew Null');
   assert.ok(nestedLyr.parent && nestedLyr.parent.nullLayer && nestedLyr.parent.name === 'Nested Skew 倾斜');
+  assert.equal(nestedLyr.parent.index, nestedLyr.index - 1, 'Nested skew Null sits directly above Nested Skew');
 
-  // Verify HTTP bridge respects preserveSkew=1 vs omitted
-  let lastJob;
+  // Plain Smart was NOT touched in skew-only mode (remains native FootageItem without Null parent)
+  const plainLyr = destComp._layers.find(l => l.name === 'Plain Smart');
+  assert.ok(plainLyr && plainLyr.source instanceof FootageItem && !plainLyr.parent,
+    'Unskewed Smart Object stays native in skew-only mode');
+
+  // Verify HTTP bridge respects expandSmartObjects=1 and preserveSkew=1 independently + loads scripts as UTF-8
+  let lastJob, lastScript;
   const srv = http.createServer(create({
     extension: path.join(__dirname, '..'), imageFolder: () => root, literal: JSON.stringify,
     evaluate(script, done) {
       if (script.endsWith('F2APhotoshop.target()')) return done('target\t1\tMain\t');
+      lastScript = script;
       lastJob = JSON.parse(script.split('F2APhotoshop.receive(').pop().slice(0, -1));
-      done(['ok', 'Main', 'layers', 4, 0, 0, lastJob.smartObjects.instances.length, lastJob.smartObjects.skipped, ''].join('\t'));
+      const sm = lastJob.smartObjects;
+      done(['ok', 'Main', 'layers', 5, 0, 0, sm ? sm.instances.length : 0, sm ? sm.skipped : 0, ''].join('\t'));
     },
   }));
   srv.listen(0, '127.0.0.1');
@@ -791,15 +841,38 @@ async function checkSkewedSmartObjects(root) {
     const base = 'http://127.0.0.1:' + srv.address().port + '/photoshop', headers = {'X-F2A-Photoshop': '1'};
     const tgt = await (await fetch(base + '/target', {headers})).json();
     assert.equal(tgt.canPreserveSmartSkew, true, 'Bridge target must advertise canPreserveSmartSkew');
+
+    // 1) expandSmartObjects=1 only: expands Plain Smart, skips skewed ones
     await fetch(base + '/import?target=' + tgt.token + '&expandSmartObjects=1', {
       method: 'POST', headers: {...headers, 'Content-Type': 'application/octet-stream'}, body: docBytes,
     });
-    assert.equal(lastJob.smartObjects.instances.length, 0, 'Bridge without preserveSkew=1 skips skewed smart objects');
+    assert.ok(lastScript.includes('f.encoding="UTF-8"') && !lastScript.includes('$.evalFile'),
+      'Bridge must load JSX with explicit UTF-8 encoding instead of $.evalFile');
+    assert.equal(lastJob.smartObjects.instances.length, 1, 'Bridge without preserveSkew=1 expands only plain smart objects');
+
+    // 2) preserveSkew=1 ONLY (independent of expandSmartObjects!): expands only the 3 affine skewed smart objects
+    await fetch(base + '/import?target=' + tgt.token + '&preserveSkew=1', {
+      method: 'POST', headers: {...headers, 'Content-Type': 'application/octet-stream'}, body: docBytes,
+    });
+    assert.equal(lastJob.smartObjects.instances.length, 3, 'Independent preserveSkew=1 expands only the 3 affine skewed smart objects');
+    assert.ok(lastJob.smartObjects.instances.every(i => i.skew), 'Independent preserveSkew=1 emits only skewed placements');
+    assert.equal(lastJob.smartObjects.skipped, 1, 'Independent preserveSkew=1 skips only perspective, not plain smart objects');
+
+    // 3) Both expandSmartObjects=1 and preserveSkew=1: expands plain + 3 affine skewed
     await fetch(base + '/import?target=' + tgt.token + '&expandSmartObjects=1&preserveSkew=1', {
       method: 'POST', headers: {...headers, 'Content-Type': 'application/octet-stream'}, body: docBytes,
     });
-    assert.equal(lastJob.smartObjects.instances.length, 3, 'Bridge with preserveSkew=1 expands all 3 affine skewed smart objects');
-    assert.ok(lastJob.smartObjects.instances.every(i => i.skew), 'Each skewed placement carries SVD skew payload');
+    assert.equal(lastJob.smartObjects.instances.length, 4, 'Bridge with both options expands plain + 3 skewed smart objects');
+
+    // 4) preserveSkew=1 ONLY on a PSD with ONLY plain smart objects: omits job.smartObjects completely
+    const plainOnlyBytes = Buffer.from(writePsd({
+      width: 120, height: 120, children: [plainSmart],
+      linkedFiles: [{id: bitmap, name: 'Photo.png', data: srcPng}],
+    }));
+    await fetch(base + '/import?target=' + tgt.token + '&preserveSkew=1', {
+      method: 'POST', headers: {...headers, 'Content-Type': 'application/octet-stream'}, body: plainOnlyBytes,
+    });
+    assert.equal(lastJob.smartObjects, undefined, 'preserveSkew=1 on PSD without skewed smart objects omits job.smartObjects');
   } finally { srv.close(); }
 }
 

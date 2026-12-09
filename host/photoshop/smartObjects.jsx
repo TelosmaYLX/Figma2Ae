@@ -45,7 +45,7 @@ var F2APhotoshopSmartObjects = (function () {
             if (source instanceof CompItem) return source;
             if (uprightComps.hasOwnProperty(index)) return uprightComps[index];
             var asset = resources[index];
-            var uc = app.project.items.addComp(asset.name + ' 原图', source.width, source.height, 1,
+            var uc = app.project.items.addComp(asset.name + ' \u539f\u56fe', source.width, source.height, 1,
                 hostComp.duration, hostComp.frameRate);
             uc.parentFolder = source.parentFolder;
             var inner = uc.layers.add(source);
@@ -77,14 +77,22 @@ var F2APhotoshopSmartObjects = (function () {
                     var ownerComp = layer.containingComp;
                     var existingParent = layer.parent;
                     var skewNull = ownerComp.layers.addNull();
-                    skewNull.name = layer.name + ' 倾斜';
+                    skewNull.name = layer.name + ' \u503e\u659c';
                     skewNull.enabled = false;
                     skewNull.outPoint = end;
                     skewNull.anchorPoint.setValue([0, 0]);
                     skewNull.position.setValue([spec.position[0] - offset[0], spec.position[1] - offset[1]]);
                     skewNull.scale.setValue(spec.skew.scale);
                     skewNull.rotation.setValue(spec.skew.rotation);
-                    skewNull.moveAfter(layer);
+                    var anchorLayer = layer;
+                    if (layer.hasTrackMatte) {
+                        if (layer.trackMatteLayer && layer.trackMatteLayer.index === layer.index - 1) {
+                            anchorLayer = layer.trackMatteLayer;
+                        } else if (typeof layer.setTrackMatte !== 'function' && layer.index > 1) {
+                            anchorLayer = ownerComp.layer(layer.index - 1);
+                        }
+                    }
+                    if (skewNull.index !== anchorLayer.index - 1) skewNull.moveBefore(anchorLayer);
                     if (existingParent) skewNull.parent = existingParent;
                     layer.parent = skewNull;
                     layer.position.setValue([0, 0]);
@@ -142,12 +150,12 @@ var F2APhotoshopSmartObjects = (function () {
 
     function directories(projectFile) {
         var project = app.project, seen = {}, paths = ['folders'];
-        if (!project || (project.file ? project.file.fsName : '') !== projectFile) return 'error\t' + encodeURIComponent('AE 项目已切换。');
+        if (!project || (project.file ? project.file.fsName : '') !== projectFile) return 'error\t' + encodeURIComponent('AE \u9879\u76ee\u5df2\u5207\u6362\u3002');
         for (var i = 1; i <= project.numItems; i++) {
             var item = project.item(i);
             if (!(item instanceof FootageItem) || !item.file) continue;
             var dir = item.file.parent;
-            if ((/_智能对象组$/.test(dir.displayName) || dir.displayName === 'Smart Objects') && !seen[dir.fsName]) {
+            if ((/_\u667a\u80fd\u5bf9\u8c61\u7ec4$/.test(dir.displayName) || dir.displayName === 'Smart Objects') && !seen[dir.fsName]) {
                 paths.push(encodeURIComponent(dir.fsName));
                 seen[dir.fsName] = true;
             }
@@ -156,7 +164,7 @@ var F2APhotoshopSmartObjects = (function () {
     }
     function reload(projectFile, files) {
         var project = app.project, paths = {};
-        if (!project || (project.file ? project.file.fsName : '') !== projectFile) return 'error\t' + encodeURIComponent('AE 项目已切换。');
+        if (!project || (project.file ? project.file.fsName : '') !== projectFile) return 'error\t' + encodeURIComponent('AE \u9879\u76ee\u5df2\u5207\u6362\u3002');
         for (var i = 0; i < files.length; i++) paths[new File(File.encode(files[i].replace(/\\/g, '/'))).fsName] = true;
         for (var j = 1; j <= project.numItems; j++) {
             var item = project.item(j);

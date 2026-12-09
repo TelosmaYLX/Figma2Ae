@@ -89,7 +89,7 @@ function create(options) {
     return path.join(base, 'Photoshop');
   }
   function loadScript(file) {
-    return '$.evalFile(new File(' + options.literal(path.join(options.extension, file).replace(/\\/g, '/')) + ')); ';
+    return '__F2A_SCRIPT_FILE=' + options.literal(path.join(options.extension, file).replace(/\\/g, '/')) + '; try{eval((function(f){f.encoding="UTF-8";if(!f.open("r"))throw Error("Cannot read "+f.fsName);var s;try{s=f.read();}finally{f.close();}return s;})(new File(File.encode(__F2A_SCRIPT_FILE))));}finally{__F2A_SCRIPT_FILE="";} ';
   }
   var host = loadScript('host/photoshop/import.jsx');
   var shapes = 'if (typeof AEShapeBuilder === "undefined" || !AEShapeBuilder.addShapeGroup) {' +
@@ -141,7 +141,8 @@ function create(options) {
     if (IMPORT_MODES.indexOf(importAs) === -1 || (linked && importAs === 'FOOTAGE')) throw new Error('PSD 导入方式无效。');
     var convertShapes = !linked && importAs !== 'FOOTAGE' && url.searchParams.get('convertShapes') === '1';
     var expandSmart = importAs !== 'FOOTAGE' && url.searchParams.get('expandSmartObjects') === '1';
-    var preserveSkew = expandSmart && url.searchParams.get('preserveSkew') === '1';
+    var preserveSkew = importAs !== 'FOOTAGE' && url.searchParams.get('preserveSkew') === '1';
+    var extractSmart = expandSmart || preserveSkew;
     var groupMaskTag = !linked && importAs !== 'FOOTAGE' && url.searchParams.get('groupMaskTag');
     if (groupMaskTag && !/^F2A_Mask_[1-9][0-9]{0,5}_[a-z0-9]{1,40}$/.test(groupMaskTag)) {
       throw new Error('Photoshop 组蒙版数据无效。');
@@ -165,7 +166,7 @@ function create(options) {
         throw new Error('AE 当前合成已切换，请重新发送。');
       }
       var source = sourceKind && await readSource(req, linked);
-      var documentPath = expandSmart && (linked ? source.file : url.searchParams.get('sourceDocument'));
+      var documentPath = extractSmart && (linked ? source.file : url.searchParams.get('sourceDocument'));
       if (documentPath && !linked && (!localPath(documentPath) || !/\.ps[db]$/i.test(documentPath) ||
           !(await fsp.stat(documentPath)).isFile())) throw new Error('源 Photoshop 文档路径无效。');
       async function ensureDirectory(folder) {
@@ -224,12 +225,13 @@ function create(options) {
       if (groupMaskTag) job.groupMaskTag = groupMaskTag;
       if (importAs !== 'FOOTAGE') {
         var layout = await photoshopLayout.readLayout(job.file, linked && destination.canRelinkLayers);
-        var plan = layout && photoshopLayout.planLayout(layout, job.selection, expandSmart);
+        var plan = layout && photoshopLayout.planLayout(layout, job.selection, extractSmart);
         if (plan && plan.smartObjects.length) {
           sourceStamp = linked && smartObjects.stamp(await fsp.stat(job.file));
           extracted = await smartObjects.extract(job.file, plan.smartObjects, smartDirectory, transfer,
-            documentPath || job.file, {preserveSkew: preserveSkew});
-          job.smartObjects = extracted.job;
+            documentPath || job.file, {expandAll: expandSmart, preserveSkew: preserveSkew});
+          if (extracted.job.instances.length || extracted.job.skipped) job.smartObjects = extracted.job;
+          else extracted = null;
         }
         if (plan && plan.selection) job.selection = plan.selection;
         if (plan && (plan.stacks.length || plan.masks.length || plan.ranges.length)) {

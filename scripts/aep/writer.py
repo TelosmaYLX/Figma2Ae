@@ -754,7 +754,7 @@ class Writer:
         skew_null.transform.position.value = [pos_x, pos_y, 0]
         skew_null.transform.scale.value = [(sx / scale_div) * 100, (sy / scale_div) * 100, 100]
         skew_null.transform.rotation.value = rot_outer
-        skew_null.move_after(layer)
+        skew_null.move_before(layer)
         layer.parent = skew_null
         layer.transform.position.value = [0, 0, 0]
         layer.transform.scale.value = [100, 100, 100]

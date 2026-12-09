@@ -48,7 +48,16 @@ function decomposeAffine(a, b, c, d) {
   };
 }
 
-function placement(layer, allowSkew) {
+function layerHasSkew(layer) {
+  const p = layer && layer.placedLayer;
+  const t = p && (p.nonAffineTransform || p.transform);
+  if (!p || !(p.width > 0 && p.height > 0) || !t || t.length !== 8 || !t.every(Number.isFinite)) return false;
+  const dx = t[2] - t[0], dy = t[3] - t[1], vx = t[6] - t[0], vy = t[7] - t[1];
+  const u = Math.hypot(dx, dy), v = Math.hypot(vx, vy);
+  return Boolean(u && v && Math.abs(dx * vx + dy * vy) > u * v * 0.000001);
+}
+
+function placement(layer, allowSkew, expandAll) {
   const p = layer && layer.placedLayer;
   if (!p || !(p.width > 0 && p.height > 0) || !flatWarp(p.warp, p.width, p.height) ||
       (p.filter && p.filter.enabled !== false) || p.comp >= 0 || p.frameCount > 1 ||
@@ -62,6 +71,7 @@ function placement(layer, allowSkew) {
       Math.abs(t[4] - t[2] - vx) > 0.001 || Math.abs(t[5] - t[3] - vy) > 0.001) return null;
   const isSkewed = Math.abs(dx * vx + dy * vy) > u * v * 0.000001;
   if (isSkewed && !allowSkew) return null;
+  if (!isSkewed && !expandAll) return null;
   let spec;
   if (isSkewed) {
     const dec = decomposeAffine(dx / p.width, dy / p.width, vx / p.height, vy / p.height);
@@ -182,13 +192,16 @@ async function writeArtwork(directory, title, ext, bytes, transfer, usedNames) {
 // Identically named placements of one object can share an AE source.
 // Renamed placements get their own file and project item.
 async function extract(psdFile, candidates, smartDirectory, transfer, documentPath = psdFile, options = {}) {
+  const expandAll = options && options.expandAll !== undefined ? Boolean(options.expandAll) : true;
   const allowSkew = Boolean(options && options.preserveSkew);
   const resources = [], bindings = [], dependencies = {}, usedNames = new Set();
   async function inspect(data, paths, chain, source, ancestry) {
     const instances = [], shared = new Map();
     let skipped = 0;
     for (const candidate of paths) {
-      const layer = data.records[candidate.index], spec = placement(layer, allowSkew);
+      const layer = data.records[candidate.index];
+      if (!expandAll && !layerHasSkew(layer)) continue;
+      const spec = placement(layer, allowSkew, expandAll);
       if (!spec || layer.name !== candidate.path[candidate.path.length - 1][1]) { skipped++; continue; }
       const file = data.files.get(layer.placedLayer.id);
       if (!file) { skipped++; continue; }
@@ -215,7 +228,7 @@ async function extract(psdFile, candidates, smartDirectory, transfer, documentPa
             const paths = nestedPaths(inner);
             item.children = await inspect(inner, paths, next, content.external || source,
               content.external ? ancestry.concat(content.external) : ancestry);
-            item.children.skipped += inner.records.filter(l => l && l.placedLayer).length - paths.length;
+            if (expandAll) item.children.skipped += inner.records.filter(l => l && l.placedLayer).length - paths.length;
           }
         } else asset.readPixels = () => decodeImageRgba(content.bytes, ext);
       }

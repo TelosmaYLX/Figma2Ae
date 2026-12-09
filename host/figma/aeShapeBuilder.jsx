@@ -40,7 +40,11 @@ var AEShapeBuilder = (function () {
   var _gradeRequests = [];                  // Figma 调色 effects waiting for their outer precomp
   // Folder this script lives in (host/figma) — used to load bundled .ffx templates.
   var _MK_DIR = (function () {
-    try { return File($.fileName).parent.fsName.replace(/\\/g, "/"); } catch (e) { return ""; }
+    try {
+      var f = (typeof __F2A_SCRIPT_FILE !== "undefined" && __F2A_SCRIPT_FILE)
+        ? new File(File.encode(__F2A_SCRIPT_FILE)) : new File($.fileName);
+      return f.parent.fsName.replace(/\\/g, "/");
+    } catch (e) { return ""; }
   })();
 
   // Figma's soft line break is U+2028 (Shift+Enter); a hard one is \n. After Effects breaks
@@ -187,16 +191,16 @@ var AEShapeBuilder = (function () {
   // gradient text case, where the text layer mattes the gradient underneath it. The text stops
   // being moved on its own and travels with the gradient instead, exactly like a cropped photo.
   function pairMatte(contentLyr, matteLyr, path, z) {
-    var follower = null;
+    var leader = null;
     for (var i = 0; i < _layerPaths.length; i++) {
       if (_layerPaths[i].lyr === matteLyr) {
         _layerPaths[i].isMatte = true;
-        if (_layerPaths[i].follower) { follower = _layerPaths[i].follower; _layerPaths[i].follower = null; }
+        if (_layerPaths[i].leader) { leader = _layerPaths[i].leader; _layerPaths[i].leader = null; }
         break;
       }
     }
-    trackLayer(contentLyr, path, z, matteLyr, false, false, follower);
-    if (follower) { try { follower.moveAfter(contentLyr); } catch (efm) {} }
+    trackLayer(contentLyr, path, z, matteLyr, false, false, leader);
+    if (leader) { try { leader.moveBefore(matteLyr); } catch (elm) {} }
     _mattePairs.push({ lyr: contentLyr, mt: matteLyr });
   }
 
@@ -209,11 +213,11 @@ var AEShapeBuilder = (function () {
       try { if (layer.containingComp === comp) { layer.moveToBeginning(); layer.enabled = false; } } catch (e) {}
     }
   }
-  function trackLayer(lyr, path, z, matte, isMatte, external, follower) {
+  function trackLayer(lyr, path, z, matte, isMatte, external, leader) {
     if (!lyr) return;
     _layerPaths.push({ lyr: lyr, path: path || [], z: (z == null ? 0 : z),
                        seq: _trackSeq++,          // tie-break: ExtendScript's sort is NOT stable
-                       matte: matte || null, follower: follower || null, isMatte: !!isMatte, external: !!external });
+                       matte: matte || null, leader: leader || null, isMatte: !!isMatte, external: !!external });
   }
 
   // Put the comp back into Figma's paint order WITHOUT blindly moving every layer. The old
@@ -244,8 +248,9 @@ var AEShapeBuilder = (function () {
         if (top[i].matte) {
           try { if (top[i].matte.index !== top[i].lyr.index - 1) already = false; } catch (em0) {}
         }
-        if (top[i].follower) {
-          try { if (top[i].follower.index !== top[i].lyr.index + 1) already = false; } catch (ef0) {}
+        if (top[i].leader) {
+          var leadTarget0 = top[i].matte || top[i].lyr;
+          try { if (top[i].leader.index !== leadTarget0.index - 1) already = false; } catch (el0) {}
         }
       }
     }
@@ -277,10 +282,11 @@ var AEShapeBuilder = (function () {
       if (u.matte) {
         try { if (u.matte.index !== u.lyr.index - 1) u.matte.moveBefore(u.lyr); } catch (em) {}
       }
-      if (u.follower) {
-        try { if (u.follower.index !== u.lyr.index + 1) u.follower.moveAfter(u.lyr); } catch (ef1) {}
+      if (u.leader) {
+        var leadTarget = u.matte || u.lyr;
+        try { if (u.leader.index !== leadTarget.index - 1) u.leader.moveBefore(leadTarget); } catch (el1) {}
       }
-      anchor = u.follower ? { lyr: u.follower } : u;
+      anchor = u;
     }
     for (i = 0; i < units.length; i++) { units[i]._mkRank = null; units[i]._mkKeep = null; }
     _diag.push("stack: moved " + moved + "/" + top.length + ", kept " + keepCount(keep) + " in place");
@@ -1297,7 +1303,7 @@ var AEShapeBuilder = (function () {
     if (!imageMask) zeroTransform(mt);
     mt.moveBefore(lyr);                       // AE requires the matte directly above its content
     if (maskSkewNull) {
-      try { maskSkewNull.moveAfter(lyr); } catch (emsn) {}
+      try { maskSkewNull.moveBefore(mt); } catch (emsn) {}
       trackLayer(maskSkewNull, sdata.path, sdata.z, null, true, sdata.external);
     }
     try { lyr.setTrackMatte(mt, matteKind); }
@@ -1896,7 +1902,7 @@ var AEShapeBuilder = (function () {
           var targetComp = comp, innerComp = null;
           if (tSkew) {
             var slw = t.lw || t.w || 100, slh = t.lh || t.h || 100;
-            var sInnerName = t.singleLayer ? (t.name || "Text") : ((t.name || "Text") + " 原文字");
+            var sInnerName = t.singleLayer ? (t.name || "Text") : ((t.name || "Text") + " \u539f\u6587\u5b57");
             innerComp = app.project.items.addComp(sInnerName, Math.max(4, Math.ceil(slw)), Math.max(4, Math.ceil(slh)), 1, comp.duration, comp.frameRate);
             try { if (comp.parentFolder) innerComp.parentFolder = comp.parentFolder; } catch (etfp) {}
             if (t.singleLayer) { try { innerComp.label = 2; } catch (etlc) {} }
@@ -2093,7 +2099,7 @@ var AEShapeBuilder = (function () {
   function decomposeAffine(a, b, c, d) {
     var len1 = Math.sqrt(a * a + b * b), len2 = Math.sqrt(c * c + d * d), det = a * d - b * c;
     if (!(len1 > 1e-8 && len2 > 1e-8) || Math.abs(det) <= 1e-8 * len1 * len2)
-      throw new Error('变形无效（零面积），无法导出');
+      throw new Error('\u53d8\u5f62\u65e0\u6548\uff08\u96f6\u9762\u79ef\uff09\uff0c\u65e0\u6cd5\u5bfc\u51fa');
     var e = (a + d) / 2, f = (a - d) / 2, g = (b + c) / 2, h = (b - c) / 2;
     var q = Math.sqrt(e * e + h * h), r = Math.sqrt(f * f + g * g);
     var a1 = Math.atan2(h, e), a2 = Math.atan2(g, f);
@@ -2112,14 +2118,14 @@ var AEShapeBuilder = (function () {
     var dec = decomposeAffine(a, b, c, d);
     var div = scaleDiv || 1;
     var skewNull = comp.layers.addNull();
-    skewNull.name = layer.name + " 倾斜";
+    skewNull.name = layer.name + " \u503e\u659c";
     skewNull.enabled = false;
     var stg = skewNull.property("ADBE Transform Group");
     stg.property("ADBE Anchor Point").setValue([0, 0, 0]);
     stg.property("ADBE Position").setValue([posX, posY, 0]);
     stg.property("ADBE Scale").setValue([(dec.sx / div) * 100, (dec.sy / div) * 100, 100]);
     try { stg.property("ADBE Rotate Z").setValue(dec.rotOuter); } catch (ero) {}
-    skewNull.moveAfter(layer);
+    skewNull.moveBefore(layer);
     layer.parent = skewNull;
     var ltg = layer.property("ADBE Transform Group");
     ltg.property("ADBE Position").setValue([0, 0, 0]);
@@ -2241,7 +2247,7 @@ var AEShapeBuilder = (function () {
       var nm = im.nodeMatrix;
       var innerW = Math.max(4, Math.ceil(fw)), innerH = Math.max(4, Math.ceil(fh));
       var icx = innerW / 2, icy = innerH / 2;
-      var innerName = im.singleLayer ? (im.name || "Image") : ((im.name || "Image") + " 原图");
+      var innerName = im.singleLayer ? (im.name || "Image") : ((im.name || "Image") + " \u539f\u56fe");
       var innerComp = app.project.items.addComp(innerName, innerW, innerH, 1, comp.duration, comp.frameRate);
       if (im.singleLayer) { try { innerComp.label = 2; } catch (elc) {} }
       try { if (comp.parentFolder) innerComp.parentFolder = comp.parentFolder; } catch (efp) {}
@@ -2281,7 +2287,7 @@ var AEShapeBuilder = (function () {
       var cW = Math.max(4, Math.ceil(nw * innerScale));
       var cH = Math.max(4, Math.ceil(nh * innerScale));
       var ccx = cW / 2, ccy = cH / 2;
-      var upComp = app.project.items.addComp((im.name || "Image") + " 原图", cW, cH, 1, comp.duration, comp.frameRate);
+      var upComp = app.project.items.addComp((im.name || "Image") + " \u539f\u56fe", cW, cH, 1, comp.duration, comp.frameRate);
       try { if (comp.parentFolder) upComp.parentFolder = comp.parentFolder; } catch (efp2) {}
       var upLyr = upComp.layers.add(item);
       if (gradeSource) upLyr = copyGradeControlsToPlacement(upLyr, gradeSource);
@@ -2532,6 +2538,7 @@ var AEShapeBuilder = (function () {
               var topLayer = (im.matte && mt) ? mt : lyr;      // keep matte directly above
               topLayer.moveBefore(slot.lyr);
               if (im.matte && mt) lyr.moveAfter(mt);
+              if (imgSkewNull) imgSkewNull.moveBefore(topLayer);
               if (slot.blur) addBlur(lyr, slot.blur);
               slot.used = true;
               try { slot.lyr.remove(); } catch (erm) {}

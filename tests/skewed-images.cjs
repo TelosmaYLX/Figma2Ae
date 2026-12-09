@@ -319,7 +319,9 @@ print(json.dumps(report))
     assert.ok(outerLyr.parent_index != null, `AE ${aeVersion} ${im.name}: outer precomp layer must be parented to skew Null`);
     const skewNull = outerComp.layers.find(l => l.index === outerLyr.parent_index);
     assert.ok(skewNull && skewNull.null && !skewNull.enabled, `AE ${aeVersion} ${im.name}: parent must be a disabled Null`);
-    assert.equal(skewNull.index, outerLyr.index + 1, `AE ${aeVersion} ${im.name}: skew Null must sit directly after outer layer`);
+    const matteAbove = outerComp.layers.find(l => l.index === outerLyr.index - 1 && !l.null && l.name.endsWith(' matte'));
+    const expectedNullIndex = matteAbove ? matteAbove.index - 1 : outerLyr.index - 1;
+    assert.equal(skewNull.index, expectedNullIndex, `AE ${aeVersion} ${im.name}: skew Null must sit directly above outer layer (or its matte)`);
     assertClose(outerLyr.pos[0], 0, 1e-4, `AE ${aeVersion} ${im.name} child local pos X`);
     assertClose(outerLyr.pos[1], 0, 1e-4, `AE ${aeVersion} ${im.name} child local pos Y`);
     assertClose(outerLyr.scale[0], 100, 1e-4, `AE ${aeVersion} ${im.name} child local scale X`);
@@ -355,7 +357,9 @@ print(json.dumps(report))
     assert.ok(outerLyr.parent_index != null, `AE ${aeVersion} text ${t.name}: outer precomp layer must be parented to skew Null`);
     const skewNull = hostComp.layers.find(l => l.index === outerLyr.parent_index);
     assert.ok(skewNull && skewNull.null && !skewNull.enabled, `AE ${aeVersion} text ${t.name}: parent must be disabled Null`);
-    assert.equal(skewNull.index, outerLyr.index + 1, `AE ${aeVersion} text ${t.name}: skew Null sits directly after outer precomp`);
+    const matteAbove = hostComp.layers.find(l => l.index === outerLyr.index - 1 && !l.null && l.name.endsWith(' matte'));
+    const expectedNullIndex = matteAbove ? matteAbove.index - 1 : outerLyr.index - 1;
+    assert.equal(skewNull.index, expectedNullIndex, `AE ${aeVersion} text ${t.name}: skew Null sits directly above outer precomp (or its matte)`);
     assertClose(outerLyr.pos[0], 0, 1e-4, `AE ${aeVersion} text ${t.name} local pos X`);
     assertClose(outerLyr.pos[1], 0, 1e-4, `AE ${aeVersion} text ${t.name} local pos Y`);
     const expected = expectedTextMatrix(t);
@@ -567,6 +571,9 @@ async function verifyAeShapeBuilder(packet) {
     }
     assert.ok(outerLyr && outerLyr.parent && outerLyr.parent.kind === 'null' && !outerLyr.parent.enabled,
       `JSX ${im.name}: outer layer must parent to disabled skew Null`);
+    const imgMatteAbove = outerLyr.containingComp._layers.find(l => l.index === outerLyr.index - 1 && l.kind !== 'null' && /matte/.test(l.name));
+    assert.equal(outerLyr.parent.index, imgMatteAbove ? imgMatteAbove.index - 1 : outerLyr.index - 1,
+      `JSX ${im.name}: skew Null must sit directly above outer layer (or its matte)`);
     const nullTg = outerLyr.parent.property('ADBE Transform Group');
     const outerTg = outerLyr.property('ADBE Transform Group');
     const innerTg = imgLyr.property('ADBE Transform Group');
@@ -601,6 +608,9 @@ async function verifyAeShapeBuilder(packet) {
     }
     assert.ok(outerLyr && outerLyr.parent && outerLyr.parent.kind === 'null' && !outerLyr.parent.enabled,
       `JSX text ${t.name}: outer precomp layer must parent to disabled skew Null`);
+    const txtMatteAbove = outerLyr.containingComp._layers.find(l => l.index === outerLyr.index - 1 && l.kind !== 'null' && /matte/.test(l.name));
+    assert.equal(outerLyr.parent.index, txtMatteAbove ? txtMatteAbove.index - 1 : outerLyr.index - 1,
+      `JSX text ${t.name}: skew Null must sit directly above outer precomp (or its matte)`);
     const nullTg = outerLyr.parent.property('ADBE Transform Group');
     const outerTg = outerLyr.property('ADBE Transform Group');
     const expected = expectedTextMatrix(t);

@@ -262,7 +262,7 @@
 
   // 1) Load the SVG engine into the persistent ExtendScript engine, in dependency order.
   ['svgParser.js', 'aeShapeBuilder.jsx', 'figmaRunner.jsx'].forEach(function (file) {
-    evalES('$.evalFile(new File(File.encode(' + esLiteral(host + '/' + file) + ')));');
+    evalES('__F2A_SCRIPT_FILE=' + esLiteral(host + '/' + file) + '; try{eval((function(f){f.encoding="UTF-8";if(!f.open("r"))throw Error("Cannot read "+f.fsName);var s;try{s=f.read();}finally{f.close();}return s;})(new File(File.encode(__F2A_SCRIPT_FILE))));}finally{__F2A_SCRIPT_FILE="";}');
   });
 
   // 2) Folder picker shared with the Figma plugin through the bridge routes

@@ -60,7 +60,7 @@ function updateSelection() {
   shapeOption.disabled = busy || !!canLinkPsd(destination, target, localDocumentPath(current));
   smartOption.disabled = busy || !target || !target.canExpandSmartObjects;
   if (skewOption) {
-    skewOption.disabled = smartOption.disabled || !target.canPreserveSmartSkew || !smartOption.checked;
+    skewOption.disabled = busy || !target || !target.canPreserveSmartSkew;
   }
   if (target) {
     targetLabel.textContent = !useActiveComp ? 'AE 已连接' :
@@ -88,7 +88,6 @@ async function refresh() {
 }
 
 for (const option of destinationOptions) option.addEventListener('change', updateSelection);
-smartOption.addEventListener('change', updateSelection);
 sendButton.addEventListener('click', async () => {
   if (busy || sendButton.disabled) return;
   const receiver = target;
@@ -109,10 +108,12 @@ sendButton.addEventListener('click', async () => {
     let query = endpoint + '?target=' + receiver.token +
       '&name=' + encodeURIComponent(current.name) + '&importAs=' + importAs;
     if (compId) query += '&compId=' + compId;
-    if (destination !== 'footage' && receiver.canExpandSmartObjects && smartOption.checked) {
-      query += '&expandSmartObjects=1';
-      if (receiver.canPreserveSmartSkew && skewOption && skewOption.checked) query += '&preserveSkew=1';
-      if (!source && documentPath) query += '&sourceDocument=' + encodeURIComponent(documentPath);
+    const wantExpand = destination !== 'footage' && receiver.canExpandSmartObjects && smartOption.checked;
+    const wantSkew = destination !== 'footage' && receiver.canPreserveSmartSkew && skewOption && skewOption.checked;
+    if (wantExpand) query += '&expandSmartObjects=1';
+    if (wantSkew) query += '&preserveSkew=1';
+    if ((wantExpand || wantSkew) && !source && documentPath) {
+      query += '&sourceDocument=' + encodeURIComponent(documentPath);
     }
     let contentType, body;
     if (source) {
