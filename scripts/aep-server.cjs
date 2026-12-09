@@ -5,7 +5,7 @@ const fs = require('node:fs/promises');
 const {existsSync, readFileSync, writeFileSync, mkdirSync, watchFile, unwatchFile} = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const {execFile} = require('node:child_process');
+const {execFile, execFileSync, spawn} = require('node:child_process');
 const {promisify} = require('node:util');
 const {randomUUID} = require('node:crypto');
 const {statSync} = require('node:fs');
@@ -134,7 +134,7 @@ function start(options = {}) {
     if (req.method === 'GET' && pathname === '/health') {
       const meta = readInstallState(installDir);
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.end(JSON.stringify({service: 'f2a-aep', version: 3, appVersion: meta.version, canUpdate: meta.canInstall, updateSupported: true, aeVersions: AE_VERSIONS, preserveImageFilters: true, preserveBackgroundBlur: true, singleLayerLabel: true, webExport: true, psdExport: true, photoshopInsert: true, draining: !!draining})); return;
+      res.end(JSON.stringify({service: 'f2a-aep', version: 3, appVersion: meta.version, canUpdate: meta.canInstall, updateSupported: true, aeVersions: AE_VERSIONS, preserveImageFilters: true, preserveBackgroundBlur: true, singleLayerLabel: true, webExport: true, psdExport: true, photoshopInsert: true, openFile: true, draining: !!draining})); return;
     }
     if (req.method === 'GET' && pathname === '/update/status') {
       res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
@@ -202,7 +202,7 @@ function start(options = {}) {
       }
       return;
     }
-    if (req.method !== 'POST' || !['/export', '/export-web', '/export-psd', '/send-photoshop', '/open-directory', '/open-preview'].includes(pathname)) { res.writeHead(404); res.end(); return; }
+    if (req.method !== 'POST' || !['/export', '/export-web', '/export-psd', '/send-photoshop', '/open-directory', '/open-file', '/open-preview'].includes(pathname)) { res.writeHead(404); res.end(); return; }
     try {
       const parts = [];
       let bytes = 0;
@@ -219,6 +219,16 @@ function start(options = {}) {
         try { await fs.access(directory); }
         catch (error) { if (error.code === 'ENOENT') throw new Error('导出文件夹已被移动或删除'); throw error; }
         await (options.openDirectory || openDirectory)(directory);
+        res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
+        res.end(JSON.stringify({ok:true})); return;
+      }
+      if (req.url === '/open-file') {
+        const record = exports.get(body.exportId);
+        const file = record && typeof record === 'object' ? (record.file || record.entry) : null;
+        if (!file) throw new Error('请先完成导出');
+        try { await fs.access(file); }
+        catch (error) { if (error.code === 'ENOENT') throw new Error('导出文件已被移动或删除'); throw error; }
+        await (options.openFile || openFile)(file, {aeVersion: record.aeVersion || null});
         res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
         res.end(JSON.stringify({ok:true})); return;
       }
@@ -239,7 +249,7 @@ function start(options = {}) {
             name => (options.chooseWebDestination || options.chooseDestination || chooseWebDestination)({...options, name}), options);
           if (prepared.cancelled) return prepared;
           const exportId = randomUUID();
-          exports.set(exportId, {directory: prepared.directory, entry: prepared.entry});
+          exports.set(exportId, {directory: prepared.directory, file: prepared.entry, entry: prepared.entry, aeVersion: null});
           return {...prepared, exportId};
         });
         res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
@@ -254,7 +264,7 @@ function start(options = {}) {
             name => (options.choosePsdDestination || options.chooseDestination || choosePsdDestination)({...options, name}), options);
           if (prepared.cancelled) return prepared;
           const exportId = randomUUID();
-          exports.set(exportId, {directory: prepared.directory, entry: prepared.file});
+          exports.set(exportId, {directory: prepared.directory, file: prepared.file, entry: prepared.file, aeVersion: null});
           return {...prepared, exportId};
         });
         res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
@@ -273,7 +283,7 @@ function start(options = {}) {
           name => (options.chooseDestination || chooseDestination)({...options, name}), options);
         if (prepared.cancelled) return prepared;
         const exportId = randomUUID();
-        exports.set(exportId, {directory: prepared.directory, entry: null});
+        exports.set(exportId, {directory: prepared.directory, file: prepared.project, entry: null, aeVersion: prepared.aeVersion || body.packet?.aeVersion || null});
         return {...prepared, exportId};
       });
       res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
@@ -318,6 +328,83 @@ async function openDirectory(directory) {
     '-File', path.join(__dirname, 'open-aep-directory.ps1'), '-Directory', directory], {windowsHide:true, timeout:15000});
 }
 
+function defaultAepHandlerMajor() {
+  if (process.platform !== 'win32' || typeof execFileSync !== 'function') return null;
+  try {
+    const out = execFileSync('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FileExts\\.aep\\UserChoice', '/v', 'ProgId'],
+      {encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore']});
+    const match = /ProgId\s+REG_SZ\s+[^\r\n]*?\.(\d+)\s*(?:\r?\n|$)/i.exec(out);
+    return match ? Number(match[1]) : null;
+  } catch { return null; }
+}
+
+function findCompatibleAeExe(minMajor) {
+  if (process.platform !== 'win32' || typeof execFileSync !== 'function' || !Number.isFinite(minMajor)) return null;
+  const candidates = [];
+  for (const key of ['HKLM\\SOFTWARE\\Adobe\\After Effects', 'HKLM\\SOFTWARE\\WOW6432Node\\Adobe\\After Effects', 'HKCU\\SOFTWARE\\Adobe\\After Effects']) {
+    let out = '';
+    try {
+      out = execFileSync('reg', ['query', key, '/s', '/v', 'InstallPath'],
+        {encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore']});
+    } catch { continue; }
+    const pattern = /(?:^|\n)([^\r\n]+)\r?\n\s*InstallPath\s+REG_SZ\s+([^\r\n]+)/gi;
+    let match;
+    while ((match = pattern.exec(out))) {
+      const version = parseFloat(match[1].slice(match[1].lastIndexOf('\\') + 1));
+      if (!Number.isFinite(version) || version < minMajor) continue;
+      const exe = path.join(match[2].trim(), 'AfterFX.exe');
+      if (existsSync(exe)) candidates.push({version, exe});
+    }
+  }
+  candidates.sort((a, b) => a.version - b.version);
+  return candidates.length ? candidates[0].exe : null;
+}
+
+function launchDetached(exe, args) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const child = spawn(exe, args, {detached: true, stdio: 'ignore', windowsHide: false});
+    child.once('error', error => { if (!settled) { settled = true; reject(error); } });
+    child.once('spawn', () => {
+      child.unref();
+      if (!settled) { settled = true; resolve(); }
+    });
+  });
+}
+
+async function openFile(filePath, options = {}) {
+  const target = path.resolve(filePath);
+  if (process.platform === 'win32') {
+    if (/\.aep$/i.test(target) && options.aeVersion) {
+      const targetMajor = parseInt(String(options.aeVersion).split('.')[0], 10);
+      const defaultMajor = defaultAepHandlerMajor();
+      if (Number.isFinite(targetMajor) && Number.isFinite(defaultMajor) && targetMajor > defaultMajor) {
+        const aeExe = findCompatibleAeExe(targetMajor);
+        if (aeExe) {
+          await launchDetached(aeExe, [target]);
+          return;
+        }
+      }
+    }
+    const powershell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+    try {
+      await run(powershell, [
+        '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+        '-Command', 'Start-Process -FilePath $env:F2A_OPEN_FILE',
+      ], {windowsHide: true, timeout: 15000, env: {...process.env, F2A_OPEN_FILE: target}});
+    } catch (error) {
+      const detail = String(error.stderr || error.message || '');
+      if (/No application is associated|没有应用程序与此操作的指定文件有关联/i.test(detail)) {
+        throw new Error('未找到可打开该文件的默认程序，请先安装对应软件或使用「打开文件夹」', {cause: error});
+      }
+      throw error;
+    }
+    return;
+  }
+  const opener = process.platform === 'darwin' ? 'open' : 'xdg-open';
+  await run(opener, [target], {timeout: 15000});
+}
+
 if (require.main === module) {
   const envPort = Number(process.env.F2A_AEP_PORT);
   const port = process.argv.includes('--workspace')
@@ -325,4 +412,4 @@ if (require.main === module) {
     : (Number.isInteger(envPort) && envPort > 0 && envPort <= 65535 ? envPort : 7366);
   start({port, updateSignal: path.join(__dirname, '..', '.f2a-update-aep')});
 }
-module.exports = {start, openDirectory, loadWeb, loadPsd};
+module.exports = {start, openDirectory, openFile, loadWeb, loadPsd};

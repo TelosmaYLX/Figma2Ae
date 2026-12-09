@@ -32,7 +32,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install-aep-launcher.ps1
 
 调试时仍可手动运行 `powershell -ExecutionPolicy Bypass -File .\scripts\start-aep-export.ps1`；加 `-Background` 在后台启动。关闭服务进程后，下一次点击导出会再次启动。卸载唤起入口可删除当前用户注册表中的 `HKCU\Software\Classes\f2a-aep`。
 
-保存窗口默认使用选区名称，也可自行改名。例如在桌面输入“新工程”，会生成 `桌面/新工程/新工程.aep`。同名文件夹已存在时直接覆盖其中的同名 AEP、`Assets/` 和 `report.json`，文件夹里的其他文件保留。取消选择不会在目标位置创建文件，临时工程在取消、失败或保存完成后自动清理。导出成功后显示完整保存路径及“打开文件夹”按钮，点击后将目录窗口显示到前台；已经打开的目录会复用窗口，最小化时自动恢复。
+保存窗口默认使用选区名称，也可自行改名。例如在桌面输入“新工程”，会生成 `桌面/新工程/新工程.aep`。同名文件夹已存在时直接覆盖其中的同名 AEP、`Assets/` 和 `report.json`，文件夹里的其他文件保留。取消选择不会在目标位置创建文件，临时工程在取消、失败或保存完成后自动清理。导出成功后显示完整保存路径及“打开文件夹”与“打开文件”按钮：点击“打开文件夹”可将目录窗口显示到前台（已打开时复用窗口，最小化时自动恢复）；点击“打开文件”可直接打开导出的 `.aep` / `.psd` 文件（当 `.aep` 目标版本高于系统默认关联的 AE 版本且本机已安装兼容版本时，会自动以对应版本的 After Effects 打开）。
 
 点击“发送到 After Effects”时，优先导入当前合成。AE 没有活动合成时，按选区包围框新建并打开合成，保留图层间的相对位置。单选一个 Frame 时使用画框的名称和边界。尺寸向上取整，新建合成使用面板中的时长与帧率。两个按钮共用栅格化、分组和裁剪选项。
 
@@ -68,7 +68,7 @@ node scripts/export-aep.cjs packet.json output-directory
 
 当前 Figma 桌面客户端的外部链接白名单不包含 `f2a-aep:`；直接使用 `figma.openExternal` 会在组件启动前被拒绝。原先测试替换了该宿主方法，因此没有覆盖这项限制。现在由具备 Node 进程接口的 CEP 执行 Windows 协议唤起，仍沿用 [Windows URI 协议注册方式](https://learn.microsoft.com/en-us/previous-versions/windows/internet-explorer/ie-developer/platform-apis/aa767914(v=vs.85))；安装路径由当前设备注册表解析。
 
-服务协议版本为 3：`POST /export` 接收 `{packet}`，完成工程生成和检查后调用原生保存窗口；取消返回 `{cancelled:true}`，保存成功返回 JSON 路径、报告及 `exportId`。`POST /open-directory` 接收 `{exportId}`，只打开本服务记录的成功导出目录，不接受任意路径。旧的提前选目录接口已移除。命名使用 Python 标准库的 `asksaveasfilename`，返回目标文件夹名称，不在窗口阶段创建文件。
+服务协议版本为 3：`POST /export` 接收 `{packet}`，完成工程生成和检查后调用原生保存窗口；取消返回 `{cancelled:true}`，保存成功返回 JSON 路径、报告及 `exportId`。`POST /open-directory` 与 `POST /open-file` 接收 `{exportId}`，只打开本服务记录的成功导出目录或导出文件，不接受任意路径。旧的提前选目录接口已移除。命名使用 Python 标准库的 `asksaveasfilename`，返回目标文件夹名称，不在窗口阶段创建文件。
 
 `GET /health` 的 `aeVersions` 返回支持的工程版本。新面板在采集前核对所选版本；缺少该能力的旧组件会提示更新，避免静默写成其他版本。
 

@@ -412,6 +412,7 @@ async function checkMaskedBlendsAndMinification() {
   // 3. Shared aep-server.cjs + real Figma UI + real code.js end-to-end PSD export
   const tmpRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'f2a-psd-test-'));
   const openedDirs = [];
+  const openedFiles = [];
   const photoshopTransfers = [];
   let activePhotoshopDocument = '设计稿.psd';
   let pickIndex = 0;
@@ -443,6 +444,7 @@ async function checkMaskedBlendsAndMinification() {
       return activePhotoshopDocument;
     },
     openDirectory: async dir => { openedDirs.push(dir); },
+    openFile: async file => { openedFiles.push(file); },
   });
 
   try {
@@ -594,12 +596,16 @@ async function checkMaskedBlendsAndMinification() {
     assert.equal(h.elements.msg.className.trim(), 'msg ok', 'export #1 succeeded: ' + msg1);
     assert.ok(msg1.includes('已导出 PSD 到 ') && msg1.endsWith('.psd'));
     assert.equal(h.elements['open-aep-folder'].hidden, false, '打开文件夹 button must appear after PSD export');
+    assert.equal(h.elements['open-export-file'].hidden, false, '打开文件 button must appear after PSD export');
     assert.equal(h.elements['open-web-preview'].hidden, true, '浏览器预览 stays hidden for PSD export');
 
-    // Clicking 打开文件夹 calls /open-directory with the saved PSD's parent folder!
+    // Clicking 打开文件夹 calls /open-directory and 打开文件 calls /open-file with the saved PSD!
     h.elements['open-aep-folder'].onclick();
     for (let i = 0; i < 40 && openedDirs.length === 0; i++) await new Promise(r => setTimeout(r, 15));
     assert.deepEqual(openedDirs, [tmpRoot]);
+    h.elements['open-export-file'].onclick();
+    for (let i = 0; i < 40 && openedFiles.length === 0; i++) await new Promise(r => setTimeout(r, 15));
+    assert.deepEqual(openedFiles, [path.join(tmpRoot, 'Hero_Banner_01.psd')]);
 
     const file1 = path.join(tmpRoot, 'Hero_Banner_01.psd');
     assert.equal(fs.existsSync(file1), true, 'saved PSD file must exist on disk');
@@ -697,6 +703,7 @@ async function checkMaskedBlendsAndMinification() {
     const msg4 = await waitForDone(h.elements, msg3);
     assert.equal(msg4, '已取消导出。');
     assert.equal(h.elements['open-aep-folder'].hidden, true);
+    assert.equal(h.elements['open-export-file'].hidden, true);
     assert.equal(photoshopTransfers.length, 0);
 
     h.elements['text-mode'].value = 'editable';
@@ -708,6 +715,7 @@ async function checkMaskedBlendsAndMinification() {
     assert.equal(sent, '已放入「设计稿.psd」。');
     assert.equal(h.elements['send-photoshop'].disabled, false);
     assert.equal(h.elements['open-aep-folder'].hidden, true);
+    assert.equal(h.elements['open-export-file'].hidden, true);
     assert.equal(h.elements['open-web-preview'].hidden, true);
     const sendSettings = h.uiPosts.filter(message => message.type === 'ship-selection').at(-1);
     assert.equal(sendSettings.target, 'psd');

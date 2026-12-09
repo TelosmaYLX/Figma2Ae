@@ -111,6 +111,11 @@ function ui(packet, behavior='success') {
         await new Promise(resolve=>setImmediate(resolve));
         return behavior==='open-error'?{ok:false,json:async()=>({error:'Explorer failure'})}:{ok:true,json:async()=>({ok:true})};
       }
+      if(url.endsWith('/open-file')){
+        assert.deepEqual(JSON.parse(options.body),{exportId:'completed-export'});
+        await new Promise(resolve=>setImmediate(resolve));
+        return behavior==='open-error'?{ok:false,json:async()=>({error:'File open failure'})}:{ok:true,json:async()=>({ok:true})};
+      }
       assert.equal(url,'http://127.0.0.1:7366/export');
       assert.equal(elements['export-aep'].disabled,true,'Button stays locked while the server writes');
       assert.equal(elements['raster-scale'].disabled,true,'Keep the selected scale fixed until export completes');
@@ -118,6 +123,7 @@ function ui(packet, behavior='success') {
       for(const id of ['aep-version','aep-duration','aep-fps','organize','precomp-layers','enableclip','ignorehidden','text-mode',...Object.values(rasterControls),'mergeblends','raster-vector-shapes','rasterallgroups','rasterinstances'])assert.equal(elements[id].disabled,true,id+' stays locked during export');
       assert.equal(posts.filter(m=>m.type==='ship-selection').length,1,'Collect and check Figma content before the server can choose a folder');
       assert.equal(elements['open-aep-folder'].hidden,true);
+      assert.equal(elements['open-export-file'].hidden,true);
       if(behavior==='layer-error')return {ok:false,json:async()=>({error:'图层「shadow」无法导出：暂不支持该模糊或图层效果，请标记该层栅格化',nodeId:'original-shadow-id'})};
       if(['server-error','picker-error'].includes(behavior))return {ok:false,json:async()=>({error:behavior==='picker-error'?'Picker failure':'Test failure'})};
       if(behavior==='cancel')return {ok:true,json:async()=>({cancelled:true})};
@@ -308,17 +314,28 @@ assert.match(pluginCode, /figma\.showUI\(__html__, \{ width: 320, height: 800, t
     if(behavior==='server-error')assert.equal(h.elements['locate-layer'].hidden,true,'Errors without an original layer ID have no locate action');
     if(['success','ae15','ae16','ae22','ae23','ae24','ae25','ae27','custom-comp','native-masks','merged-masks','editable-text','png-text','flat','cold-start','shadow','open-error'].includes(behavior)){
       assert.equal(h.elements['open-aep-folder'].hidden,false);
+      assert.equal(h.elements['open-export-file'].hidden,false);
       h.elements['open-aep-folder'].onclick();h.elements['open-aep-folder'].onclick();
       assert.equal(h.requests.filter(r=>r.url.endsWith('/open-directory')).length,1,'Opening has its own click lock');
       assert.equal(h.elements['open-aep-folder'].disabled,true);
       for(let i=0;i<20&&h.context.openingFolder;i++)await flush();
       assert.equal(h.elements['open-aep-folder'].disabled,false);
       if(behavior==='open-error')assert.match(h.elements.msg.textContent,/无法打开文件夹.*Explorer failure/);
+      h.elements['open-export-file'].onclick();h.elements['open-export-file'].onclick();
+      assert.equal(h.requests.filter(r=>r.url.endsWith('/open-file')).length,1,'Opening file has its own click lock');
+      assert.equal(h.elements['open-export-file'].disabled,true);
+      for(let i=0;i<20&&h.context.openingFile;i++)await flush();
+      assert.equal(h.elements['open-export-file'].disabled,false);
+      if(behavior==='open-error')assert.match(h.elements.msg.textContent,/无法打开文件.*File open failure/);
       h.requests.length=0;h.posts.length=0;
       h.elements['export-aep'].onclick();
       assert.equal(h.elements['open-aep-folder'].hidden,true,'A new export clears the previous result');
+      assert.equal(h.elements['open-export-file'].hidden,true,'A new export clears the previous file action');
       for(let i=0;i<200&&h.context.aepBusy;i++)await flush();
-    }else assert.equal(h.elements['open-aep-folder'].hidden,true,'Cancelled and failed exports expose no folder action');
+    }else{
+      assert.equal(h.elements['open-aep-folder'].hidden,true,'Cancelled and failed exports expose no folder action');
+      assert.equal(h.elements['open-export-file'].hidden,true,'Cancelled and failed exports expose no file action');
+    }
   }
   const h=ui(packet);
   h.elements['raster-scale'].value='4';h.elements['export-aep'].onclick();

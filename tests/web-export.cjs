@@ -728,6 +728,7 @@ async function testServerAndUi(packet) {
     assert.ok(exportReq);
     assert.equal(JSON.parse(exportReq.options.body).packet.webAnimations, undefined);
     assert.equal(ok.elements['open-aep-folder'].hidden, false);
+    assert.equal(ok.elements['open-export-file'].hidden, true);
     assert.equal(ok.elements['open-web-preview'].hidden, false);
     assert.match(ok.elements.msg.textContent, /已导出网页到 D:\\WebOut/);
     ok.elements['open-web-preview'].onclick();

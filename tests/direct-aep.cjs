@@ -81,11 +81,14 @@ async function check() {
   assert.equal(result.warnings.length,0,JSON.stringify(result.warnings));
   assert.deepEqual((await fs.readdir(directory)).sort(),['Assets','project.aep','report.json']);
   const parent=await fs.mkdtemp(path.join(output,'选择 位置-'));
-  const choices=[null,path.join(parent,'自定义 项目'),path.join(parent,'自定义 项目.aep'),path.join(parent,'自定义 项目','自定义 项目.aep')],opened=[],temporary=await fs.mkdtemp(path.join(output,'checks-'));
-  let pickerCalls=0,failOpen=false;
+  const choices=[null,path.join(parent,'自定义 项目'),path.join(parent,'自定义 项目.aep'),path.join(parent,'自定义 项目','自定义 项目.aep')],opened=[],openedFiles=[],temporary=await fs.mkdtemp(path.join(output,'checks-'));
+  let pickerCalls=0,failOpen=false,failOpenFile=false;
   const server=start({port:0,quiet:true,tempRoot:temporary,openDirectory:async directory=>{
     if(failOpen)throw new Error('Explorer failure');
     opened.push(directory);
+  },openFile:async (file,meta)=>{
+    if(failOpenFile)throw new Error('File open failure');
+    openedFiles.push({file,aeVersion:meta?.aeVersion||null});
   },chooseDestination:async(options)=>{
     assert.ok(options.name);assert.doesNotMatch(options.name,/[<>:"/\\|?*]/);
     pickerCalls++;
@@ -101,11 +104,13 @@ async function check() {
   try {
     const base='http://127.0.0.1:'+server.address().port;
     const health=await(await fetch(base+'/health')).json();assert.equal(health.service,'f2a-aep');assert.equal(health.version,3);
-    assert.deepEqual(health.aeVersions,['15.0','16.0','17.0','18.0','22.0','23.0','24.0','25.0','26.0','27.0']);assert.equal(health.singleLayerLabel,true);
+    assert.deepEqual(health.aeVersions,['15.0','16.0','17.0','18.0','22.0','23.0','24.0','25.0','26.0','27.0']);assert.equal(health.singleLayerLabel,true);assert.equal(health.openFile,true);
     const post=body=>fetch(base+'/export',{method:'POST',body:JSON.stringify(body)});
     const open=body=>fetch(base+'/open-directory',{method:'POST',body:JSON.stringify(body)});
+    const openFile=body=>fetch(base+'/open-file',{method:'POST',body:JSON.stringify(body)});
     assert.equal((await fetch(base+'/select-directory',{method:'POST'})).status,404,'Do not expose an early picker endpoint');
     assert.equal((await open({directory:parent})).status,400,'Only completed export IDs can open folders');
+    assert.equal((await openFile({file:parent})).status,400,'Only completed export IDs can open files');
     for(const invalidVersion of ['14.0','19.0','28.0']){
       const badVersion=await post({packet:{...packet,aeVersion:invalidVersion}});
       assert.equal(badVersion.status,400,invalidVersion+' must be rejected');
@@ -147,7 +152,9 @@ async function check() {
       await assert.rejects(()=>fs.access(record.fullpath),'The deleted temporary location cannot be masking a broken relative path');
     }
     assert.equal((await open({exportId:exported.exportId})).status,200);assert.deepEqual(opened,[exported.directory]);
+    assert.equal((await openFile({exportId:exported.exportId})).status,200);assert.deepEqual(openedFiles,[{file:exported.project,aeVersion:'26.0'}]);
     failOpen=true;const explorerError=await open({exportId:exported.exportId});assert.equal(explorerError.status,400);assert.match((await explorerError.json()).error,/Explorer failure/);failOpen=false;
+    failOpenFile=true;const fileError=await openFile({exportId:exported.exportId});assert.equal(fileError.status,400);assert.match((await fileError.json()).error,/File open failure/);failOpenFile=false;
     await fs.writeFile(path.join(exported.directory,'notes.txt'),'keep');
     await fs.writeFile(path.join(exported.directory,'Assets','0009.png'),'stale');
     const second=await post({packet:{...named,duration:7}});
@@ -171,6 +178,7 @@ async function check() {
     const bad=await fetch(base+'/export',{method:'POST',body:'{'});
     assert.equal(bad.status,400);assert.ok((await bad.json()).error);
     assert.equal((await open({exportId:'unknown',directory:parent})).status,400);assert.equal(opened.length,1);
+    assert.equal((await openFile({exportId:'unknown',file:exported.project})).status,400);assert.equal(openedFiles.length,1);
   } finally { server.closeAllConnections();await new Promise(resolve=>server.close(resolve)); }
   await fs.writeFile(path.join(output,'test-report.json'),JSON.stringify({passed:true,syntheticFigma:true,...result},null,2));
   console.log('PASS: real AEP/font/image/effect checks before picker; cancel/error cleanup, relative assets after relocation, Unicode folder, overwrite and open-folder IDs/errors');
