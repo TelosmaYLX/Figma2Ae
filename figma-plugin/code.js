@@ -408,25 +408,12 @@ function _groupToFrame(n) {
   frame.locked = locked;
   return frame;
 }
-function _canExpand(n) {
-  if ((n.type !== 'FRAME' && n.type !== 'GROUP') || n.isMask || n.clipsContent || !n.visible || n.locked || n.opacity !== 1 || _isForcedRaster(n)) return false;
-  if (n.blendMode !== 'PASS_THROUGH') return false;
-  if ((n.layoutMode && n.layoutMode !== 'NONE') || (n.parent.layoutMode && n.parent.layoutMode !== 'NONE')) return false;
-  var lists = [n.fills || [], n.strokes || [], n.effects || []];
-  for (var i = 0; i < lists.length; i++) {
-    if (lists[i] === figma.mixed) return false;
-    for (var j = 0; j < lists[i].length; j++) if (lists[i][j].visible !== false) return false;
-  }
-  for (i = 0; i < n.children.length; i++) if (n.children[i].isMask) return false;
-  for (i = 0; i < n.parent.children.length; i++) if (n.parent.children[i].isMask) return false;
-  return true;
-}
 function runLayerTool(action) {
   if (_exporting) return;
-  var roots = _selectionRoots(), count = 0;
-  if (!roots.length) return;
+  var roots = _selectionRoots(), count = 0, totalContainers = 0;
   var labels = {detach: '已分离', 'group-to-frame': '已转换', 'delete-hidden': '已清理', expand: '已展开'};
   if (!labels[action]) return;
+  if (action !== 'expand' && !roots.length) return;
   _exporting = true; figma.ui.postMessage({ type: 'export-state', busy: true });
   try {
     function detach(n) {
@@ -443,31 +430,46 @@ function runLayerTool(action) {
         else clean(children[i]);
       }
     }
-    function expand(n) {
-      if (n.type === 'INSTANCE') return;
-      var children = n.children ? n.children.slice() : [];
-      for (var i = 0; i < children.length; i++) {
-        var child = children[i]; expand(child);
-        if (!_canExpand(child)) continue;
-        var items = child.children.slice(), positions = [];
-        for (var j = 0; j < items.length; j++) positions.push(items[j].absoluteTransform);
-        var at = n.children.indexOf(child);
-        for (j = 0; j < items.length; j++) {
-          n.insertChild(at + j, items[j]);
-          items[j].relativeTransform = _matrixProduct(_inverseMatrix(n.absoluteTransform), positions[j]);
-        }
-        child.remove(); count++;
+    function unfoldContainer(n) {
+      if (!n || n.type === 'PAGE' || !n.children || !n.children.length) return;
+      totalContainers++;
+      if ('expanded' in n && n.expanded === false) {
+        try { n.expanded = true; count++; } catch (e) {}
       }
     }
-    for (var i = 0; i < roots.length; i++) {
-      if (action === 'detach') roots[i] = detach(roots[i]);
-      else if (action === 'group-to-frame' && roots[i].type === 'GROUP' && !roots[i].isMask) { roots[i] = _groupToFrame(roots[i]); count++; }
-      else if (action === 'delete-hidden') clean(roots[i]);
-      else if (action === 'expand') expand(roots[i]);
+    function expandAll(n) {
+      if (!n || !n.children || !n.children.length) return;
+      unfoldContainer(n);
+      for (var i = 0; i < n.children.length; i++) expandAll(n.children[i]);
     }
-    figma.currentPage.selection = roots;
-    if (count) figma.commitUndo();
-    figma.ui.postMessage({ type: 'tool-result', message: labels[action] + ' ' + count + ' 个' + (action === 'detach' ? '实例' : action === 'delete-hidden' ? '隐藏图层' : '分组') });
+    if (action === 'expand') {
+      var scope = roots.length ? roots : (figma.currentPage && figma.currentPage.children ? figma.currentPage.children.slice() : []);
+      var seenAncestors = {};
+      for (var a = 0; a < roots.length; a++) {
+        var anc = roots[a].parent;
+        while (anc && anc.type !== 'PAGE') {
+          if (!seenAncestors[anc.id]) {
+            seenAncestors[anc.id] = true;
+            unfoldContainer(anc);
+          }
+          anc = anc.parent;
+        }
+      }
+      for (var s = 0; s < scope.length; s++) expandAll(scope[s]);
+      var expandMsg = totalContainers === 0
+        ? '当前没有可展开的分组'
+        : (count > 0 ? ('已展开 ' + count + ' 个分组') : '所有分组已展开');
+      figma.ui.postMessage({ type: 'tool-result', message: expandMsg });
+    } else {
+      for (var i = 0; i < roots.length; i++) {
+        if (action === 'detach') roots[i] = detach(roots[i]);
+        else if (action === 'group-to-frame' && roots[i].type === 'GROUP' && !roots[i].isMask) { roots[i] = _groupToFrame(roots[i]); count++; }
+        else if (action === 'delete-hidden') clean(roots[i]);
+      }
+      figma.currentPage.selection = roots;
+      if (count) figma.commitUndo();
+      figma.ui.postMessage({ type: 'tool-result', message: labels[action] + ' ' + count + ' 个' + (action === 'detach' ? '实例' : action === 'delete-hidden' ? '隐藏图层' : '分组') });
+    }
   } catch (e) {
     figma.ui.postMessage({ type: 'error', message: '整理失败：' + e.message });
   } finally {

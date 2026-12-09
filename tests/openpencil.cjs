@@ -1299,10 +1299,112 @@ async function testTiledReferenceBackdrop() {
   assert.deepEqual(page.children, originalPageChildren);
 }
 
+async function testOpenPencilExpandAllGroups() {
+  const { figma, page } = createMockOpenPencilScene();
+  // Replace page children with a controlled multi-level hierarchy:
+  // page -> [rootFrame -> [groupA -> [subGroup -> [leaf1, leaf2]], groupB -> [leaf3], emptyFrame -> []], siblingGroup -> [leaf4]]
+  page.children.length = 0;
+  const rootFrame = figma.createFrame(); rootFrame.name = 'Root Frame';
+  const groupA = figma.createFrame(); groupA.name = 'Group A';
+  const subGroup = figma.createFrame(); subGroup.name = 'Sub Group';
+  const leaf1 = figma.createRectangle(); leaf1.name = 'Leaf 1';
+  const leaf2 = figma.createRectangle(); leaf2.name = 'Leaf 2';
+  const groupB = figma.createFrame(); groupB.name = 'Group B';
+  const leaf3 = figma.createRectangle(); leaf3.name = 'Leaf 3';
+  const emptyFrame = figma.createFrame(); emptyFrame.name = 'Empty Frame';
+  const siblingGroup = figma.createFrame(); siblingGroup.name = 'Sibling Group';
+  const leaf4 = figma.createRectangle(); leaf4.name = 'Leaf 4';
+  subGroup.appendChild(leaf1); subGroup.appendChild(leaf2);
+  groupA.appendChild(subGroup);
+  groupB.appendChild(leaf3);
+  rootFrame.appendChild(groupA); rootFrame.appendChild(groupB); rootFrame.appendChild(emptyFrame);
+  siblingGroup.appendChild(leaf4);
+  page.appendChild(rootFrame); page.appendChild(siblingGroup);
+
+  // Model OpenPencil's LayerTree `expandSelectionAncestors` driven by `set_selection`.
+  const expanded = new Set();
+  const selectionCalls = [];
+  const AsyncFunction = Object.getPrototypeOf(async () => {}).constructor;
+  const fakeClient = {
+    async getSelection() {
+      return {
+        result: (figma.currentPage.selection || []).map(n => ({ id: n.id, name: n.name })),
+        target: { documentId: 'doc-1', pageId: page.id },
+      };
+    },
+    async evalCode(code) {
+      const fn = new AsyncFunction('figma', code);
+      return { result: await fn(figma), target: { documentId: 'doc-1', pageId: page.id } };
+    },
+    async callTool(name, args) {
+      if (name === 'set_selection') {
+        selectionCalls.push(args.ids.slice());
+        const nodes = [];
+        for (const id of args.ids) {
+          const n = await figma.getNodeByIdAsync(id);
+          if (!n) continue;
+          nodes.push(n);
+          let cur = n;
+          while (cur.parent && cur.parent.type !== 'PAGE') {
+            expanded.add(cur.parent.id);
+            cur = cur.parent;
+          }
+        }
+        figma.currentPage.selection = nodes;
+      }
+      return { result: { ok: true } };
+    },
+  };
+  const runner = createRunner(fakeClient);
+
+  // 1. With rootFrame selected: expands rootFrame, groupA, subGroup, groupB (4 containers) and restores rootFrame selection.
+  figma.currentPage.selection = [rootFrame];
+  const res1 = await runner.runLayerTool('expand');
+  assert.equal(res1[0].type, 'tool-result');
+  assert.equal(res1[0].message, '已展开 4 个分组');
+  assert.deepEqual(selectionCalls, [[leaf1.id, leaf3.id], [rootFrame.id]],
+    'selects minimal deepest children to trigger ancestor expansion, then restores original selection');
+  for (const id of [rootFrame.id, groupA.id, subGroup.id, groupB.id]) {
+    assert.ok(expanded.has(id), 'container ' + id + ' must be expanded in OpenPencil LayerTree');
+  }
+  assert.ok(!expanded.has(siblingGroup.id), 'unselected sibling stays untouched when scope is selected');
+  assert.deepEqual(figma.currentPage.selection.map(n => n.id), [rootFrame.id]);
+
+  // 2. With nothing selected: expands all non-empty containers across currentPage and clears temporary selection back to [].
+  expanded.clear();
+  selectionCalls.length = 0;
+  figma.currentPage.selection = [];
+  const res2 = await runner.runLayerTool('expand');
+  assert.equal(res2[0].message, '已展开 5 个分组');
+  assert.deepEqual(selectionCalls, [[leaf1.id, leaf3.id, leaf4.id]]);
+  for (const id of [rootFrame.id, groupA.id, subGroup.id, groupB.id, siblingGroup.id]) {
+    assert.ok(expanded.has(id), 'container ' + id + ' expanded on page-wide expand');
+  }
+  assert.deepEqual(figma.currentPage.selection, [], 'temporary selection is cleared after page-wide expand');
+
+  // 3. With empty container selected: no set_selection call, clear empty message.
+  selectionCalls.length = 0;
+  figma.currentPage.selection = [emptyFrame];
+  const res3 = await runner.runLayerTool('expand');
+  assert.equal(res3[0].message, '已展开 1 个分组', 'ancestor rootFrame of emptyFrame is expanded');
+  assert.deepEqual(selectionCalls, [[emptyFrame.id], [emptyFrame.id]]);
+
+  // 4. Solo leaf directly on page: no containers at all.
+  const solo = figma.createRectangle(); solo.name = 'Solo'; page.appendChild(solo);
+  selectionCalls.length = 0;
+  figma.currentPage.selection = [solo];
+  const res4 = await runner.runLayerTool('expand');
+  assert.equal(res4[0].message, '当前没有可展开的分组');
+  assert.deepEqual(selectionCalls, []);
+
+  console.log('PASS: OpenPencil expand-all-groups unfolds all nested containers via LayerTree selection expansion and restores selection');
+}
+
 (async () => {
   await testCodeJsCompatibility();
   await testExportBatches();
   await testTiledReferenceBackdrop();
+  await testOpenPencilExpandAllGroups();
   await testPngHelper();
   await testClientAndRunnerAndExport();
 })().catch(error => {

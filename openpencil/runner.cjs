@@ -582,13 +582,73 @@ function createRunner(client, runnerOptions = {}) {
 
   async function runLayerTool(action, target = {}) {
     const sel = await resolveSelectionIds(target);
+    const effectiveTarget = sel.target || target;
+    if (action === 'expand') {
+      // OpenPencil's LayerTree stores expand state in the UI and expands every ancestor of
+      // selected nodes when `selection:changed` fires. Collecting one child from each deepest
+      // non-empty container lets a single `set_selection` call unfold every branch, then we
+      // restore the user's original selection while expanded branches stay open.
+      const body = [
+        'const roots = _selectionRoots();',
+        'const scope = roots.length ? roots : (figma.currentPage && figma.currentPage.children ? figma.currentPage.children.slice() : []);',
+        'const containerIds = new Set();',
+        'const targetIds = [];',
+        'const targetSeen = new Set();',
+        'function pushTarget(id) { if (id && !targetSeen.has(id)) { targetSeen.add(id); targetIds.push(id); } }',
+        'for (let i = 0; i < roots.length; i++) {',
+        '  let anc = roots[i].parent, hasAnc = false;',
+        '  while (anc && anc.type !== "PAGE") {',
+        '    containerIds.add(anc.id);',
+        '    if ("expanded" in anc && anc.expanded === false) { try { anc.expanded = true; } catch {} }',
+        '    hasAnc = true;',
+        '    anc = anc.parent;',
+        '  }',
+        '  if (hasAnc && (!roots[i].children || !roots[i].children.length)) pushTarget(roots[i].id);',
+        '}',
+        'function walk(node) {',
+        '  if (!node || !node.children || !node.children.length) return false;',
+        '  if (node.type !== "PAGE") {',
+        '    containerIds.add(node.id);',
+        '    if ("expanded" in node && node.expanded === false) { try { node.expanded = true; } catch {} }',
+        '  }',
+        '  let hasContainerChild = false;',
+        '  for (let i = 0; i < node.children.length; i++) {',
+        '    if (walk(node.children[i])) hasContainerChild = true;',
+        '  }',
+        '  if (!hasContainerChild && node.type !== "PAGE") {',
+        '    const first = node.children[0];',
+        '    if (first && first.id) pushTarget(first.id);',
+        '  }',
+        '  return true;',
+        '}',
+        'for (let i = 0; i < scope.length; i++) walk(scope[i]);',
+        'return { containerCount: containerIds.size, targetIds };',
+      ].join('\n');
+      const script = buildEvalScript(body, { workspacePlugin, selectionIds: sel.ids });
+      const { result } = await client.evalCode(script, effectiveTarget);
+      const containerCount = result && typeof result.containerCount === 'number' ? result.containerCount : 0;
+      const targetIds = result && Array.isArray(result.targetIds) ? result.targetIds : [];
+      if (targetIds.length) {
+        await client.callTool('set_selection', { ids: targetIds }, effectiveTarget);
+        if (sel.ids.length) {
+          try {
+            await client.callTool('set_selection', { ids: sel.ids }, effectiveTarget);
+          } catch {}
+        } else {
+          try {
+            await client.evalCode('figma.currentPage.selection = []; return true;', effectiveTarget);
+          } catch {}
+        }
+      }
+      const message = containerCount > 0 ? ('已展开 ' + containerCount + ' 个分组') : '当前没有可展开的分组';
+      return [{ type: 'tool-result', message }];
+    }
     const body = [
       'runLayerTool(' + JSON.stringify(action) + ');',
       'return { messages: __f2aMessages, nextSelectionIds: (__f2aOrigFigma.currentPage.selection || []).map(n => n.id) };',
     ].join('\n');
     const script = buildEvalScript(body, { workspacePlugin, selectionIds: sel.ids });
-    const { result } = await client.evalCode(script, sel.target || target);
-    const effectiveTarget = sel.target || target;
+    const { result } = await client.evalCode(script, effectiveTarget);
     if (result && Array.isArray(result.nextSelectionIds) && result.nextSelectionIds.length) {
       try {
         await client.callTool('set_selection', { ids: result.nextSelectionIds }, effectiveTarget);

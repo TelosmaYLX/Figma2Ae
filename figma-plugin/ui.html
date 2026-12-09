@@ -215,7 +215,7 @@
     <div class="tool-actions">
       <button id="detach-instances" disabled>分离实例</button>
       <button id="convert-groups" disabled>Group 转 Frame</button>
-      <button id="expand-groups" disabled>展开空分组</button>
+      <button id="expand-groups" title="展开所选范围（未选中时展开当前页）内所有折叠的分组" disabled>展开所有分组</button>
       <button id="delete-hidden" disabled>清理隐藏图层</button>
     </div>
   </details>
@@ -631,7 +631,7 @@
   };
   for (var toolId in toolButtons) (function (id) {
     $(id).onclick = function () {
-      if (!requireSelection()) return;
+      if (toolButtons[id] !== 'expand' && !requireSelection()) return;
       parent.postMessage({ pluginMessage: { type: 'layer-tool', action: toolButtons[id] } }, '*');
     };
   })(toolId);
