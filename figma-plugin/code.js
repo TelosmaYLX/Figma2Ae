@@ -678,6 +678,17 @@ function _imageCropPlacement(n, paint) {
   ]);
   return [m[0][0], m[1][0], m[0][1], m[1][1], m[0][2], m[1][2]];
 }
+function _nodeMatrix(n) {
+  try {
+    var m = n && n.absoluteTransform;
+    return (m && m[0] && m[1]) ? [m[0][0], m[1][0], m[0][1], m[1][1], m[0][2], m[1][2]] : null;
+  } catch (e) { return null; }
+}
+function _matrixIsDegenerate(a, b, c, d) {
+  var len1 = Math.sqrt(a * a + b * b), len2 = Math.sqrt(c * c + d * d);
+  if (!(len1 > 1e-6 && len2 > 1e-6)) return true;
+  return Math.abs(a * d - b * c) <= 1e-6 * len1 * len2;
+}
 function _matrixHasSkew(a, b, c, d) {
   var len1 = Math.sqrt(a * a + b * b), len2 = Math.sqrt(c * c + d * d);
   if (!(len1 > 0 && len2 > 0)) return true;
@@ -700,10 +711,21 @@ function _imagePaintHasSkew(n, paint) {
   }
   return false;
 }
+function _imagePaintHasDegenerateTransform(n, paint) {
+  var nm = _nodeMatrix(n);
+  if (nm && _matrixIsDegenerate(nm[0], nm[1], nm[2], nm[3])) return true;
+  if (paint && paint.scaleMode === 'CROP' && paint.imageTransform) {
+    try {
+      var m = _imageCropPlacement(n, paint);
+      if (_matrixIsDegenerate(m[0], m[1], m[2], m[3])) return true;
+    } catch (e) { return true; }
+  }
+  return false;
+}
 function _canPlaceOriginalImage(n, paint) {
   var corners = [n.topLeftRadius, n.topRightRadius, n.bottomLeftRadius, n.bottomRightRadius];
   if (['RECTANGLE', 'ROUNDED_RECTANGLE', 'ELLIPSE', 'FRAME', 'COMPONENT', 'INSTANCE'].indexOf(n.type) < 0 ||
-      paint.scaleMode === 'TILE' || paint.rotation || _imagePaintHasSkew(n, paint) ||
+      paint.scaleMode === 'TILE' || paint.rotation || _imagePaintHasDegenerateTransform(n, paint) ||
       n.cornerRadius === figma.mixed || corners.some(function (r) { return r !== corners[0]; }) ||
       (n.cornerSmoothing && (n.cornerRadius || corners[0])) ||
       (n.arcData && (n.arcData.innerRadius || Math.abs(n.arcData.endingAngle - n.arcData.startingAngle) < 2 * Math.PI - 1e-5)))
@@ -762,7 +784,7 @@ function _singleImageNeedsRaster(n, effects) {
       var p = paints[i];
       if (p.visible === false || p.type !== 'IMAGE') continue;
       image = true;
-      if (_imagePaintHasSkew(n, p)) skew = true;
+      if (_imagePaintHasSkew(n, p) && !_canPlaceOriginalImage(n, p)) skew = true;
       // AE's centred cover-fit is NOT Figma CROP: imageTransform carries the user's crop/zoom.
       // Export just this leaf as rendered by Figma, retaining its own layer and full-resolution
       // appearance instead of silently discarding that transform.
@@ -811,9 +833,12 @@ function _collectRasterCandidates(root, organize, matchSourceRendering, mergedSc
         if (paint.visible === false) continue;
         if (paint.type === 'IMAGE') {
           if (!paint.imageHash) throw _layerError(n, '图层「' + n.name + '」的图片素材缺失');
+          if (pl === 0 && _imagePaintHasDegenerateTransform(n, paint)) {
+            throw _layerError(n, '图层「' + n.name + '」存在无效的零面积变形，无法导出');
+          }
           if (pl === 0 && _hasImageAdjustments(paint)) adjustedImageFill = true;
           if (pl === 0 && paint.scaleMode === 'TILE') tiledFill = true;
-          if (pl === 0 && _imagePaintHasSkew(n, paint)) skewedImageFill = true;
+          if (pl === 0 && _imagePaintHasSkew(n, paint) && !_canPlaceOriginalImage(n, paint)) skewedImageFill = true;
         } else if (['SOLID', 'GRADIENT_LINEAR', 'GRADIENT_RADIAL'].indexOf(paint.type) === -1) {
           unsupportedPaint.push({ GRADIENT_ANGULAR: '角度渐变', GRADIENT_DIAMOND: '菱形渐变', VIDEO: '视频', PATTERN: '图案', SHADER: '着色器' }[paint.type] || paint.type);
         }
@@ -1573,8 +1598,28 @@ async function _exportRasterPng(im) {
   }
 }
 
+function _applyAbsoluteTransform(node, m, width, height) {
+  try {
+    node.relativeTransform = m;
+    return;
+  } catch (e) {
+    var lenX = Math.sqrt(m[0][0] * m[0][0] + m[1][0] * m[1][0]);
+    var lenY = Math.sqrt(m[0][1] * m[0][1] + m[1][1] * m[1][1]);
+    if (lenX > 1e-6 && lenY > 1e-6 && typeof node.resizeWithoutConstraints === 'function') {
+      node.resizeWithoutConstraints(width * lenX, height * lenY);
+      node.relativeTransform = [
+        [m[0][0] / lenX, m[0][1] / lenY, m[0][2]],
+        [m[1][0] / lenX, m[1][1] / lenY, m[1][2]]
+      ];
+      return;
+    }
+    throw e;
+  }
+}
+
 async function _exportRasterFill(im) {
-  var n = im.rasterNode, useTempRect = _isContainer(n) || (_isRect(n) && typeof figma.createRectangle === 'function');
+  var n = im.rasterNode, skewed = _nodeHasSkew(n);
+  var useTempRect = (_isContainer(n) || (_isRect(n) && !skewed)) && typeof figma.createRectangle === 'function';
   var paint = useTempRect ? figma.createRectangle() : n.clone();
   try {
     // A rectangle with the frame's exact geometry renders the fill without copying its subtree
@@ -1584,7 +1629,7 @@ async function _exportRasterFill(im) {
       figma.currentPage.appendChild(paint);
       paint.effects = []; paint.strokes = []; paint.opacity = 1; paint.blendMode = 'NORMAL';
     }
-    paint.relativeTransform = n.absoluteTransform;
+    _applyAbsoluteTransform(paint, n.absoluteTransform, n.width, n.height);
     var corners = ['topLeftRadius', 'topRightRadius', 'bottomRightRadius', 'bottomLeftRadius', 'cornerSmoothing'];
     for (var i = 0; i < corners.length; i++) {
       var key = corners[i];
@@ -2523,6 +2568,7 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
       images[im].x -= origin.x; images[im].y -= origin.y;
       images[im].cx -= origin.x; images[im].cy -= origin.y;
       if (images[im].imageMatrix) { images[im].imageMatrix[4] -= origin.x; images[im].imageMatrix[5] -= origin.y; }
+      if (images[im].nodeMatrix) { images[im].nodeMatrix[4] -= origin.x; images[im].nodeMatrix[5] -= origin.y; }
     }
 
     // containers are frame-relative too, so the precomps line up with everything else
@@ -3165,8 +3211,9 @@ function _matteOf(n) {
 function _imagePaintMeta(n, f, rootId, organize, editable) {
   var b = n.absoluteBoundingBox;
   var mode = f.scaleMode || 'FILL';
+  var nodeMatrix = _nodeHasSkew(n) ? _nodeMatrix(n) : null;
   var imageMatrix = null;
-  if (mode === 'CROP' && f.imageTransform && (_useOriginalImages || editable || _usesIndependentMask(n))) {
+  if (mode === 'CROP' && f.imageTransform && (_useOriginalImages || editable || _usesIndependentMask(n) || _isContainer(n))) {
     imageMatrix = _imageCropPlacement(n, f);
   }
   var m = _matteOf(n);
@@ -3188,7 +3235,7 @@ function _imagePaintMeta(n, f, rootId, organize, editable) {
     sourceId: _exportSourceIds[n.id] || n.id,
     name: editable ? (_stripStarPrefix(n.name) || 'image') : _sanitizeRasterName(n.name, 'image'),
     hash: f.imageHash,
-    imageMatrix: imageMatrix, preserveSource: _useOriginalImages || editable || _usesIndependentMask(n),
+    imageMatrix: imageMatrix, nodeMatrix: nodeMatrix, preserveSource: _useOriginalImages || editable || _usesIndependentMask(n),
     imageFilters: editable ? f.filters : null,
     cx: ccx, cy: ccy, cw: lw, ch: lh,
     x: b.x, y: b.y, w: b.width, h: b.height,
@@ -3204,6 +3251,7 @@ function _imagePaintMeta(n, f, rootId, organize, editable) {
   };
 }
 async function _imageNeedsSourceSampling(im, imageSizes, keepImageCrop) {
+  if (im.nodeMatrix || im.imageMatrix) return false;
   var matte = keepImageCrop && im.matte;
   if (matte && (matte.kind !== 'rect' || matte.r || (matte.radii && matte.radii.some(function (r) { return r > 0; })))) return false;
   var size = imageSizes[im.hash];
@@ -3237,7 +3285,7 @@ async function collectImages(root, rootId, organize, rasterFillByNode, matchImag
           var f = n.fills[i];
           if (f.type !== 'IMAGE' || f.visible === false || !f.imageHash) continue;
           var im = _imagePaintMeta(n, f, rootId, organize, false);
-          var renderFill = _imagePaintHasSkew(n, f) || (_useOriginalImages && !_canPlaceOriginalImage(n, f));
+          var renderFill = (_imagePaintHasSkew(n, f) || _useOriginalImages) && !_canPlaceOriginalImage(n, f);
           if (renderFill || (matchImageSampling && !im.preserveSource && (im.scaleMode === 'FILL' || im.scaleMode === 'FIT') &&
               (!f.blendMode || f.blendMode === 'NORMAL') && await _imageNeedsSourceSampling(im, imageSizes, keepImageCrop))) {
             im = _rasterFillMeta(n, root, organize);
@@ -3282,7 +3330,7 @@ async function shipImages(images, commandId, deferHashImages) {
     if (deferHashImages && !im.rasterBytes && !im.rasterNode) {
       var deferredMeta = { name: im.name, sourceId: im.sourceId || null, ext: 'png', x: im.x, y: im.y, w: im.w, h: im.h,
         cx: im.cx, cy: im.cy, cw: im.cw, ch: im.ch,
-        natW: 0, natH: 0, scaleMode: im.scaleMode, rasterScale: im.rasterScale || null, imageMatrix: im.imageMatrix || null,
+        natW: 0, natH: 0, scaleMode: im.scaleMode, rasterScale: im.rasterScale || null, imageMatrix: im.imageMatrix || null, nodeMatrix: im.nodeMatrix || null,
         maskSource: im.maskSource || null, maskType: im.maskType || null,
         opacity: im.opacity, rotation: im.rotation, flipY: im.flipY === true, matte: im.matte,
         blend: im.blend || 'NORMAL', path: im.path || null, z: (im.z || 0), maskId: im.maskId || null,
@@ -3329,7 +3377,7 @@ async function shipImages(images, commandId, deferHashImages) {
     } catch (e) { throw _layerError(im, '图片「' + im.name + '」导出失败：' + (e.message || e)); }
     var meta = { name: im.name, sourceId: im.sourceId || null, ext: ext, x: im.x, y: im.y, w: im.w, h: im.h,
                  cx: im.cx, cy: im.cy, cw: im.cw, ch: im.ch,
-                 natW: natW, natH: natH, scaleMode: im.scaleMode, rasterScale: im.rasterScale || null, imageMatrix: im.imageMatrix || null,
+                 natW: natW, natH: natH, scaleMode: im.scaleMode, rasterScale: im.rasterScale || null, imageMatrix: im.imageMatrix || null, nodeMatrix: im.nodeMatrix || null,
                  maskSource: im.maskSource || null, maskType: im.maskType || null,
                  opacity: im.opacity, rotation: im.rotation, flipY: im.flipY === true, matte: im.matte,
                  blend: im.blend || 'NORMAL', path: im.path || null, z: (im.z || 0), maskId: im.maskId || null,
@@ -3340,7 +3388,7 @@ async function shipImages(images, commandId, deferHashImages) {
       meta.imageFilters = {};
       _imageAdjustmentNames.forEach(function (key) { meta.imageFilters[key] = im.imageFilters[key] || 0; });
       // A rectangular FILL at the source aspect ratio has no overflow to crop.
-      if (im.scaleMode === 'FILL' && meta.matte && meta.matte.kind === 'rect' && !meta.matte.r &&
+      if (!im.nodeMatrix && im.scaleMode === 'FILL' && meta.matte && meta.matte.kind === 'rect' && !meta.matte.r &&
           natW > 0 && natH > 0 && Math.abs(im.cw - im.ch * natW / natH) < 0.00001) meta.matte = null;
     }
     if (_bicubicExport && !(im.preserveSource && !im.rasterScale)) {

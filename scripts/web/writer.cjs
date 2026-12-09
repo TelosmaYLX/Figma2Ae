@@ -62,6 +62,28 @@ function rotatedBounds(cx, cy, w, h, rotDeg) {
   return {minX: cx - ex, minY: cy - ey, maxX: cx + ex, maxY: cy + ey};
 }
 
+function matrixBounds(w, h, m) {
+  const [a, b, c, d, e, f] = m;
+  const xs = [e, e + a * w, e + c * h, e + a * w + c * h];
+  const ys = [f, f + b * w, f + d * h, f + b * w + d * h];
+  return {minX: Math.min(...xs), minY: Math.min(...ys), maxX: Math.max(...xs), maxY: Math.max(...ys)};
+}
+
+function resolveImagePixelMatrix(item, nw, nh) {
+  if (item.imageMatrix && item.imageMatrix.length === 6) {
+    const m = item.imageMatrix;
+    return [m[0] / nw, m[1] / nw, m[2] / nh, m[3] / nh, m[4], m[5]];
+  }
+  if (item.nodeMatrix && item.nodeMatrix.length === 6 && !item.rasterScale) {
+    const w = item.cw ?? item.w, h = item.ch ?? item.h;
+    const sc = item.scaleMode === 'FIT' ? Math.min(w / nw, h / nh) : Math.max(w / nw, h / nh);
+    const ox = (w - nw * sc) / 2, oy = (h - nh * sc) / 2;
+    const [na, nb, nc, nd, ntx, nty] = item.nodeMatrix;
+    return [na * sc, nb * sc, nc * sc, nd * sc, ntx + na * ox + nc * oy, nty + nb * ox + nd * oy];
+  }
+  return null;
+}
+
 function imageOrientation(cx, cy, rotation, flipY) {
   if (flipY) return `translate(${num(cx)} ${num(cy)}) rotate(${num(rotation)}) scale(1 -1) translate(${num(-cx)} ${num(-cy)})`;
   return rotation ? `rotate(${num(rotation)} ${num(cx)} ${num(cy)})` : '';
@@ -867,10 +889,9 @@ function buildWebModel(packet) {
       const mime = asset.ext === 'jpg' ? 'jpeg' : asset.ext;
       const maskHref = `data:image/${mime};base64,${asset.base64}`;
       let imgTag;
-      if (image.imageMatrix) {
-        const m = image.imageMatrix;
-        const a = m[0] / nw, b = m[1] / nw, c = m[2] / nh, d = m[3] / nh;
-        imgTag = `<image href="${maskHref}" preserveAspectRatio="none" width="${num(nw)}" height="${num(nh)}" opacity="${num(opacity)}" transform="matrix(${num(a)} ${num(b)} ${num(c)} ${num(d)} ${num(m[4])} ${num(m[5])})"/>`;
+      const maskPixelMat = resolveImagePixelMatrix(image, nw, nh);
+      if (maskPixelMat) {
+        imgTag = `<image href="${maskHref}" preserveAspectRatio="none" width="${num(nw)}" height="${num(nh)}" opacity="${num(opacity)}" transform="matrix(${maskPixelMat.map(num).join(' ')})"/>`;
       } else {
         const scale = image.rasterScale ? (1 / image.rasterScale) : (image.scaleMode === 'FIT' ? Math.min(w / nw, h / nh) : Math.max(w / nw, h / nh));
         const dw = nw * scale, dh = nh * scale;
@@ -880,11 +901,20 @@ function buildWebModel(packet) {
       }
       if (image.matte) {
         const clipId = nextDef('f2a-mclip-');
-        const mattePrim = image.matte.kind === 'ellipse'
-          ? {k: 'ellipse', cx: 0, cy: 0, rx: w / 2, ry: h / 2}
-          : {k: 'rect', cx: 0, cy: 0, w, h, r: image.matte.r || 0};
-        const matteTf = `translate(${num(cx)} ${num(cy)}) rotate(${num(rot)})${image.flipY ? ' scale(1 -1)' : ''}`;
-        rootDefs.push(`<clipPath id="${clipId}">${geometryTag({prim: mattePrim}, ` transform="${matteTf}"`)}</clipPath>`);
+        let matteGeom;
+        if (image.nodeMatrix && image.nodeMatrix.length === 6) {
+          const matAttr = ` transform="matrix(${image.nodeMatrix.map(num).join(' ')})"`;
+          matteGeom = image.matte.kind === 'ellipse'
+            ? `<ellipse cx="${num(w / 2)}" cy="${num(h / 2)}" rx="${num(w / 2)}" ry="${num(h / 2)}"${matAttr}/>`
+            : roundedRectSvgGeom(0, 0, w, h, image.matte.radii, image.matte.r, matAttr);
+        } else {
+          const mattePrim = image.matte.kind === 'ellipse'
+            ? {k: 'ellipse', cx: 0, cy: 0, rx: w / 2, ry: h / 2}
+            : {k: 'rect', cx: 0, cy: 0, w, h, r: image.matte.r || 0};
+          const matteTf = `translate(${num(cx)} ${num(cy)}) rotate(${num(rot)})${image.flipY ? ' scale(1 -1)' : ''}`;
+          matteGeom = geometryTag({prim: mattePrim}, ` transform="${matteTf}"`);
+        }
+        rootDefs.push(`<clipPath id="${clipId}">${matteGeom}</clipPath>`);
         imgTag = `<g clip-path="url(#${clipId})">${imgTag}</g>`;
       }
       inner = imgTag;
@@ -1342,7 +1372,8 @@ function buildWebModel(packet) {
     const dw = nw * scale, dh = nh * scale;
     const imgLeft = cx - dw / 2, imgTop = cy - dh / 2;
     const orientation = imageOrientation(cx, cy, rot, item.flipY);
-    const plainGridImg = !item.matte && !item.imageMatrix && !orientation && !needsSvgEffectFilter(item) &&
+    const pixelMatrix = resolveImagePixelMatrix(item, nw, nh);
+    const plainGridImg = !item.matte && !pixelMatrix && !orientation && !needsSvgEffectFilter(item) &&
       [imgLeft, imgTop, imgLeft + dw, imgTop + dh].every(isGridAligned);
 
     let html;
@@ -1364,12 +1395,11 @@ function buildWebModel(packet) {
       // image positions or dimensions on 125%/150%/175% displays.
       let b;
       if (item.matte) {
-        b = rotatedBounds(cx, cy, width, height, rot);
-      } else if (item.imageMatrix) {
-        const m = item.imageMatrix;
-        const xs = [m[4], m[4] + m[0], m[4] + m[2], m[4] + m[0] + m[2]];
-        const ys = [m[5], m[5] + m[1], m[5] + m[3], m[5] + m[1] + m[3]];
-        b = {minX: Math.min(...xs), minY: Math.min(...ys), maxX: Math.max(...xs), maxY: Math.max(...ys)};
+        b = (item.nodeMatrix && item.nodeMatrix.length === 6)
+          ? matrixBounds(width, height, item.nodeMatrix)
+          : rotatedBounds(cx, cy, width, height, rot);
+      } else if (pixelMatrix) {
+        b = matrixBounds(nw, nh, pixelMatrix);
       } else {
         b = rotatedBounds(cx, cy, dw, dh, rot);
       }
@@ -1382,10 +1412,8 @@ function buildWebModel(packet) {
 
       const localDefs = [];
       let imgTag;
-      if (item.imageMatrix) {
-        const m = item.imageMatrix;
-        const a = m[0] / nw, b1 = m[1] / nw, c = m[2] / nh, d = m[3] / nh;
-        imgTag = `<image href="${escapeHtml(href)}" width="${num(nw)}" height="${num(nh)}" preserveAspectRatio="none" transform="matrix(${num(a)} ${num(b1)} ${num(c)} ${num(d)} ${num(m[4])} ${num(m[5])})"${gradeAttrs}/>`;
+      if (pixelMatrix) {
+        imgTag = `<image href="${escapeHtml(href)}" width="${num(nw)}" height="${num(nh)}" preserveAspectRatio="none" transform="matrix(${pixelMatrix.map(num).join(' ')})"${gradeAttrs}/>`;
       } else {
         const tf = orientation ? ` transform="${orientation}"` : '';
         imgTag = `<image href="${escapeHtml(href)}" x="${num(imgLeft)}" y="${num(imgTop)}" width="${num(dw)}" height="${num(dh)}" preserveAspectRatio="none"${tf}${gradeAttrs}/>`;
@@ -1394,10 +1422,18 @@ function buildWebModel(packet) {
       let body = imgTag;
       if (item.matte) {
         const clipId = nextDef('f2a-iclip-');
-        const rotAttr = orientation ? ` transform="${orientation}"` : '';
-        const matteGeom = item.matte.kind === 'ellipse'
-          ? `<ellipse cx="${num(cx)}" cy="${num(cy)}" rx="${num(width / 2)}" ry="${num(height / 2)}"${rotAttr}/>`
-          : roundedRectSvgGeom(cx - width / 2, cy - height / 2, width, height, item.matte.radii, item.matte.r, rotAttr);
+        let matteGeom;
+        if (item.nodeMatrix && item.nodeMatrix.length === 6) {
+          const matAttr = ` transform="matrix(${item.nodeMatrix.map(num).join(' ')})"`;
+          matteGeom = item.matte.kind === 'ellipse'
+            ? `<ellipse cx="${num(width / 2)}" cy="${num(height / 2)}" rx="${num(width / 2)}" ry="${num(height / 2)}"${matAttr}/>`
+            : roundedRectSvgGeom(0, 0, width, height, item.matte.radii, item.matte.r, matAttr);
+        } else {
+          const rotAttr = orientation ? ` transform="${orientation}"` : '';
+          matteGeom = item.matte.kind === 'ellipse'
+            ? `<ellipse cx="${num(cx)}" cy="${num(cy)}" rx="${num(width / 2)}" ry="${num(height / 2)}"${rotAttr}/>`
+            : roundedRectSvgGeom(cx - width / 2, cy - height / 2, width, height, item.matte.radii, item.matte.r, rotAttr);
+        }
         localDefs.push(`<clipPath id="${clipId}">${matteGeom}</clipPath>`);
         body = `<g clip-path="url(#${clipId})">${imgTag}</g>`;
       }

@@ -1403,7 +1403,9 @@ var AEShapeBuilder = (function () {
                       Math.abs(sdata.fill[1]) < 0.01 &&
                       Math.abs(sdata.fill[2] - 1) < 0.01);
           }
-          if (isSlot) {
+          if (isSlot && !sdata.stroke && !sdata.strokeGradient && !sdata.layerStroke &&
+              !sdata.gradient && (!sdata.fill || (Math.abs(sdata.fill[0] - 254 / 255) < 0.01 &&
+              Math.abs(sdata.fill[1]) < 0.01 && Math.abs(sdata.fill[2] - 1) < 0.01))) {
             lyr.name = "MK image slot";
             lyr.enabled = false;
             zeroTransform(lyr);
@@ -1997,6 +1999,68 @@ var AEShapeBuilder = (function () {
     }
   }
 
+  function resolveImagePixelMatrix(im, nw, nh, fw, fh) {
+    if (im.imageMatrix && im.imageMatrix.length === 6) {
+      var m = im.imageMatrix;
+      return [m[0] / nw, m[1] / nw, m[2] / nh, m[3] / nh, m[4], m[5]];
+    }
+    if (im.nodeMatrix && im.nodeMatrix.length === 6 && !im.rasterScale) {
+      var sx = fw / nw, sy = fh / nh;
+      var sc = (im.scaleMode === 'FIT') ? Math.min(sx, sy) : Math.max(sx, sy);
+      var ox = (fw - nw * sc) / 2, oy = (fh - nh * sc) / 2;
+      var nm = im.nodeMatrix;
+      return [nm[0] * sc, nm[1] * sc, nm[2] * sc, nm[3] * sc,
+              nm[4] + nm[0] * ox + nm[2] * oy, nm[5] + nm[1] * ox + nm[3] * oy];
+    }
+    return null;
+  }
+
+  function buildSkewedMatteShape(matte, w, h, nm) {
+    var k = 0.5522847498307936, verts = [], inT = [], outT = [], i;
+    if (matte.kind === 'ellipse') {
+      var rx = w / 2, ry = h / 2, kx = rx * k, ky = ry * k;
+      verts = [[rx, 0], [w, ry], [rx, h], [0, ry]];
+      inT = [[-kx, 0], [0, -ky], [kx, 0], [0, ky]];
+      outT = [[kx, 0], [0, ky], [-kx, 0], [0, -ky]];
+    } else {
+      var tl, tr, br, bl;
+      if (matte.radii && matte.radii.length === 4) {
+        tl = Math.max(0, matte.radii[0] || 0); tr = Math.max(0, matte.radii[1] || 0);
+        br = Math.max(0, matte.radii[2] || 0); bl = Math.max(0, matte.radii[3] || 0);
+      } else {
+        tl = tr = br = bl = Math.max(0, matte.r || 0);
+      }
+      var s = Math.min(1,
+        tl + tr > 0 ? w / (tl + tr) : 1, bl + br > 0 ? w / (bl + br) : 1,
+        tl + bl > 0 ? h / (tl + bl) : 1, tr + br > 0 ? h / (tr + br) : 1);
+      tl *= s; tr *= s; br *= s; bl *= s;
+      if (!tl && !tr && !br && !bl) {
+        verts = [[0, 0], [w, 0], [w, h], [0, h]];
+        inT = [[0, 0], [0, 0], [0, 0], [0, 0]];
+        outT = [[0, 0], [0, 0], [0, 0], [0, 0]];
+      } else {
+        var addCorner = function (p1, o1, p2, i2) {
+          verts.push(p1); inT.push([0, 0]); outT.push(o1);
+          if (p2[0] !== p1[0] || p2[1] !== p1[1]) { verts.push(p2); inT.push(i2); outT.push([0, 0]); }
+        };
+        addCorner([w - tr, 0], [tr * k, 0], [w, tr], [0, -tr * k]);
+        addCorner([w, h - br], [0, br * k], [w - br, h], [br * k, 0]);
+        addCorner([bl, h], [-bl * k, 0], [0, h - bl], [0, bl * k]);
+        addCorner([0, tl], [0, -tl * k], [tl, 0], [-tl * k, 0]);
+      }
+    }
+    var na = nm[0], nb = nm[1], nc = nm[2], nd = nm[3], ntx = nm[4], nty = nm[5];
+    var tv = [], ti = [], to = [];
+    for (i = 0; i < verts.length; i++) {
+      tv.push([na * verts[i][0] + nc * verts[i][1] + ntx, nb * verts[i][0] + nd * verts[i][1] + nty]);
+      ti.push([na * inT[i][0] + nc * inT[i][1], nb * inT[i][0] + nd * inT[i][1]]);
+      to.push([na * outT[i][0] + nc * outT[i][1], nb * outT[i][0] + nd * outT[i][1]]);
+    }
+    var sh = new Shape();
+    sh.vertices = tv; sh.inTangents = ti; sh.outTangents = to; sh.closed = true;
+    return sh;
+  }
+
   function createImageFootage(comp, im, folder, gradeSource) {
     // ExtendScript decodes URI escapes even when given a filesystem path.
     var f = new File(File.encode(folder + "/" + im.file));
@@ -2033,14 +2097,39 @@ var AEShapeBuilder = (function () {
     tg.property("ADBE Position").setValue([fx0, fy0, 0]);
     tg.property("ADBE Scale").setValue([sc * 100, (im.flipY ? -sc : sc) * 100, 100]);
     if (im.rotation) { try { tg.property("ADBE Rotate Z").setValue(im.rotation); } catch (er) {} }
-    if (im.imageMatrix) {
-      var m = im.imageMatrix, a = m[0] / nw, b = m[1] / nw, c = m[2] / nh, d = m[3] / nh;
-      var scaleX = Math.sqrt(a * a + b * b), scaleY = (a * d - b * c) / scaleX;
-      if (Math.abs(a * c + b * d) > 0.00001 * Math.max(scaleX * Math.abs(scaleY), 0.00000001))
-        throw new Error('暂不支持该图片裁剪倾斜');
-      tg.property("ADBE Scale").setValue([scaleX * 100, scaleY * 100, 100]);
-      tg.property("ADBE Rotate Z").setValue(Math.atan2(b, a) * 180 / Math.PI);
-      tg.property("ADBE Position").setValue([m[4] + (m[0] + m[2]) / 2, m[5] + (m[1] + m[3]) / 2, 0]);
+    var skewParent = null;
+    var pixelMat = resolveImagePixelMatrix(im, nw, nh, fw, fh);
+    if (pixelMat) {
+      var a = pixelMat[0], b = pixelMat[1], c = pixelMat[2], d = pixelMat[3], e = pixelMat[4], f0 = pixelMat[5];
+      var len1 = Math.sqrt(a * a + b * b), len2 = Math.sqrt(c * c + d * d), det = a * d - b * c;
+      if (!(len1 > 1e-8 && len2 > 1e-8) || Math.abs(det) <= 1e-8 * len1 * len2)
+        throw new Error('图片变形无效（零面积），无法导出');
+      var posX = e + (a * nw + c * nh) / 2, posY = f0 + (b * nw + d * nh) / 2;
+      if (Math.abs(a * c + b * d) > 0.00001 * len1 * len2) {
+        var ee = (a + d) / 2, ff = (a - d) / 2, gg = (b + c) / 2, hh = (b - c) / 2;
+        var qq = Math.sqrt(ee * ee + hh * hh), rr = Math.sqrt(ff * ff + gg * gg);
+        var scaleX = qq + rr, scaleY = qq - rr;
+        var a1 = Math.atan2(hh, ee), a2 = Math.atan2(gg, ff);
+        var rotOuter = (a1 + a2) * 90 / Math.PI, rotInner = (a1 - a2) * 90 / Math.PI;
+        skewParent = comp.layers.addNull();
+        skewParent.name = (im.name || "Image") + " skew";
+        skewParent.enabled = false;
+        var stg = skewParent.property("ADBE Transform Group");
+        stg.property("ADBE Anchor Point").setValue([0, 0, 0]);
+        stg.property("ADBE Position").setValue([posX, posY, 0]);
+        stg.property("ADBE Scale").setValue([scaleX * 100, scaleY * 100, 100]);
+        try { stg.property("ADBE Rotate Z").setValue(rotOuter); } catch (ero) {}
+        skewParent.moveAfter(lyr);
+        lyr.parent = skewParent;
+        tg.property("ADBE Position").setValue([0, 0, 0]);
+        tg.property("ADBE Scale").setValue([100, 100, 100]);
+        try { tg.property("ADBE Rotate Z").setValue(rotInner); } catch (eri) {}
+      } else {
+        var scaleX2 = len1, scaleY2 = det / scaleX2;
+        tg.property("ADBE Scale").setValue([scaleX2 * 100, scaleY2 * 100, 100]);
+        try { tg.property("ADBE Rotate Z").setValue(Math.atan2(b, a) * 180 / Math.PI); } catch (er1) {}
+        tg.property("ADBE Position").setValue([posX, posY, 0]);
+      }
     }
     if (im.opacity != null && im.opacity < 1) tg.property("ADBE Opacity").setValue(im.opacity * 100);
 
@@ -2052,38 +2141,48 @@ var AEShapeBuilder = (function () {
       var grp = contents.addProperty("ADBE Vector Group");
       grp.name = "Crop";
       var gc = grp.property("ADBE Vectors Group");
-      // Build the crop shape around the ORIGIN, then rotate/position the whole layer —
-      // that way the matte turns with the picture instead of staying axis-aligned.
-      if (im.matte.kind === 'ellipse') {
-        var el = gc.addProperty("ADBE Vector Shape - Ellipse");
-        el.property("ADBE Vector Ellipse Size").setValue([fw, fh]);
-        el.property("ADBE Vector Ellipse Position").setValue([0, 0]);
+      var mtg = mt.property("ADBE Transform Group");
+      mtg.property("ADBE Anchor Point").setValue([0, 0, 0]);
+      if (im.nodeMatrix && im.nodeMatrix.length === 6) {
+        var sp = gc.addProperty("ADBE Vector Shape - Group");
+        sp.property("ADBE Vector Shape").setValue(buildSkewedMatteShape(im.matte, fw, fh, im.nodeMatrix));
+        mtg.property("ADBE Position").setValue([0, 0, 0]);
       } else {
-        var rc = gc.addProperty("ADBE Vector Shape - Rect");
-        rc.property("ADBE Vector Rect Size").setValue([fw, fh]);
-        rc.property("ADBE Vector Rect Position").setValue([0, 0]);
-        if (im.matte.r) rc.property("ADBE Vector Rect Roundness").setValue(im.matte.r);
+        // Build the crop shape around the ORIGIN, then rotate/position the whole layer —
+        // that way the matte turns with the picture instead of staying axis-aligned.
+        if (im.matte.kind === 'ellipse') {
+          var el = gc.addProperty("ADBE Vector Shape - Ellipse");
+          el.property("ADBE Vector Ellipse Size").setValue([fw, fh]);
+          el.property("ADBE Vector Ellipse Position").setValue([0, 0]);
+        } else {
+          var rc = gc.addProperty("ADBE Vector Shape - Rect");
+          rc.property("ADBE Vector Rect Size").setValue([fw, fh]);
+          rc.property("ADBE Vector Rect Position").setValue([0, 0]);
+          if (im.matte.r) rc.property("ADBE Vector Rect Roundness").setValue(im.matte.r);
+        }
+        mtg.property("ADBE Position").setValue([fx0, fy0, 0]);
+        if (im.rotation) { try { mtg.property("ADBE Rotate Z").setValue(im.rotation); } catch (er2) {} }
+        if (im.flipY) mtg.property("ADBE Scale").setValue([100, -100, 100]);
       }
       var fl = gc.addProperty("ADBE Vector Graphic - Fill");
       fl.property("ADBE Vector Fill Color").setValue([1, 1, 1, 1]);
-      var mtg = mt.property("ADBE Transform Group");
-      mtg.property("ADBE Anchor Point").setValue([0, 0, 0]);
-      mtg.property("ADBE Position").setValue([fx0, fy0, 0]);
-      if (im.rotation) { try { mtg.property("ADBE Rotate Z").setValue(im.rotation); } catch (er2) {} }
-      if (im.flipY) mtg.property("ADBE Scale").setValue([100, -100, 100]);
       mt.moveBefore(lyr);                       // a matte must sit directly above
       try { lyr.setTrackMatte(mt, TrackMatteType.ALPHA); }   // AE 23+
       catch (e1) { try { lyr.trackMatteType = TrackMatteType.ALPHA; } catch (e2) {} }
       mt.enabled = false;                       // matte layers render off, as usual
     }
     // Two different masks cannot share one AE track-matte slot. More importantly, a crop
-    // matte must never be separated from its footage by a later group precompose. Pack the
-    // pair into its own small comp immediately; the Figma mask (if any) can then be applied
-    // to this precomp on the outside.
-    if (mt) {
+    // matte (or skew parent null) must never be separated from its footage by a later group
+    // precompose. Pack them into their own small comp immediately; the Figma mask (if any)
+    // can then be applied to this precomp on the outside.
+    if (mt || skewParent) {
       try {
-        var cropIndices = [mt.index, lyr.index];
-        var cropComp = comp.layers.precompose(cropIndices, (im.name || "Image") + " crop", true);
+        var cropIndices = [];
+        if (mt) cropIndices.push(mt.index);
+        cropIndices.push(lyr.index);
+        if (skewParent) cropIndices.push(skewParent.index);
+        cropIndices.sort(function (x, y) { return x - y; });
+        var cropComp = comp.layers.precompose(cropIndices, (im.name || "Image") + (mt ? " crop" : " skew"), true);
         if (gradeSource) {
           for (var ci = 1; ci <= cropComp.numLayers; ci++) {
             if (cropComp.layer(ci).source === gradeSource) {

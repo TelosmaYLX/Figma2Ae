@@ -629,13 +629,91 @@ class Writer:
                 self.fail('image-grade', item, '图片调色效果写入失败：' + str(error))
         self.grade_requests = []
 
+    @staticmethod
+    def matrix_has_skew(matrix):
+        if not matrix or len(matrix) < 4:
+            return False
+        a, b, c, d = matrix[0], matrix[1], matrix[2], matrix[3]
+        len1, len2 = math.hypot(a, b), math.hypot(c, d)
+        return not (len1 > 0 and len2 > 0) or abs(a * c + b * d) > 1e-5 * len1 * len2
+
+    @staticmethod
+    def image_pixel_matrix(item, nw, nh):
+        if item.get('imageMatrix') and len(item['imageMatrix']) == 6:
+            m = item['imageMatrix']
+            return [m[0] / nw, m[1] / nw, m[2] / nh, m[3] / nh, m[4], m[5]]
+        if item.get('nodeMatrix') and len(item['nodeMatrix']) == 6 and not item.get('rasterScale'):
+            width, height = item.get('cw', item['w']), item.get('ch', item['h'])
+            scales = [width / nw, height / nh]
+            scale = min(scales) if item.get('scaleMode') == 'FIT' else max(scales)
+            ox, oy = (width - nw * scale) / 2, (height - nh * scale) / 2
+            na, nb, nc, nd, ntx, nty = item['nodeMatrix']
+            return [na * scale, nb * scale, nc * scale, nd * scale,
+                    ntx + na * ox + nc * oy, nty + nb * ox + nd * oy]
+        return None
+
+    @staticmethod
+    def decompose_affine(a, b, c, d):
+        e, f = (a + d) / 2, (a - d) / 2
+        g, h = (b + c) / 2, (b - c) / 2
+        q, r = math.hypot(e, h), math.hypot(f, g)
+        sx, sy = q + r, q - r
+        a1, a2 = math.atan2(h, e), math.atan2(g, f)
+        return sx, sy, math.degrees((a1 + a2) / 2), math.degrees((a1 - a2) / 2)
+
+    @staticmethod
+    def matte_subpath(matte, width, height, matrix):
+        k = 0.5522847498307936
+        if matte.get('kind') == 'ellipse':
+            rx, ry = width / 2, height / 2
+            kx, ky = rx * k, ry * k
+            verts = [[rx, 0], [width, ry], [rx, height], [0, ry]]
+            in_t = [[-kx, 0], [0, -ky], [kx, 0], [0, ky]]
+            out_t = [[kx, 0], [0, ky], [-kx, 0], [0, -ky]]
+        else:
+            radii = matte.get('radii')
+            if radii and len(radii) == 4:
+                tl, tr, br, bl = [max(0.0, float(v or 0)) for v in radii]
+            else:
+                r = max(0.0, float(matte.get('r') or 0))
+                tl = tr = br = bl = r
+            scale = min(1.0,
+                        width / (tl + tr) if tl + tr > 0 else 1.0,
+                        width / (bl + br) if bl + br > 0 else 1.0,
+                        height / (tl + bl) if tl + bl > 0 else 1.0,
+                        height / (tr + br) if tr + br > 0 else 1.0)
+            tl, tr, br, bl = tl * scale, tr * scale, br * scale, bl * scale
+            if tl == tr == br == bl == 0:
+                verts = [[0, 0], [width, 0], [width, height], [0, height]]
+                in_t = [[0, 0]] * 4
+                out_t = [[0, 0]] * 4
+            else:
+                verts, in_t, out_t = [], [], []
+                def corner(p1, out1, p2, in2):
+                    verts.append(p1); in_t.append([0, 0]); out_t.append(out1)
+                    if p2 != p1:
+                        verts.append(p2); in_t.append(in2); out_t.append([0, 0])
+                corner([width - tr, 0], [tr * k, 0], [width, tr], [0, -tr * k])
+                corner([width, height - br], [0, br * k], [width - br, height], [br * k, 0])
+                corner([bl, height], [-bl * k, 0], [0, height - bl], [0, bl * k])
+                corner([0, tl], [0, -tl * k], [tl, 0], [-tl * k, 0])
+        na, nb, nc, nd, ntx, nty = matrix
+        return {
+            'verts': [[na * x + nc * y + ntx, nb * x + nd * y + nty] for x, y in verts],
+            'inT': [[na * x + nc * y, nb * x + nd * y] for x, y in in_t],
+            'outT': [[na * x + nc * y, nb * x + nd * y] for x, y in out_t],
+            'closed': True,
+        }
+
     def image(self, context, item, index):
         filters = item.get('imageFilters')
-        wrap_crop = item.get('matte') and (filters or item.get('maskId') or item.get('maskSource'))
+        has_skew = bool(item.get('nodeMatrix')) or self.matrix_has_skew(item.get('imageMatrix'))
+        wrap_crop = (item.get('matte') and (filters or item.get('maskId') or item.get('maskSource'))) or has_skew
         if not wrap_crop:
             return self.image_layer(context, item, index)
-        crop_comp = self.comp(item['name'] + ' crop', context['comp'].width, context['comp'].height, self.precomps)
-        inner = self.image_layer({**context, 'comp': crop_comp}, {**item, 'blend': 'NORMAL'}, index, grade=False)
+        suffix = ' crop' if item.get('matte') else ' skew'
+        crop_comp = self.comp(item['name'] + suffix, context['comp'].width, context['comp'].height, self.precomps)
+        inner = self.image_layer({**context, 'comp': crop_comp}, {**item, 'blend': 'NORMAL', 'hidden': False}, index, grade=False)
         if filters and not self.grade_effect:
             from image_grade import bind_grade_controls, publish_inputs
             publish_inputs(crop_comp, inner)
@@ -679,17 +757,35 @@ class Writer:
         layer.transform.position.value = [cx - context['x'], cy - context['y'], 0]
         layer.transform.scale.value = [scale * 100, (-scale if item.get('flipY') else scale) * 100, 100]
         layer.transform.rotation.value = item.get('rotation', 0)
-        if item.get('imageMatrix'):
-            m = item['imageMatrix']
-            a, b, c, d = m[0] / nw, m[1] / nw, m[2] / nh, m[3] / nh
-            sx = math.hypot(a, b)
-            sy = (a * d - b * c) / sx
-            if abs(a * c + b * d) > 1e-5 * max(sx * abs(sy), 1e-8):
-                self.fail('image-skew', item, '暂不支持该图片裁剪倾斜')
-            layer.transform.scale.value = [sx * 100, sy * 100, 100]
-            layer.transform.rotation.value = math.degrees(math.atan2(b, a))
-            layer.transform.position.value = [m[4] + (m[0] + m[2]) / 2 - context['x'],
-                                               m[5] + (m[1] + m[3]) / 2 - context['y'], 0]
+        pixel_matrix = self.image_pixel_matrix(item, nw, nh)
+        if pixel_matrix:
+            a, b, c, d, e, f = pixel_matrix
+            len1, len2 = math.hypot(a, b), math.hypot(c, d)
+            det = a * d - b * c
+            if not (len1 > 1e-8 and len2 > 1e-8) or abs(det) <= 1e-8 * len1 * len2:
+                self.fail('image-transform', item, '图片变形无效（零面积），无法导出')
+            pos_x = e + (a * nw + c * nh) / 2 - context['x']
+            pos_y = f + (b * nw + d * nh) / 2 - context['y']
+            if abs(a * c + b * d) > 1e-5 * len1 * len2:
+                sx, sy, rot_outer, rot_inner = self.decompose_affine(a, b, c, d)
+                skew_parent = context['comp'].add_null()
+                skew_parent.name = layer.name + ' skew'
+                skew_parent.enabled = False
+                skew_parent.transform.anchor_point.value = [0, 0, 0]
+                skew_parent.transform.position.value = [pos_x, pos_y, 0]
+                skew_parent.transform.scale.value = [sx * 100, sy * 100, 100]
+                skew_parent.transform.rotation.value = rot_outer
+                skew_parent.move_after(layer)
+                layer.parent = skew_parent
+                layer.transform.position.value = [0, 0, 0]
+                layer.transform.scale.value = [100, 100, 100]
+                layer.transform.rotation.value = rot_inner
+            else:
+                sx = len1
+                sy = det / sx
+                layer.transform.scale.value = [sx * 100, sy * 100, 100]
+                layer.transform.rotation.value = math.degrees(math.atan2(b, a))
+                layer.transform.position.value = [pos_x, pos_y, 0]
         if item.get('reference'):
             layer.enabled = False
             layer.guide_layer = True
@@ -697,13 +793,17 @@ class Writer:
             self.fail('shadow-image', item, '投影图片未完成处理')
         if item.get('matte'):
             matte = item['matte']
-            primitive = {'k': matte.get('kind', 'rect'), 'cx': 0, 'cy': 0, 'w': width, 'h': height,
-                         'r': matte.get('r', 0), 'rx': width / 2, 'ry': height / 2}
-            mask = self.shape(context, {'name': layer.name + ' matte', 'prim': primitive, 'subpaths': []}, white=True)
-            mask.transform.position.value = [cx - context['x'], cy - context['y'], 0]
-            mask.transform.rotation.value = item.get('rotation', 0)
-            if item.get('flipY'):
-                mask.transform.scale.value = [100, -100, 100]
+            if item.get('nodeMatrix') and len(item['nodeMatrix']) == 6:
+                subpath = self.matte_subpath(matte, width, height, item['nodeMatrix'])
+                mask = self.shape(context, {'name': layer.name + ' matte', 'prim': None, 'subpaths': [subpath]}, white=True)
+            else:
+                primitive = {'k': matte.get('kind', 'rect'), 'cx': 0, 'cy': 0, 'w': width, 'h': height,
+                             'r': matte.get('r', 0), 'rx': width / 2, 'ry': height / 2}
+                mask = self.shape(context, {'name': layer.name + ' matte', 'prim': primitive, 'subpaths': []}, white=True)
+                mask.transform.position.value = [cx - context['x'], cy - context['y'], 0]
+                mask.transform.rotation.value = item.get('rotation', 0)
+                if item.get('flipY'):
+                    mask.transform.scale.value = [100, -100, 100]
             self.set_matte(layer, mask, TrackMatteType.ALPHA)
             self.counts['mattes'] += 1
         if grade and self.grade_effect and not item.get('reference'):

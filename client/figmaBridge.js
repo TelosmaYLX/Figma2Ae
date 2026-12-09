@@ -437,7 +437,7 @@
           }
           list.push({ file: fname, name: im.name, x: im.x, y: im.y, w: im.w, h: im.h,
                       natW: im.natW, natH: im.natH, scaleMode: im.scaleMode, rasterScale: im.rasterScale || null,
-                      imageMatrix: im.imageMatrix || null, maskSource: im.maskSource || null, maskType: im.maskType || null,
+                      imageMatrix: im.imageMatrix || null, nodeMatrix: im.nodeMatrix || null, maskSource: im.maskSource || null, maskType: im.maskType || null,
                       imageFilters: im.imageFilters || null,
                       opacity: im.opacity, rotation: im.rotation, flipY: im.flipY === true, matte: im.matte, blend: im.blend,
                       path: im.path, z: im.z, maskId: im.maskId || null,

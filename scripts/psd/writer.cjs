@@ -94,7 +94,7 @@ function warpRgbaAffine(src, outW, outH, mat) {
     return resizeRgba(src, tw, th);
   }
   const invA = d / det, invB = -b / det, invC = -c / det, invD = a / det;
-  const spanX = Math.max(1, 1 / Math.hypot(a, b)), spanY = Math.max(1, 1 / Math.hypot(c, d));
+  const spanX = Math.max(1, Math.hypot(invA, invC)), spanY = Math.max(1, Math.hypot(invB, invD));
   const bilinear = spanX === 1 && spanY === 1;
   const out = new Uint8ClampedArray(tw * th * 4);
   for (let y = 0; y < th; y++) {
@@ -815,7 +815,10 @@ async function buildPsdImageLayers(im, vectorMasksById, rasterMasksById, linkedF
       ? psdEllipsePath(mw, mh)
       : psdRoundedRectPath(mw, mh, im.matte.r || 0, im.matte.radii || null);
     if (mPath) {
-      matteVectorMask = svgPathsToPsdVectorMask([{ d: mPath, evenOdd: false }], psdBoxMatrix(mcx, mcy, mw, mh, im.rotation || 0));
+      const matteMatrix = (im.nodeMatrix && im.nodeMatrix.length === 6)
+        ? im.nodeMatrix
+        : psdBoxMatrix(mcx, mcy, mw, mh, im.rotation || 0);
+      matteVectorMask = svgPathsToPsdVectorMask([{ d: mPath, evenOdd: false }], matteMatrix);
     }
   }
 
@@ -828,20 +831,30 @@ async function buildPsdImageLayers(im, vectorMasksById, rasterMasksById, linkedF
     placement = [scale, 0, 0, scale, im.x || 0, im.y || 0];
   } else if (!im.rasterScale && !im.reference) {
     const boxW = im.cw || im.w || 1, boxH = im.ch || im.h || 1;
-    const icx = im.cx != null ? im.cx : (im.x || 0) + boxW / 2;
-    const icy = im.cy != null ? im.cy : (im.y || 0) + boxH / 2;
     const sc = im.scaleMode === 'FIT' ? Math.min(boxW / nw, boxH / nh) : Math.max(boxW / nw, boxH / nh);
-    const rad = (im.rotation || 0) * Math.PI / 180;
-    const cos = Math.cos(rad), sin = Math.sin(rad);
-    const sy = im.flipY ? -sc : sc;
-    const a = cos * sc, b = sin * sc, c = -sin * sy, d = cos * sy;
-    placement = [a, b, c, d, icx - (a * nw + c * nh) / 2, icy - (b * nw + d * nh) / 2];
+    if (im.nodeMatrix && im.nodeMatrix.length === 6) {
+      const [na, nb, nc, nd, ntx, nty] = im.nodeMatrix;
+      const ox = (boxW - nw * sc) / 2, oy = (boxH - nh * sc) / 2;
+      placement = [na * sc, nb * sc, nc * sc, nd * sc, ntx + na * ox + nc * oy, nty + nb * ox + nd * oy];
+    } else {
+      const icx = im.cx != null ? im.cx : (im.x || 0) + boxW / 2;
+      const icy = im.cy != null ? im.cy : (im.y || 0) + boxH / 2;
+      const rad = (im.rotation || 0) * Math.PI / 180;
+      const cos = Math.cos(rad), sin = Math.sin(rad);
+      const sy = im.flipY ? -sc : sc;
+      const a = cos * sc, b = sin * sc, c = -sin * sy, d = cos * sy;
+      placement = [a, b, c, d, icx - (a * nw + c * nh) / 2, icy - (b * nw + d * nh) / 2];
+    }
   }
 
   if (placement) {
     // PSD layers have integer bounds. Round the pixel canvas around the exact image
     // transform without rescaling the image to the resulting width and height.
     const [a, b, c, d, x, y] = placement;
+    const len1 = Math.hypot(a, b), len2 = Math.hypot(c, d);
+    if (!(len1 > 1e-8 && len2 > 1e-8) || Math.abs(a * d - b * c) <= 1e-8 * len1 * len2) {
+      throw new Error('图层「' + (im.name || 'Image') + '」图片变形无效（零面积），无法导出');
+    }
     const xs = [x, x + a * nw, x + c * nh, x + a * nw + c * nh];
     const ys = [y, y + b * nw, y + d * nh, y + b * nw + d * nh];
     left = Math.floor(Math.min(...xs) + 1e-6);

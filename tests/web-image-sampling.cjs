@@ -139,8 +139,9 @@ async function check() {
     }
   }
 
-  // Skewed images (node skew or skewed CROP, inside masks or on frames) must fall back to
-  // Figma raster output across all targets and scales instead of losing skew or failing in AE/AEP.
+  // Primitive skewed images (node skew or skewed CROP, inside masks or on frames) preserve
+  // original source bytes and carry exact nodeMatrix/imageMatrix across all targets, while
+  // non-primitive skewed shapes (e.g. POLYGON) still safely fall back to Figma raster output.
   const skewTransform = [[1, 0.25, 20], [0, 1, 30]];
   const skewFill = picture('Skew fill', 'large', 'FILL');
   skewFill.absoluteTransform = skewTransform;
@@ -165,8 +166,14 @@ async function check() {
     absoluteBoundingBox: {x: 20, y: 30, width: 115, height: 60},
     absoluteRenderBounds: {x: 20, y: 30, width: 115, height: 60},
   });
+  const skewPolygon = node('POLYGON', 'Skew polygon', {
+    fills: [{type: 'IMAGE', imageHash: 'large', scaleMode: 'FILL'}],
+    absoluteTransform: skewTransform,
+    absoluteBoundingBox: {x: 20, y: 30, width: 115, height: 60},
+    absoluteRenderBounds: {x: 20, y: 30, width: 115, height: 60},
+  });
   const skewedScene = group('Skewed scene', [
-    skewFill, skewMarkedOriginal, skewCrop, group('Skew masked group', [skewMask, skewMasked]), skewFrame,
+    skewFill, skewMarkedOriginal, skewCrop, group('Skew masked group', [skewMask, skewMasked]), skewFrame, skewPolygon,
   ]);
   const skewedHarness = harness(skewedScene);
   skewedHarness.figma.getImageByHash = h.figma.getImageByHash;
@@ -190,33 +197,49 @@ async function check() {
       const result = await skewedHarness.run(true, true, true, false, {
         ...settings, target, rasterScale, skipReferences: true, deferHashImages: true,
       });
-      assert.ok(!skewedHarness.messages.some(m => m.type === 'image-deferred'),
-        `${target} @ ${rasterScale}: skewed images must bake rather than deferring raw bytes`);
-      for (const layer of [skewFill, skewMarkedOriginal, skewCrop, skewMasked, skewFrame]) {
-        const im = result.images.find(image => image.sourceId === layer.id);
-        assert.ok(im, `${target} @ ${rasterScale}: missing rendered image for ${layer.name}`);
-        assert.equal(im.imageMatrix, null, `${layer.name} must not leak skewed imageMatrix`);
-        assert.equal(im.rotation, 0, `${layer.name} must arrive baked with zero rotation`);
-        assert.equal(im.originalImage, undefined, `${layer.name} must not be flagged as unbaked originalImage`);
-        assert.equal(im.rasterScale, 1, `${layer.name} must carry rasterScale 1`);
+      const deferred = skewedHarness.messages.filter(m => m.type === 'image-deferred').map(m => m.meta);
+      const allImages = [...result.images, ...deferred];
+      const bySourceId = id => allImages.find(im => im.sourceId === id);
+      const deferredIds = new Set(deferred.map(m => m.sourceId));
+      // Primitive skewed FILL/FIT, masked skewed CROP and skewed FRAME preserve raw original bytes.
+      for (const layer of [skewFill, skewMasked, skewFrame]) {
+        const im = bySourceId(layer.id);
+        assert.ok(im, `${target} @ ${rasterScale}: missing image for ${layer.name}`);
+        assert.equal(im.rasterScale, null, `${layer.name} must keep original bytes without rasterizing`);
+        assert.ok(deferredIds.has(layer.id), `${layer.name} must defer raw bytes instead of baking`);
       }
-      const maskedOut = result.images.find(image => image.sourceId === skewMasked.id);
+      assert.equal(bySourceId(skewFill.id).nodeMatrix.length, 6);
+      assert.equal(bySourceId(skewFrame.id).nodeMatrix.length, 6);
+      assert.equal(bySourceId(skewMasked.id).imageMatrix.length, 6);
+      // Marked *Skew original and standalone Skew crop keep original bytes under rasterScale: 'original'.
+      const markedIm = bySourceId(skewMarkedOriginal.id);
+      const cropIm = bySourceId(skewCrop.id);
+      if (rasterScale === 'original') {
+        assert.equal(markedIm.rasterScale, null);
+        assert.equal(markedIm.originalImage, true);
+        assert.equal(markedIm.nodeMatrix.length, 6);
+        assert.equal(cropIm.rasterScale, null);
+        assert.equal(cropIm.originalImage, true);
+        assert.equal(cropIm.imageMatrix.length, 6);
+      } else {
+        assert.equal(markedIm.rasterScale, 1);
+        assert.equal(cropIm.rasterScale, 1);
+      }
+      // Non-primitive skewed shape (POLYGON) still safely rasterizes its fill.
+      const polyIm = bySourceId(skewPolygon.id);
+      assert.equal(polyIm.rasterScale, 1, 'Non-primitive skewed polygon must still fall back to raster');
+      assert.equal(polyIm.nodeMatrix, null);
+      const maskedOut = bySourceId(skewMasked.id);
       const maskNode = result.ship.nodes.find(n => n.sourceId === skewMask.id);
       assert.ok(maskedOut.maskId && maskNode && maskedOut.maskId === maskNode.maskSource,
         'Skewed image inside independent mask preserves its vector mask');
       assert.ok(result.ship.texts.some(t => t.sourceId === skewChildText.id),
         'Skewed container image fill keeps child text editable');
-      assert.ok(!result.ship.nodes.some(n => n.sourceId === skewFrame.id && n.imageFill),
-        'Skewed container image fill avoids emitting a redundant imageFill shape');
       assert.ok(result.ship.nodes.some(n => n.sourceId === skewFrame.id && n.strokes.length === 1),
-        'Skewed container keeps its own vector stroke alongside the baked image fill');
-      for (const layer of [skewFill, skewFrame]) {
-        const im = result.images.find(image => image.sourceId === layer.id);
-        assert.deepEqual([im.w, im.h], [115, 60], `${layer.name} retains skewed render dimensions`);
-      }
+        'Skewed container keeps its own vector stroke alongside the image fill');
     }
   }
-  console.log('PASS: original image bytes, dimensions and crop across all targets; native 1–4x web and PSD sampling; skewed image raster fallback');
+  console.log('PASS: original image bytes, dimensions and crop across all targets; native 1–4x web and PSD sampling; native skewed images + non-primitive fallback');
 }
 
 check().catch(error => { console.error(error); process.exitCode = 1; });

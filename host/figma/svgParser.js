@@ -1049,7 +1049,7 @@ var SVGParser = (function () {
 
   function redundantImageCrop(im, nw, nh) {
     var m = im.matte;
-    if (!m || m.kind !== 'rect' || m.r || im.imageMatrix || im.rasterScale || im.rotation ||
+    if (!m || m.kind !== 'rect' || m.r || im.imageMatrix || im.nodeMatrix || im.rasterScale || im.rotation ||
         (m.radii && (m.radii[0] || m.radii[1] || m.radii[2] || m.radii[3]))) return false;
     var w = im.cw != null ? im.cw : im.w, h = im.ch != null ? im.ch : im.h;
     var x = im.cx != null ? im.cx - w / 2 : im.x, y = im.cy != null ? im.cy - h / 2 : im.y;
