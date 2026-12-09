@@ -59,8 +59,8 @@ async function connectPlugin(port, name, configure = () => {}) {
   });
   await once(mcpSocket,'open');
   assert.deepEqual(startupErrors,[],'Plugin startup must not run the separate upstream settings initializer');
-  await new Promise(resolve => {const timer=setInterval(()=>{if(elements['mcp-status'].textContent==='MCP 已就绪'){clearInterval(timer);resolve();}},5);});
-  return {figma,main,elements,nodes,socket:lastSocket, async close(){const closed=once(lastSocket,'close');lastSocket.close();await closed;}};
+  await new Promise(resolve => {const timer=setInterval(()=>{if(window.f2aMcpReady){clearInterval(timer);resolve();}},5);});
+  return {figma,main,window,elements,nodes,socket:lastSocket, async close(){const closed=once(lastSocket,'close');lastSocket.close();await closed;}};
 }
 
 function mcpClient(file, port) {
@@ -123,7 +123,7 @@ async function check() {
     assert.match(result(await client.tool('rename_node',{nodeId:created.id,name:'Renamed'})),/Renamed/);
     assert.equal(first.nodes.get(created.id).name,'Renamed');
     const exported=await first.main.exportSelectionSVG(true,true,true,true,true,false,{});
-    assert.equal(first.elements['mcp-status'].textContent,'MCP 已就绪');
+    assert.equal(first.window.f2aMcpReady, true);
 
     // A second MCP client must choose when multiple F2A documents are open.
     const second=await connectPlugin(port,'Second');plugins.push(second);

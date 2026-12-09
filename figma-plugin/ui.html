@@ -1,8 +1,9 @@
 <!-- ui.html — Figma plugin iframe. Holds the WebSocket client to the AE bridge. -->
 <!-- Only the UI iframe can do network; the main thread (code.js) exports SVG and posts it here. -->
 <!-- Plain HTML; no Tailwind or component library. Use the existing :root tokens and dark theme. -->
-<!-- MCP is a secondary status line. Reuse .status/.dot, existing text colors and 8px gaps;
-     importing remains the main workflow into AE. No extra setup controls in the normal flow. -->
+<!-- AE and MCP connections run quietly in the background without occupying top status rows.
+     An update banner appears at the top only when a newer installable release is available from
+     the local export service (7366), allowing one-click updates without opening After Effects. -->
 <!-- Refactoring UI constraints (§2.1, §2.8, §3.6): the two adjacent actions are both panels.
      The send panel holds the image folder row and the 发送到 After Effects button; the composition
      panel holds three labelled columns (duration, frame rate, target project version) and the
@@ -12,6 +13,9 @@
      panels; common settings follow in fieldsets, then the 效果 group, with the 效果 and 高级选项
      groups collapsed by default. Keep the existing dark tokens, 8px control gaps/radii, 12px panel
      padding and 16px section spacing.
+     The conditional update banner sits above the send panel with 12px bottom separation, using a
+     tinted --panel surface, compact right-aligned accent action, and optional plain-text notes
+     disclosure so it signals urgency cleanly without overwhelming the export panels beneath.
      Image and coordinate markers use paired secondary buttons with the existing --surface fill and --line edge.
      Colour preservation and background blur are secondary export effects, so they share the
      效果 group instead of the layer and image fieldsets; both start unchecked.
@@ -21,9 +25,50 @@
   :root { --bg:#1e1e1e; --panel:#2a2a2a; --surface:#383838; --surface-hover:#464646; --surface-active:#303030; --line:#4b4b4b; --line-hover:#5a5a5a; --accent:#a78bfa; --text:#e8e8e8; --muted:#a3a3a3; --ok:#22c55e; --err:#ef4444; }
   html,body { margin:0; font:12px/1.4 -apple-system,"Segoe UI","Microsoft YaHei UI","Microsoft YaHei",Roboto,sans-serif; background:var(--bg); color:var(--text); color-scheme:dark; scrollbar-width:thin; }
   .wrap { padding:14px; box-sizing:border-box; max-width:480px; margin:0 auto; }
-  .status { display:flex; align-items:center; gap:8px; margin-bottom:12px; color:var(--muted); }
-  .dot { width:8px; height:8px; border-radius:50%; background:var(--muted); }
-  .dot.on { background:var(--ok); } .dot.off { background:var(--err); }
+  .update-banner {
+    margin-bottom:12px; padding:10px 12px; border-radius:8px;
+    border:1px solid rgba(167,139,250,.38);
+    background:linear-gradient(180deg, rgba(167,139,250,.11), rgba(167,139,250,.04)), var(--panel);
+  }
+  .update-banner[hidden] { display:none; }
+  .update-banner.is-done {
+    border-color:rgba(34,197,94,.38);
+    background:linear-gradient(180deg, rgba(34,197,94,.11), rgba(34,197,94,.04)), var(--panel);
+  }
+  .update-banner.is-error {
+    border-color:rgba(239,68,68,.42);
+    background:linear-gradient(180deg, rgba(239,68,68,.11), rgba(239,68,68,.04)), var(--panel);
+  }
+  .update-row { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+  .update-copy { display:flex; align-items:flex-start; gap:8px; min-width:0; flex:1; }
+  .update-badge {
+    flex:0 0 auto; width:8px; height:8px; margin-top:4px; border-radius:50%;
+    background:var(--accent); box-shadow:0 0 0 3px rgba(167,139,250,.18);
+  }
+  .update-banner.is-done .update-badge { background:var(--ok); box-shadow:0 0 0 3px rgba(34,197,94,.18); }
+  .update-banner.is-error .update-badge { background:var(--err); box-shadow:0 0 0 3px rgba(239,68,68,.18); }
+  .update-text { min-width:0; flex:1; }
+  .update-title { font-size:12px; font-weight:600; color:var(--text); line-height:1.35; }
+  .update-sub { margin-top:2px; font-size:11px; color:var(--muted); line-height:1.4; overflow-wrap:anywhere; }
+  .update-banner.is-error .update-sub { color:#fca5a5; }
+  .update-btn {
+    width:auto; flex:0 0 auto; padding:6px 10px; border-radius:6px;
+    font-size:11px; font-weight:600; line-height:1.2; white-space:nowrap;
+  }
+  .update-btn:hover:not(:disabled) { filter:brightness(1.07); }
+  .update-btn:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+  .update-notes-wrap {
+    margin-top:8px; padding:8px 0 0; border-radius:0; background:transparent;
+    border-top:1px solid rgba(255,255,255,.08);
+  }
+  .update-notes-wrap[hidden] { display:none; }
+  .update-notes-wrap summary { font-size:11px; font-weight:500; color:var(--muted); user-select:none; }
+  .update-notes-wrap summary:hover { color:var(--text); }
+  .update-notes {
+    margin-top:6px; max-height:120px; overflow:auto;
+    font-size:11px; line-height:1.5; color:var(--text);
+    white-space:pre-wrap; overflow-wrap:anywhere;
+  }
   button { width:100%; padding:10px; border:0; border-radius:8px; background:var(--accent); color:#1a1a1a;
            font-weight:600; cursor:pointer; }
   button:disabled,select:disabled { opacity:.4; cursor:not-allowed; }
@@ -98,8 +143,22 @@
   .hint { margin-top:8px; font-size:11px; color:var(--muted); }
 </style>
 <div class="wrap">
-  <div class="status"><span id="dot" class="dot"></span><span id="conn">正在连接 After Effects…</span></div>
-  <div class="status" role="status"><span id="mcp-dot" class="dot" aria-hidden="true"></span><span id="mcp-status">MCP 正在连接…</span></div>
+  <div id="update-banner" class="update-banner" role="region" aria-label="版本更新" hidden>
+    <div class="update-row">
+      <div class="update-copy">
+        <span class="update-badge" aria-hidden="true"></span>
+        <div class="update-text">
+          <div id="update-title" class="update-title"></div>
+          <div id="update-sub" class="update-sub"></div>
+        </div>
+      </div>
+      <button type="button" id="update-action" class="update-btn">立即更新</button>
+    </div>
+    <details id="update-notes-wrap" class="update-notes-wrap" hidden>
+      <summary>查看更新内容</summary>
+      <div id="update-notes" class="update-notes"></div>
+    </details>
+  </div>
   <div class="settings send-settings" role="group" aria-label="发送到 After Effects">
     <div class="image-folder">
       <div class="image-folder-label" id="image-folder-label">图片保存位置</div>
@@ -262,9 +321,10 @@
   var toolButtons = { 'detach-instances': 'detach', 'convert-groups': 'group-to-frame', 'expand-groups': 'expand', 'delete-hidden': 'delete-hidden' };
   var mcpSocket = null, mcpRetryTimer = null, mcpExecuting = false, mcpAepParts = false;
   var agentAep = null;
-  function mcpStatus(on, text) {
-    $('mcp-dot').className = 'dot ' + (on ? 'on' : 'off');
-    $('mcp-status').textContent = text;
+  var availableUpdate = null, updatingApp = false, updatePollTimer = null;
+  window.f2aMcpReady = false;
+  function mcpStatus(on) {
+    window.f2aMcpReady = !!on;
   }
   function mcpSend(message) {
     if (mcpSocket && mcpSocket.readyState === 1) mcpSocket.send(JSON.stringify(message));
@@ -276,16 +336,128 @@
       var message = JSON.parse(event.data);
       if (message.type === 'ready') {
         mcpAepParts = !!message.aepParts;
-        mcpStatus(true, 'MCP 已就绪'); return;
+        mcpStatus(true); return;
       }
       if (message.type !== 'command') return;
       if (message.command === 'f2a_export_aep' && !beginAgentAep(message)) return;
       parent.postMessage({pluginMessage:{type:'mcp-command', id:message.id, command:message.command, params:message.params}}, '*');
     };
-    mcpSocket.onerror = function () { mcpStatus(false, 'MCP 等待 agent 连接'); };
+    mcpSocket.onerror = function () { mcpStatus(false); };
     mcpSocket.onclose = function () {
-      mcpStatus(false, 'MCP 等待 agent 连接');
+      mcpStatus(false);
       if (!mcpRetryTimer) mcpRetryTimer = setTimeout(function () { mcpRetryTimer = null; connectMcp(); }, 1500);
+    };
+  }
+  function renderUpdateBanner(mode, title, sub, opts) {
+    opts = opts || {};
+    var banner = $('update-banner');
+    if (!banner) return;
+    banner.hidden = false;
+    banner.className = 'update-banner' + (mode === 'done' ? ' is-done' : (mode === 'error' ? ' is-error' : ''));
+    $('update-title').textContent = title || '';
+    $('update-sub').textContent = sub || '';
+    var action = $('update-action');
+    if (action) {
+      action.hidden = !!opts.hideAction;
+      action.disabled = !!opts.disableAction;
+      if (opts.actionText) action.textContent = opts.actionText;
+    }
+    var notesWrap = $('update-notes-wrap'), notesEl = $('update-notes');
+    if (notesWrap && notesEl) {
+      var notesText = typeof opts.notes === 'string' ? opts.notes.trim() : '';
+      notesWrap.hidden = !notesText;
+      if (notesText) notesEl.textContent = notesText;
+    }
+  }
+  function clearUpdatePoll() {
+    if (updatePollTimer) { clearTimeout(updatePollTimer); updatePollTimer = null; }
+  }
+  function pollUpdateCompletion(targetVersion, notes) {
+    clearUpdatePoll();
+    var deadline = Date.now() + 120000;
+    function tick() {
+      fetch('http://127.0.0.1:' + aepPort + '/update/status').then(function (response) {
+        if (!response.ok) throw new Error('status unavailable');
+        return response.json();
+      }).then(function (st) {
+        if (st.installed === targetVersion || (st.state === 'completed' && st.version === targetVersion)) {
+          updatingApp = false; availableUpdate = null; updateButton();
+          renderUpdateBanner('done', '已更新到 v' + targetVersion, '请关闭并重新打开本插件生效', {hideAction: true});
+          return;
+        }
+        if (st.state === 'failed') {
+          updatingApp = false; updateButton();
+          renderUpdateBanner('error', '更新失败', st.error || '安装失败，请重试。', {actionText: '重试', notes: notes});
+          return;
+        }
+        if (Date.now() >= deadline) {
+          updatingApp = false; updateButton();
+          renderUpdateBanner('error', '更新超时', '请重新打开插件确认是否已完成更新。', {actionText: '重试', notes: notes});
+          return;
+        }
+        updatePollTimer = setTimeout(tick, 800);
+      }).catch(function () {
+        if (Date.now() >= deadline) {
+          updatingApp = false; updateButton();
+          renderUpdateBanner('error', '导出服务暂未恢复', '请重新打开插件或重启后重试。', {actionText: '重试', notes: notes});
+          return;
+        }
+        updatePollTimer = setTimeout(tick, 800);
+      });
+    }
+    updatePollTimer = setTimeout(tick, 800);
+  }
+  function checkForUpdate() {
+    if (updatingApp) return;
+    fetch('http://127.0.0.1:' + aepPort + '/update/check').then(function (response) {
+      if (!response.ok) return null;
+      return response.json();
+    }).then(function (data) {
+      if (!data || !data.canInstall) return;
+      if (data.status && data.status.state === 'installing' && data.status.version) {
+        updatingApp = true; updateButton();
+        renderUpdateBanner('progress', '正在更新到 v' + data.status.version, '正在后台安装并重启导出服务，请稍候…', {actionText: '安装中…', disableAction: true});
+        pollUpdateCompletion(data.status.version, data.update && data.update.notes);
+        return;
+      }
+      if (data.update && data.update.version) {
+        availableUpdate = data.update;
+        renderUpdateBanner('available', '发现新版 v' + data.update.version, '无需启动 AE，点击即可直接更新', {
+          actionText: '立即更新', notes: data.update.notes
+        });
+      }
+    }).catch(function () {});
+  }
+  if ($('update-action')) {
+    $('update-action').onclick = function () {
+      if (updatingApp || !availableUpdate) return;
+      if (exporting || aepBusy || folderBusy || processingImages || mcpExecuting || locatingLayer) {
+        renderUpdateBanner('available', '发现新版 v' + availableUpdate.version, '请等待当前导出完成后再更新', {
+          actionText: '立即更新', notes: availableUpdate.notes
+        });
+        return;
+      }
+      var target = availableUpdate;
+      updatingApp = true; updateButton();
+      renderUpdateBanner('progress', '正在更新到 v' + target.version, '正在下载并校验安装包…', {
+        actionText: '下载中…', disableAction: true, notes: target.notes
+      });
+      fetch('http://127.0.0.1:' + aepPort + '/update/install', {method: 'POST'}).then(function (response) {
+        return response.json().then(function (result) {
+          if (!response.ok) throw new Error((result && result.error) || '更新失败，请重试。');
+          return result;
+        });
+      }).then(function (result) {
+        var ver = (result && result.version) || target.version;
+        renderUpdateBanner('progress', '正在更新到 v' + ver, '正在后台安装并重启导出服务，请稍候…', {
+          actionText: '安装中…', disableAction: true, notes: target.notes
+        });
+        pollUpdateCompletion(ver, target.notes);
+      }).catch(function (error) {
+        updatingApp = false; updateButton();
+        var msg = (error && error.message && !(error instanceof TypeError)) ? error.message : '无法连接本地导出服务，请稍后重试。';
+        renderUpdateBanner('error', '更新失败', msg, {actionText: '重试', notes: target.notes});
+      });
     };
   }
   var CHECKBOX_SETTINGS = [
@@ -367,13 +539,12 @@
 
   function setConn(state) {
     connected = state;
-    $('dot').className = 'dot ' + (state ? 'on' : 'off');
-    $('conn').textContent = state ? '已连接到 After Effects' : '未找到AE桥接服务，请在AE中打开扩展面板';
+    if ($('ship')) $('ship').title = state ? '' : '请先在 After Effects 中打开 F2A 面板';
     updateButton();
     if (state) readImageFolder().catch(function (error) { say(error.message, 'err'); });
   }
   function updateButton() {
-    var busy = locatingLayer || folderBusy || exporting || aepBusy || processingImages || mcpExecuting;
+    var busy = locatingLayer || folderBusy || exporting || aepBusy || processingImages || mcpExecuting || updatingApp;
     $('ship').disabled = busy || !connected;
     $('image-folder-choose').disabled = busy || !connected;
     $('locate-layer').disabled = busy;
@@ -919,4 +1090,5 @@
   parent.postMessage({ pluginMessage: { type: 'load-settings' } }, '*');
   connect();
   connectMcp();
+  setTimeout(checkForUpdate, 150);
 </script>

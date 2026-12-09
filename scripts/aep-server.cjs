@@ -2,7 +2,8 @@
 
 const http = require('node:http');
 const fs = require('node:fs/promises');
-const {existsSync, watchFile, unwatchFile} = require('node:fs');
+const {existsSync, readFileSync, writeFileSync, mkdirSync, watchFile, unwatchFile} = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const {execFile} = require('node:child_process');
 const {promisify} = require('node:util');
@@ -44,10 +45,80 @@ function loadPsd() {
 }
 loadPsd();
 
+function friendlyUpdateError(detail) {
+  const text = String(detail || '').trim();
+  if (!text) return '更新失败，请重试。';
+  if (text.includes('Finish the AEP export')) return '请完成当前导出任务后再更新。';
+  if (/administrator installer|canceled|cancelled/i.test(text)) return '管理员授权未完成，请重试。';
+  if (text.includes('checksum')) return '安装包校验失败，请重试。';
+  if (text.includes('already changed')) return '当前版本已发生变化，请刷新重试。';
+  return text;
+}
+
+function readInstallState(installDir) {
+  const manifestPath = path.join(installDir, 'package-manifest.json');
+  const canInstall = existsSync(manifestPath) && !existsSync(path.join(installDir, '.git'));
+  const versionPath = canInstall ? manifestPath : path.join(installDir, 'version.json');
+  let version = null;
+  try {
+    if (existsSync(versionPath)) {
+      const parsed = JSON.parse(readFileSync(versionPath, 'utf8'));
+      if (typeof parsed.version === 'string' && parsed.version.trim()) version = parsed.version.trim();
+    }
+  } catch {}
+  return {version, canInstall};
+}
+
+function defaultUpdateStatusFile() {
+  const base = process.env.LOCALAPPDATA || os.tmpdir();
+  return path.join(base, 'F2A', 'update-status.json');
+}
+
 function start(options = {}) {
+  const installDir = path.resolve(options.installDir || path.join(__dirname, '..'));
+  const updateStatusFile = options.updateStatusFile || defaultUpdateStatusFile();
+  const loadUpdater = () => options.updater || require('../client/updateRelease.js');
   const exports = new Map();
   let queue = Promise.resolve();
   let draining = null;
+  let pendingUpdate = null;
+  let pendingCheckedAt = 0;
+  let updateRuntime = {state: 'idle', version: null, error: null, updatedAt: null};
+
+  function readDiskUpdateStatus() {
+    try {
+      if (!existsSync(updateStatusFile)) return null;
+      return JSON.parse(readFileSync(updateStatusFile, 'utf8'));
+    } catch { return null; }
+  }
+
+  function writeDiskUpdateStatus(payload) {
+    try {
+      mkdirSync(path.dirname(updateStatusFile), {recursive: true});
+      writeFileSync(updateStatusFile, JSON.stringify(payload), 'utf8');
+    } catch {}
+  }
+
+  function currentUpdateStatus(meta = readInstallState(installDir)) {
+    if (updateRuntime.state === 'downloading') {
+      return {installed: meta.version, canInstall: meta.canInstall, ...updateRuntime};
+    }
+    const disk = readDiskUpdateStatus();
+    if (disk && typeof disk.state === 'string') {
+      const ageMs = disk.updatedAt ? (Date.now() - Date.parse(disk.updatedAt)) : 0;
+      if (disk.state === 'completed') {
+        return {installed: meta.version, canInstall: meta.canInstall, state: 'completed', version: disk.version || meta.version, error: null, updatedAt: disk.updatedAt || null};
+      }
+      if (disk.state === 'failed') {
+        return {installed: meta.version, canInstall: meta.canInstall, state: 'failed', version: disk.version || null, error: friendlyUpdateError(disk.error), updatedAt: disk.updatedAt || null};
+      }
+      if (disk.state === 'installing' && (!Number.isFinite(ageMs) || ageMs < 10 * 60 * 1000)) {
+        return {installed: meta.version, canInstall: meta.canInstall, state: 'installing', version: disk.version || updateRuntime.version, error: null, updatedAt: disk.updatedAt || null};
+      }
+    }
+    return {installed: meta.version, canInstall: meta.canInstall, ...updateRuntime};
+  }
+
   function enqueue(task) {
     if (draining) throw new Error('本地导出服务正在刷新，请稍后重试。');
     const job = queue.then(task);
@@ -59,11 +130,79 @@ function start(options = {}) {
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
     res.setHeader('Access-Control-Allow-Private-Network', 'true');
     if (req.method === 'OPTIONS') { res.writeHead(204); res.end(); return; }
-    if (req.method === 'GET' && req.url === '/health') {
-      res.setHeader('Content-Type', 'application/json');
-      res.end(JSON.stringify({service: 'f2a-aep', version: 3, aeVersions: AE_VERSIONS, preserveImageFilters: true, preserveBackgroundBlur: true, singleLayerLabel: true, webExport: true, psdExport: true, photoshopInsert: true, draining: !!draining})); return;
+    const pathname = (req.url || '/').split('?')[0];
+    if (req.method === 'GET' && pathname === '/health') {
+      const meta = readInstallState(installDir);
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.end(JSON.stringify({service: 'f2a-aep', version: 3, appVersion: meta.version, canUpdate: meta.canInstall, updateSupported: true, aeVersions: AE_VERSIONS, preserveImageFilters: true, preserveBackgroundBlur: true, singleLayerLabel: true, webExport: true, psdExport: true, photoshopInsert: true, draining: !!draining})); return;
     }
-    if (req.method !== 'POST' || !['/export', '/export-web', '/export-psd', '/send-photoshop', '/open-directory', '/open-preview'].includes(req.url)) { res.writeHead(404); res.end(); return; }
+    if (req.method === 'GET' && pathname === '/update/status') {
+      res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
+      res.end(JSON.stringify(currentUpdateStatus())); return;
+    }
+    if (req.method === 'GET' && pathname === '/update/check') {
+      const meta = readInstallState(installDir);
+      const force = /[?&]force=1(?:&|$)/.test(req.url || '');
+      if (!meta.version) {
+        res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
+        res.end(JSON.stringify({installed: null, canInstall: false, update: null, status: currentUpdateStatus(meta)})); return;
+      }
+      try {
+        let update = pendingUpdate;
+        if (force || !pendingCheckedAt || (Date.now() - pendingCheckedAt) > 5 * 60 * 1000) {
+          update = await loadUpdater().check(meta.version);
+          pendingUpdate = update;
+          pendingCheckedAt = Date.now();
+        }
+        res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
+        res.end(JSON.stringify({installed: meta.version, canInstall: meta.canInstall, update: update || null, status: currentUpdateStatus(meta)}));
+      } catch (error) {
+        res.writeHead(502, {'Content-Type': 'application/json; charset=utf-8'});
+        res.end(JSON.stringify({error: error.userMessage || '检查更新失败，请稍后重试。'}));
+      }
+      return;
+    }
+    if (req.method === 'POST' && pathname === '/update/install') {
+      const meta = readInstallState(installDir);
+      if (!meta.canInstall) {
+        res.writeHead(400, {'Content-Type': 'application/json; charset=utf-8'});
+        res.end(JSON.stringify({error: '源码开发版请通过 Git 更新。'})); return;
+      }
+      if (draining || updateRuntime.state === 'downloading' || updateRuntime.state === 'installing') {
+        res.writeHead(409, {'Content-Type': 'application/json; charset=utf-8'});
+        res.end(JSON.stringify({error: '正在执行更新，请稍候。'})); return;
+      }
+      let prepared = null;
+      try {
+        const updater = loadUpdater();
+        const update = pendingUpdate || await updater.check(meta.version);
+        if (!update) {
+          res.writeHead(400, {'Content-Type': 'application/json; charset=utf-8'});
+          res.end(JSON.stringify({error: '当前已是最新版本。'})); return;
+        }
+        pendingUpdate = update;
+        updateRuntime = {state: 'downloading', version: update.version, error: null, updatedAt: new Date().toISOString()};
+        prepared = await updater.prepareArchive(update);
+        const now = new Date().toISOString();
+        writeDiskUpdateStatus({state: 'installing', version: update.version, error: null, updatedAt: now});
+        const logFile = path.join(path.dirname(updateStatusFile), 'update.log');
+        updater.launchDetachedInstaller(installDir, update, prepared.archive, {statusFile: updateStatusFile, logFile});
+        prepared = null; // Ownership transferred to detached installer (-CleanupArchiveParent).
+        updateRuntime = {state: 'installing', version: update.version, error: null, updatedAt: now};
+        res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
+        res.end(JSON.stringify({ok: true, state: 'installing', version: update.version}));
+      } catch (error) {
+        if (prepared) {
+          try { await loadUpdater().cleanupTemporary(prepared.temporary); } catch {}
+        }
+        const message = error.userMessage || friendlyUpdateError(error.message);
+        updateRuntime = {state: 'failed', version: pendingUpdate ? pendingUpdate.version : null, error: message, updatedAt: new Date().toISOString()};
+        res.writeHead(400, {'Content-Type': 'application/json; charset=utf-8'});
+        res.end(JSON.stringify({error: message}));
+      }
+      return;
+    }
+    if (req.method !== 'POST' || !['/export', '/export-web', '/export-psd', '/send-photoshop', '/open-directory', '/open-preview'].includes(pathname)) { res.writeHead(404); res.end(); return; }
     try {
       const parts = [];
       let bytes = 0;
@@ -158,7 +297,10 @@ function start(options = {}) {
       const pending = draining = queue;
       pending.then(() => {
         if (draining !== pending) return;
-        if (existsSync(options.updateSignal) && server.listening) server.close();
+        if (existsSync(options.updateSignal) && server.listening) {
+          server.close();
+          if (typeof server.closeIdleConnections === 'function') server.closeIdleConnections();
+        }
         else draining = null;
       });
     };

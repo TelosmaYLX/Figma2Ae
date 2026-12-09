@@ -99,13 +99,33 @@ async function check(installed, {get = request} = {}) {
   return {version, notes, sha256: manifest.sha256, url: downloads + 'download/v' + version + '/' + manifest.file};
 }
 
-async function install(extension, update, {get = request, execute} = {}) {
+async function prepareArchive(update, {get = request} = {}) {
   const buffer = await get(update.url, 'application/octet-stream', 128 * 1024 * 1024);
   if (crypto.createHash('sha256').update(buffer).digest('hex') !== update.sha256) throw updateError('安装包校验失败。');
   const temporary = await files.mkdtemp(path.join(os.tmpdir(), 'f2a-update-'));
   try {
     const archive = path.join(temporary, archiveName);
     await files.writeFile(archive, buffer);
+    return {temporary, archive};
+  } catch (error) {
+    await files.unlink(path.join(temporary, archiveName)).catch(() => {});
+    await files.rmdir(temporary).catch(() => {});
+    throw error;
+  }
+}
+
+async function cleanupTemporary(temporary) {
+  for (const name of [archiveName, logName]) {
+    await files.unlink(path.join(temporary, name)).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+  }
+  await files.rmdir(temporary);
+}
+
+async function install(extension, update, {get = request, execute} = {}) {
+  const {temporary, archive} = await prepareArchive(update, {get});
+  try {
     const powershell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
     const run = execute || ((program, args) => runInstaller(program, args, path.join(temporary, logName)));
     try {
@@ -119,12 +139,25 @@ async function install(extension, update, {get = request, execute} = {}) {
       throw updateError('安装失败，请重试。');
     }
   } finally {
-    for (const name of [archiveName, logName]) {
-      await files.unlink(path.join(temporary, name)).catch(error => {
-        if (error.code !== 'ENOENT') throw error;
-      });
-    }
-    await files.rmdir(temporary);
+    await cleanupTemporary(temporary);
+  }
+}
+
+function launchDetachedInstaller(extension, update, archive, {statusFile, logFile, spawnProcess} = {}) {
+  const powershell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+  const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden',
+    '-File', path.join(extension, 'scripts/update-f2a.ps1'), '-Archive', archive,
+    '-Sha256', update.sha256, '-Version', update.version, '-InstallDirectory', extension, '-CleanupArchiveParent'];
+  if (statusFile) args.push('-StatusFile', statusFile);
+  if (spawnProcess) return spawnProcess(powershell, args);
+  const log = logFile || path.join(path.dirname(archive), logName);
+  const descriptor = fs.openSync(log, 'w');
+  try {
+    const child = spawn(powershell, args, {detached: true, windowsHide: true, stdio: ['ignore', 'ignore', descriptor]});
+    child.unref();
+    return child;
+  } finally {
+    fs.closeSync(descriptor);
   }
 }
 
@@ -143,4 +176,4 @@ function runInstaller(program, args, log) {
   });
 }
 
-module.exports = {check, install, runInstaller};
+module.exports = {check, install, prepareArchive, cleanupTemporary, launchDetachedInstaller, runInstaller};
