@@ -13,7 +13,6 @@
   var TASK_MANAGER_HINT = '已在任务管理器中禁用，勾选后将重新启用';
   var WORKSPACE_DEFAULT_HINT = '源码开发版不自动注册开机自启，正式安装版默认开启';
   var WORKSPACE_MANAGED_HINT = '源码开发版不修改开机自启，请在正式安装版中设置';
-  var NON_WINDOWS_HINT = '开机自启仅支持 Windows x64';
 
   var isOpen = false;
   var busy = false;
@@ -115,9 +114,7 @@
   }
 
   if (!isWin) {
-    checkbox.checked = false;
-    checkbox.disabled = true;
-    setHint(NON_WINDOWS_HINT);
+    button.hidden = true;
     return;
   }
 

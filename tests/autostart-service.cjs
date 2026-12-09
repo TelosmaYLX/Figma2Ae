@@ -371,7 +371,7 @@ async function verifySettingsPanel() {
     assert.match(ui.hint.textContent, /源码开发版/);
   }
 
-  // Case C: Non-CEP preview mode & macOS CEP.
+  // Case C: Non-CEP preview mode & non-Windows CEP (hidden without hint).
   {
     const preview = mount({cep: false});
     assert.equal(preview.checkbox.checked, true);
@@ -379,9 +379,7 @@ async function verifySettingsPanel() {
     assert.equal(preview.popover.hidden, false);
 
     const mac = mount({cep: true, platform: 'darwin'});
-    assert.equal(mac.checkbox.checked, false);
-    assert.equal(mac.checkbox.disabled, true);
-    assert.match(mac.hint.textContent, /Windows/);
+    assert.equal(mac.button.hidden, true);
   }
 }
 
