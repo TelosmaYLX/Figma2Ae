@@ -6,11 +6,11 @@
   <meta charset="utf-8">
   <title>F2A</title>
   <style>
-    body { margin: 0; color: var(--uxp-host-text-color, #e8e8e8); }
-    main { display: flex; flex-direction: column; height: 100vh; box-sizing: border-box; padding: 8px 12px; }
-    .settings { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow-y: auto; }
+    html, body { margin: 0; color: var(--uxp-host-text-color, #e8e8e8); cursor: default; }
+    main { display: flex; flex-direction: column; height: 100vh; box-sizing: border-box; padding: 10px 12px 12px; cursor: default; }
+    .settings { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; overflow-y: auto; cursor: default; }
     .settings > * { flex-shrink: 0; }
-    .actions { display: flex; flex-direction: column; flex-shrink: 0; margin-top: 8px; }
+    .actions { display: flex; flex-direction: column; flex-shrink: 0; margin-top: 8px; cursor: default; }
     sp-body { margin: 0 0 4px; }
     .transfer-status { margin-bottom: 12px; padding-bottom: 8px; border-bottom: 1px solid var(--uxp-host-border-color, #737373); }
     .status-row { display: flex; align-items: center; }
@@ -28,12 +28,16 @@
     .field[hidden] { display: none; }
     .status-text, .radio-options { font-size: var(--uxp-host-font-size, 14px); }
     .radio-options { display: flex; flex-wrap: wrap; }
-    .radio-options label { display: flex; align-items: center; flex: 0 0 auto; margin: 0 8px 4px 0; }
+    .radio-options label { display: flex; align-items: center; flex: 0 0 auto; margin: 0 8px 4px 0; cursor: pointer; }
     .radio-options label:last-child { margin-right: 0; }
-    .radio-options input { flex-shrink: 0; margin: 0 4px 0 0; }
-    .field sp-checkbox { margin-top: 4px; }
+    .radio-options input { flex-shrink: 0; margin: 0 4px 0 0; cursor: pointer; }
+    .check-list { display: flex; flex-direction: column; margin-top: 2px; }
+    .check-list sp-checkbox { margin: 0; padding: 0; min-height: 22px; height: 22px; cursor: pointer; }
     .tools-field { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--uxp-host-border-color, #737373); }
-    .tools-field sp-button { width: 100%; margin-top: 4px; }
+    .tools-actions { display: flex; gap: 8px; margin-top: 4px; cursor: default; }
+    .tools-actions sp-button { flex: 1 1 0; min-width: 0; }
+    sp-button { cursor: pointer; }
+    sp-button[disabled], sp-checkbox[disabled], input:disabled { cursor: default; }
     #result { color: var(--uxp-host-text-color-secondary, #b5b5b5); margin-bottom: 4px; max-height: 48px; overflow-y: auto; }
     #result:empty { display: none; }
   </style>
@@ -65,13 +69,18 @@
           <label><input type="radio" name="layer-size" value="COMP" checked>画布大小</label>
           <label><input type="radio" name="layer-size" value="COMP_CROPPED_LAYERS">保留图层大小</label>
         </div>
-        <sp-checkbox id="expand-smart-objects">展开智能对象</sp-checkbox>
-        <sp-checkbox id="preserve-smart-skew">保留斜切变换</sp-checkbox>
-        <sp-checkbox id="convert-shapes">矢量转为形状图层</sp-checkbox>
+        <div class="check-list">
+          <sp-checkbox id="expand-smart-objects">展开智能对象</sp-checkbox>
+          <sp-checkbox id="preserve-smart-skew">保留斜切变换</sp-checkbox>
+          <sp-checkbox id="convert-shapes">矢量转为形状图层</sp-checkbox>
+        </div>
       </div>
       <div class="field tools-field">
         <sp-body id="tools-label">图层工具</sp-body>
-        <sp-button id="mark-blends" variant="secondary" title="识别当前文档所有图层的叠加模式，自动添加或更新中文后缀" disabled>标注叠加模式</sp-button>
+        <div class="tools-actions">
+          <sp-button id="mark-blends" variant="secondary" title="识别当前文档所有图层的叠加模式，自动添加或更新中文后缀" disabled>标注叠加模式</sp-button>
+          <sp-button id="clear-blends" variant="secondary" title="清除当前文档所有图层名称末尾的叠加模式后缀" disabled>清除叠加标注</sp-button>
+        </div>
       </div>
     </div>
     <footer class="actions">

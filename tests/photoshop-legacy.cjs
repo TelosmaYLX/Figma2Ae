@@ -56,9 +56,9 @@ function classicPanel(scratch, source) {
       assert.strictEqual(id, selected.documentId);
       return blendTreeData;
     },
-    applyBlendRenames(id, renames, unlockIds) {
+    applyBlendRenames(id, renames, unlockIds, historyName) {
       assert.strictEqual(id, selected.documentId);
-      appliedBlendCalls.push({renames, unlockIds});
+      appliedBlendCalls.push({renames, unlockIds, historyName});
       return renames.length;
     },
   };
@@ -170,13 +170,22 @@ function checkClassicHostBlendRenames() {
       {id: 1, name: 'Background', blendMode: 'normal', isBackgroundLayer: true, allLocked: true},
     ],
   });
-  const renameResp = JSON.parse(ctx.F2AClassicPS.applyBlendRenames(4, [{id: 8, name: '辉光（柔光）'}], [9, 8]));
+  const renameResp = JSON.parse(ctx.F2AClassicPS.applyBlendRenames(4, [{id: 8, name: '辉光（柔光）'}], [9, 8], '标注叠加模式'));
   assert.strictEqual(renameResp.value, 1);
-  assert.deepStrictEqual(historyNames, ['标注叠加模式']);
-  assert.deepStrictEqual(actions, [
+  const clearResp = JSON.parse(ctx.F2AClassicPS.applyBlendRenames(4, [{id: 8, name: '辉光'}], [9, 8], '清除叠加标注'));
+  assert.strictEqual(clearResp.value, 1);
+  assert.deepStrictEqual(historyNames, ['标注叠加模式', '清除叠加标注']);
+  assert.deepStrictEqual(actions.slice(0, 5), [
     ['lock', 9, false],
     ['lock', 8, false],
     ['rename', 8, '辉光（柔光）'],
+    ['lock', 8, true],
+    ['lock', 9, true],
+  ]);
+  assert.deepStrictEqual(actions.slice(5), [
+    ['lock', 9, false],
+    ['lock', 8, false],
+    ['rename', 8, '辉光'],
     ['lock', 8, true],
     ['lock', 9, true],
   ]);
@@ -292,10 +301,13 @@ async function run() {
     const blendRes = await panel.markBlends(state);
     assert.strictEqual(blendRes.changed, 2);
     assert.strictEqual(blendRes.message, '已更新 2 个图层名称（标注 1、移除 1）');
-    assert.deepStrictEqual(JSON.parse(JSON.stringify(panel._appliedBlendCalls)), [{
-      renames: [{id: 8, name: '辉光（柔光）'}, {id: 7, name: '旧叠加'}],
-      unlockIds: [9, 8],
-    }]);
+    const clearRes = await panel.clearBlends(state);
+    assert.strictEqual(clearRes.changed, 1);
+    assert.strictEqual(clearRes.message, '已清除 1 个叠加标注');
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(panel._appliedBlendCalls)), [
+      {renames: [{id: 8, name: '辉光（柔光）'}, {id: 7, name: '旧叠加'}], unlockIds: [9, 8], historyName: '标注叠加模式'},
+      {renames: [{id: 7, name: '旧叠加'}], unlockIds: [9], historyName: '清除叠加标注'},
+    ]);
     checkClassicHostBlendRenames();
     const target = await request('/target');
     assert.ok(target.canReadGroupMasks);

@@ -58,6 +58,7 @@ function harness(nodes, selection = nodes) {
   const html = fs.readFileSync(path.join(__dirname, '../figma-plugin/ui.html'), 'utf8'), elements = {}, window = {};
   assert.match(html, /id="expand-groups"[^>]*>展开所有分组<\/button>/, 'the expand tool button is labelled 展开所有分组');
   assert.match(html, /id="mark-blends"[^>]*>标注叠加模式<\/button>/, 'the blend marker button is labelled 标注叠加模式');
+  assert.match(html, /id="clear-blends"[^>]*>清除叠加标注<\/button>/, 'the blend clear button is labelled 清除叠加标注');
   assert.ok(!html.includes('展开空分组'), 'legacy 展开空分组 label is removed');
   for (const m of html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)) elements[m[1]] = {checked: /\bchecked\b/.test(m[0]), disabled: /\bdisabled\b/.test(m[0])};
   elements['raster-scale'].value='1';
@@ -68,7 +69,7 @@ function harness(nodes, selection = nodes) {
   });
   figma.ui.postMessage = m => { messages.push(m); window.onmessage({data: {pluginMessage: m}}); };
   context.reportSelection();
-  const buttons = {detach: 'detach-instances', 'group-to-frame': 'convert-groups', 'delete-hidden': 'delete-hidden', expand: 'expand-groups', 'mark-blends': 'mark-blends'};
+  const buttons = {detach: 'detach-instances', 'group-to-frame': 'convert-groups', 'delete-hidden': 'delete-hidden', expand: 'expand-groups', 'mark-blends': 'mark-blends', 'clear-blends': 'clear-blends'};
   return {page, figma, messages, context, get undos() { return undos; }, run(action) {
     messages.length = 0; assert.equal(elements[buttons[action]].disabled, false); elements[buttons[action]].onclick();
     assert.equal(messages.find(m => m.type === 'error'), undefined);
@@ -275,4 +276,42 @@ noBlend.run('mark-blends');
 assert.equal(noBlend.undos, 0);
 assert.equal(noBlend.messages.find(m => m.type === 'tool-result').message, '当前范围内没有叠加模式图层');
 
-console.log('PASS: scoped tools, nested detach, transform/style/order preservation, hidden cleanup, undo, expand-all-groups, and mark-blends');
+// 清除叠加标注: strips blend suffixes across selection or currentPage, keeps prefixes/custom parens/bare suffix, skips instance children.
+const clearInstChild = new Layer('RECTANGLE', '实例光效（滤色）', [], {blendMode: 'SCREEN'});
+Object.defineProperty(clearInstChild, 'name', {
+  get() { return '实例光效（滤色）'; },
+  set() { throw new Error('Cannot rename node inside an instance'); },
+  enumerable: true, configurable: true,
+});
+const clearInst = new Layer('INSTANCE', '组件按钮（强光）', [clearInstChild], {blendMode: 'HARD_LIGHT'});
+const clearStar = new Layer('RECTANGLE', '*背景纹（10%）（线性加深）', [], {blendMode: 'LINEAR_BURN'});
+const clearBare = new Layer('RECTANGLE', '（柔光）', [], {blendMode: 'SOFT_LIGHT'});
+const clearOutside = new Layer('RECTANGLE', '页外光效（差值）', [], {blendMode: 'DIFFERENCE'});
+const clearRoot = new Layer('FRAME', '[root] 主画框', [clearStar, clearBare, clearInst], {blendMode: 'PASS_THROUGH'});
+
+const clearScoped = harness([clearRoot, clearOutside], [clearRoot]);
+clearScoped.run('clear-blends');
+assert.equal(clearStar.name, '*背景纹（10%）');
+assert.equal(clearInst.name, '组件按钮');
+assert.equal(clearBare.name, '（柔光）', 'bare suffix name is never cleared to empty');
+assert.equal(clearInstChild.name, '实例光效（滤色）', 'instance descendant skipped safely');
+assert.equal(clearOutside.name, '页外光效（差值）', 'unselected sibling stays untouched');
+assert.equal(clearScoped.undos, 1);
+assert.equal(clearScoped.messages.find(m => m.type === 'tool-result').message,
+  '已清除 2 个叠加标注，跳过 1 个实例内图层（可先分离实例）');
+
+// Page-wide clear when nothing is selected.
+const clearPage = harness([clearRoot, clearOutside], []);
+clearPage.run('clear-blends');
+assert.equal(clearOutside.name, '页外光效');
+assert.equal(clearPage.undos, 1);
+assert.equal(clearPage.messages.find(m => m.type === 'tool-result').message,
+  '已清除 1 个叠加标注，跳过 1 个实例内图层（可先分离实例）');
+
+// Clear on clean scope reports clearly without undo.
+const clearEmpty = harness([new Layer('RECTANGLE', '干净图层（高亮）', [], {blendMode: 'SCREEN'})], []);
+clearEmpty.run('clear-blends');
+assert.equal(clearEmpty.undos, 0);
+assert.equal(clearEmpty.messages.find(m => m.type === 'tool-result').message, '当前范围内没有可清除的叠加标注');
+
+console.log('PASS: scoped tools, nested detach, transform/style/order preservation, hidden cleanup, undo, expand-all-groups, mark-blends, and clear-blends');

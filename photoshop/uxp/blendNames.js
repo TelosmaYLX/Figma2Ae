@@ -168,6 +168,48 @@ function formatBlendResult(summary) {
   return '当前文档没有叠加模式图层';
 }
 
+function planClearBlendRenames(tree) {
+  const renames = [];
+  const unlockIds = [];
+  const unlockSeen = new Set();
+  const summary = {removed: 0};
+
+  function rememberUnlock(id) {
+    if (id != null && !unlockSeen.has(id)) {
+      unlockSeen.add(id);
+      unlockIds.push(id);
+    }
+  }
+
+  function walk(layers, lockedAncestors) {
+    if (!Array.isArray(layers)) return;
+    for (let i = 0; i < layers.length; i++) {
+      const layer = layers[i];
+      if (!layer || layer.isBackgroundLayer) continue;
+      const original = layer.name == null ? '' : String(layer.name);
+      const stripped = stripBlendSuffixes(original);
+      if (stripped !== original) {
+        renames.push({id: layer.id, name: stripped});
+        summary.removed++;
+        for (let a = 0; a < lockedAncestors.length; a++) rememberUnlock(lockedAncestors[a]);
+        if (layer.allLocked) rememberUnlock(layer.id);
+      }
+      if (layer.kind === 'group' && Array.isArray(layer.layers) && layer.layers.length) {
+        const nextLocked = layer.allLocked ? lockedAncestors.concat([layer.id]) : lockedAncestors;
+        walk(layer.layers, nextLocked);
+      }
+    }
+  }
+
+  walk(tree && tree.layers, []);
+  return {renames, unlockIds, summary};
+}
+
+function formatClearBlendResult(summary) {
+  const removed = (summary && summary.removed) || 0;
+  return removed > 0 ? '已清除 ' + removed + ' 个叠加标注' : '当前文档没有可清除的叠加标注';
+}
+
 module.exports = {
   PS_BLEND_MODE_CN,
   KNOWN_BLEND_SUFFIXES,
@@ -175,5 +217,7 @@ module.exports = {
   stripBlendSuffixes,
   syncBlendName,
   planBlendRenames,
+  planClearBlendRenames,
   formatBlendResult,
+  formatClearBlendResult,
 };

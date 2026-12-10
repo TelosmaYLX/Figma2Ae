@@ -9,7 +9,7 @@
   const {promisify} = require('util');
   const extension = decodeURI(cep.getSystemPath('extension')).replace(/^file:\/\/\/?/, '');
   const {selectionTree, linkedSelection} = require(path.join(extension, 'shared', 'selection.js'));
-  const {planBlendRenames, formatBlendResult} = require(path.join(extension, 'shared', 'blendNames.js'));
+  const {planBlendRenames, planClearBlendRenames, formatBlendResult, formatClearBlendResult} = require(path.join(extension, 'shared', 'blendNames.js'));
   const mkdtemp = promisify(fs.mkdtemp), readFile = promisify(fs.readFile);
   const unlink = promisify(fs.unlink), rmdir = promisify(fs.rmdir);
   let current = null;
@@ -90,9 +90,18 @@
       const tree = await host('blendTree', [state.documentId]);
       const plan = planBlendRenames(tree);
       if (plan.renames.length) {
-        await host('applyBlendRenames', [state.documentId, plan.renames, plan.unlockIds]);
+        await host('applyBlendRenames', [state.documentId, plan.renames, plan.unlockIds, '标注叠加模式']);
       }
       return {changed: plan.renames.length, message: formatBlendResult(plan.summary), summary: plan.summary};
+    },
+    async clearBlends(state) {
+      if (!state || !state.documentId) throw new Error('请先打开 Photoshop 文档。');
+      const tree = await host('blendTree', [state.documentId]);
+      const plan = planClearBlendRenames(tree);
+      if (plan.renames.length) {
+        await host('applyBlendRenames', [state.documentId, plan.renames, plan.unlockIds, '清除叠加标注']);
+      }
+      return {changed: plan.renames.length, message: formatClearBlendResult(plan.summary), summary: plan.summary};
     },
   };
 })();

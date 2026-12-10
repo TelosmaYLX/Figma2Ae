@@ -2,11 +2,12 @@
 
 const classic = typeof window !== 'undefined' && window.F2AClassicPhotoshop;
 const {entrypoints, storage} = classic || require('uxp');
-const {selection, localDocumentPath, link, stage, markBlends} = classic || require('./transfer.js');
+const {selection, localDocumentPath, link, stage, markBlends, clearBlends} = classic || require('./transfer.js');
 const base = 'http://localhost:7365/photoshop';
 
 const sendButton = document.getElementById('send');
 const markBlendsButton = document.getElementById('mark-blends');
+const clearBlendsButton = document.getElementById('clear-blends');
 const targetLabel = document.getElementById('target');
 const selected = document.getElementById('selection');
 const result = document.getElementById('result');
@@ -44,6 +45,7 @@ function setOptionsDisabled(disabled) {
   const all = [...destinationOptions, ...layerSizeOptions, shapeOption, smartOption];
   if (skewOption) all.push(skewOption);
   if (markBlendsButton) all.push(markBlendsButton);
+  if (clearBlendsButton) all.push(clearBlendsButton);
   for (const option of all) option.disabled = disabled;
 }
 
@@ -59,17 +61,18 @@ function updateSelection() {
   const useActiveComp = destination === 'current';
   if (destination === 'footage') layerSizeField.setAttribute('hidden', '');
   else layerSizeField.removeAttribute('hidden');
-  shapeOption.disabled = busy || !!canLinkPsd(destination, target, localDocumentPath(current));
-  smartOption.disabled = busy || !target || !target.canExpandSmartObjects;
-  if (skewOption) {
-    skewOption.disabled = busy || !target || !target.canPreserveSmartSkew;
-  }
+  shapeOption.disabled = busy;
+  smartOption.disabled = busy;
+  if (skewOption) skewOption.disabled = busy;
   if (target) {
     targetLabel.textContent = !useActiveComp ? 'AE 已连接' :
       target.id ? '目标合成「' + target.name + '」' : '请在 AE 打开目标合成。';
   }
   if (markBlendsButton) {
     markBlendsButton.disabled = busy || !current || typeof markBlends !== 'function';
+  }
+  if (clearBlendsButton) {
+    clearBlendsButton.disabled = busy || !current || typeof clearBlends !== 'function';
   }
   sendButton.disabled = busy || !target || !counts.length || (useActiveComp && !target.id);
 }
@@ -93,17 +96,18 @@ async function refresh() {
 }
 
 for (const option of destinationOptions) option.addEventListener('change', updateSelection);
-if (markBlendsButton) {
-  markBlendsButton.addEventListener('click', async () => {
-    if (busy || markBlendsButton.disabled || typeof markBlends !== 'function') return;
+function bindBlendTool(button, handler, workingText, doneText) {
+  if (!button) return;
+  button.addEventListener('click', async () => {
+    if (busy || button.disabled || typeof handler !== 'function') return;
     busy = sendButton.disabled = true;
     setOptionsDisabled(true);
-    result.textContent = '正在标注叠加模式…';
+    result.textContent = workingText;
     try {
       const current = classic ? await classic.refreshSelection() : selection();
       if (!current) throw new Error('请先打开 Photoshop 文档。');
-      const outcome = await markBlends(current);
-      result.textContent = (outcome && outcome.message) || '标注完成';
+      const outcome = await handler(current);
+      result.textContent = (outcome && outcome.message) || doneText;
     } catch (error) {
       result.textContent = (error && error.message) || String(error);
     } finally {
@@ -113,6 +117,8 @@ if (markBlendsButton) {
     }
   });
 }
+bindBlendTool(markBlendsButton, markBlends, '正在标注叠加模式…', '标注完成');
+bindBlendTool(clearBlendsButton, clearBlends, '正在清除叠加标注…', '清除完成');
 sendButton.addEventListener('click', async () => {
   if (busy || sendButton.disabled) return;
   const receiver = target;
@@ -127,8 +133,8 @@ sendButton.addEventListener('click', async () => {
     const current = classic ? await classic.refreshSelection() : selection();
     if (!current || !current.ids.length) throw new Error('请选择图层或组。');
     const documentPath = localDocumentPath(current);
-    const source = canLinkPsd(destination, receiver, documentPath) && documentPath;
-    const convertShapes = !source && destination !== 'footage' && shapeOption.checked;
+    const convertShapes = destination !== 'footage' && shapeOption.checked;
+    const source = !convertShapes && canLinkPsd(destination, receiver, documentPath) && documentPath;
     const endpoint = source ? '/import-source' : receiver.canCopyStagedPsd ? '/import-staged' : '/import';
     let query = endpoint + '?target=' + receiver.token +
       '&name=' + encodeURIComponent(current.name) + '&importAs=' + importAs;

@@ -1500,7 +1500,14 @@ async function testOpenPencilMarkBlends() {
   assert.equal(undoCommits, 2);
   assert.equal(res2.find(m => m.type === 'tool-result').message, '已更新 2 个图层名称（标注 1、更新 1）');
 
-  console.log('PASS: OpenPencil mark-blends tags, updates, strips stale suffixes, and avoids redundant selection RPCs');
+  // Clear blends across page restores clean names.
+  const res3 = await runner.runLayerTool('clear-blends');
+  assert.equal(glow.name, '光效');
+  assert.equal(outside.name, '外部叠层');
+  assert.equal(undoCommits, 3);
+  assert.equal(res3.find(m => m.type === 'tool-result').message, '已清除 2 个叠加标注');
+
+  console.log('PASS: OpenPencil mark-blends & clear-blends tag, update, clear suffixes, and avoid redundant selection RPCs');
 }
 
 (async () => {

@@ -416,8 +416,9 @@ async function checkPanelSend() {
   let copies = 0;
   let aeOffline = false;
   let blendCalls = 0;
+  let clearBlendCalls = 0;
   const controls = {};
-  for (const id of ['send', 'mark-blends', 'target', 'selection', 'result', 'layer-size-field', 'convert-shapes', 'expand-smart-objects', 'preserve-smart-skew']) {
+  for (const id of ['send', 'mark-blends', 'clear-blends', 'target', 'selection', 'result', 'layer-size-field', 'convert-shapes', 'expand-smart-objects', 'preserve-smart-skew']) {
     controls[id] = {
       addEventListener(event, handler) { this[event] = handler; },
       setAttribute(name) { this[name] = true; },
@@ -445,6 +446,10 @@ async function checkPanelSend() {
     assert.match(html, /保留斜切变换/);
     assert.match(html, /id="mark-blends"/);
     assert.match(html, /标注叠加模式/);
+    assert.match(html, /id="clear-blends"/);
+    assert.match(html, /清除叠加标注/);
+    assert.match(html, /cursor:\s*default/);
+    assert.match(html, /cursor:\s*pointer/);
   }
   for (const option of allRadios) {
     option.addEventListener = function (event, handler) { this[event] = handler; };
@@ -478,10 +483,19 @@ async function checkPanelSend() {
           assert.equal(state, current);
           assert.equal(controls.send.disabled, true);
           assert.equal(controls['mark-blends'].disabled, true);
+          assert.equal(controls['clear-blends'].disabled, true);
           return {changed: 3, message: '已标注 3 个叠加图层'};
         },
+        async clearBlends(state) {
+          clearBlendCalls++;
+          assert.equal(state, current);
+          assert.equal(controls.send.disabled, true);
+          assert.equal(controls['mark-blends'].disabled, true);
+          assert.equal(controls['clear-blends'].disabled, true);
+          return {changed: 2, message: '已清除 2 个叠加标注'};
+        },
         async stage() {
-          assert.ok([...allRadios, controls['convert-shapes'], controls['expand-smart-objects'], controls['preserve-smart-skew'], controls['mark-blends']].every(option => option.disabled));
+          assert.ok([...allRadios, controls['convert-shapes'], controls['expand-smart-objects'], controls['preserve-smart-skew'], controls['mark-blends'], controls['clear-blends']].every(option => option.disabled));
           if (stagingError) throw stagingError;
           return '';
         },
@@ -563,12 +577,15 @@ async function checkPanelSend() {
   stagingError = null;
   receiver.canLinkPsd = true;
   receiver.canExpandSmartObjects = true;
-  assert.equal(controls['preserve-smart-skew'].disabled, true, 'skew toggle stays disabled before expand is checked');
+  // All three import checkboxes stay enabled at rest (never greyed out when not busy).
+  assert.equal(controls['expand-smart-objects'].disabled, false);
+  assert.equal(controls['preserve-smart-skew'].disabled, false);
+  assert.equal(controls['convert-shapes'].disabled, false);
   controls['expand-smart-objects'].checked = true;
   await vm.runInContext('refresh()', context);
-  assert.equal(controls['preserve-smart-skew'].disabled, true, 'skew toggle requires AE receiver capability');
+  assert.equal(controls['preserve-smart-skew'].disabled, false, 'options stay enabled at rest even if AE lacks capability');
   choose(sizes, 'COMP');
-  assert.equal(controls['convert-shapes'].disabled, true);
+  assert.equal(controls['convert-shapes'].disabled, false, 'convert-shapes stays enabled at rest on local PSD');
   const previousCopies = copies;
   await controls.send.click();
   assert.equal(copies, previousCopies);
@@ -579,6 +596,14 @@ async function checkPanelSend() {
   assert.equal(sourcePosts[0].query.has('preserveSkew'), false);
   assert.deepEqual(sourcePosts[0].body, {file: document.path,
     selection: [{name: '其他'}, {name: '组', group: true, selected: true}]});
+
+  // Checking convert-shapes on a local PSD automatically switches to staged copy so shapes convert.
+  controls['convert-shapes'].checked = true;
+  await controls.send.click();
+  assert.equal(copies, previousCopies + 1);
+  assert.equal(posts.at(-1).get('convertShapes'), '1');
+  assert.equal(sourcePosts.length, 1);
+  controls['convert-shapes'].checked = false;
 
   receiver.canPreserveSmartSkew = true;
   controls['expand-smart-objects'].checked = false;
@@ -599,12 +624,12 @@ async function checkPanelSend() {
   await controls.send.click();
   assert.equal(controls.result.textContent, '请先保存 PSD。');
   assert.equal(sourcePosts.length, 2);
-  assert.equal(copies, previousCopies);
+  assert.equal(copies, previousCopies + 1);
   receiver.canLinkPsd = false; // Older AE panels still accept the staged copy.
   await vm.runInContext('refresh()', context);
   assert.equal(controls['convert-shapes'].disabled, false);
   await controls.send.click();
-  assert.equal(copies, previousCopies + 1);
+  assert.equal(copies, previousCopies + 2);
   assert.equal(sourcePosts.length, 2);
   assert.equal(posts.at(-1).get('sourceDocument'), document.path);
 
@@ -613,7 +638,7 @@ async function checkPanelSend() {
   choose(destinations, 'new');
   assert.equal(controls['convert-shapes'].disabled, false);
   await controls.send.click();
-  assert.equal(copies, previousCopies + 2);
+  assert.equal(copies, previousCopies + 3);
   assert.equal(sourcePosts.length, 2);
   receiver.canCopyStagedPsd = true;
   const previousReads = binaryReads;
@@ -642,20 +667,30 @@ async function checkPanelSend() {
   assert.equal(posts.at(-1).get('importAs'), 'FOOTAGE');
   assert.equal(sourcePosts.length, 2);
 
-  // Blend tagging works even when After Effects is disconnected, as long as a PS document is open.
+  // Blend tagging/clearing and option checkboxes stay enabled even when AE is disconnected.
   aeOffline = true;
   await vm.runInContext('refresh()', context);
   assert.equal(controls.send.disabled, true, 'send requires AE connection');
+  assert.equal(controls['expand-smart-objects'].disabled, false);
+  assert.equal(controls['preserve-smart-skew'].disabled, false);
+  assert.equal(controls['convert-shapes'].disabled, false);
   assert.equal(controls['mark-blends'].disabled, false, 'mark-blends stays enabled offline');
+  assert.equal(controls['clear-blends'].disabled, false, 'clear-blends stays enabled offline');
   await controls['mark-blends'].click();
   assert.equal(blendCalls, 1);
   assert.equal(controls.result.textContent, '已标注 3 个叠加图层');
   assert.equal(controls['mark-blends'].disabled, false);
+  await controls['clear-blends'].click();
+  assert.equal(clearBlendCalls, 1);
+  assert.equal(controls.result.textContent, '已清除 2 个叠加标注');
+  assert.equal(controls['clear-blends'].disabled, false);
 
-  // With no open PS document, mark-blends is disabled.
+  // With no open PS document, blend buttons are disabled while checkboxes stay enabled.
   current = null;
   await vm.runInContext('refresh()', context);
   assert.equal(controls['mark-blends'].disabled, true);
+  assert.equal(controls['clear-blends'].disabled, true);
+  assert.equal(controls['convert-shapes'].disabled, false);
   aeOffline = false;
 }
 
@@ -790,6 +825,34 @@ async function checkBlendTagging() {
   const noop = await transfer.markBlends({document: {id: 19, backgroundLayer: null}});
   assert.equal(noop.changed, 0);
   assert.equal(noop.message, '叠加模式标注已是最新（共 1 个）');
+  assert.deepEqual(historyEvents, []);
+  assert.deepEqual(played, []);
+
+  // clearBlends removes known blend suffixes in its own suspendHistory entry, keeping bare suffixes and skipping background.
+  records.splice(0, records.length,
+    record(1, '背景（滤色）', 'Content', {background: true, mode: {_value: 'normal'}, layerLocking: {protectAll: true}}),
+    record(2, '</Layer group>', 'End'),
+    record(4, '锁内光效（线性减淡）', 'Content', {mode: {_value: 'linearDodge'}, layerLocking: {protectAll: true}}),
+    record(5, '（柔光）', 'Content', {mode: {_value: 'softLight'}}),
+    record(7, '外锁组（柔光）', 'Start', {mode: {_value: 'softLight'}, layerLocking: {protectAll: true}}),
+  );
+  const cleared = await transfer.clearBlends({document: doc});
+  assert.equal(cleared.changed, 2);
+  assert.equal(cleared.message, '已清除 2 个叠加标注');
+  assert.deepEqual(historyEvents, [['suspend', 19, '清除叠加标注'], ['resume', 77, true]]);
+  assert.deepEqual(played, [
+    [{obj: 'applyLocking', id: 7, name: undefined, lock: false}, {obj: 'applyLocking', id: 4, name: undefined, lock: false}],
+    [{obj: 'set', id: 7, name: '外锁组', lock: undefined}, {obj: 'set', id: 4, name: '锁内光效', lock: undefined}],
+    [{obj: 'applyLocking', id: 4, name: undefined, lock: true}, {obj: 'applyLocking', id: 7, name: undefined, lock: true}],
+  ]);
+
+  // No suffixes left to clear is a no-op without history suspension.
+  played.length = 0;
+  historyEvents.length = 0;
+  records.splice(0, records.length, record(8, '普通图层（选中态）', 'Content', {mode: {_value: 'screen'}}));
+  const clearNoop = await transfer.clearBlends({document: {id: 19, backgroundLayer: null}});
+  assert.equal(clearNoop.changed, 0);
+  assert.equal(clearNoop.message, '当前文档没有可清除的叠加标注');
   assert.deepEqual(historyEvents, []);
   assert.deepEqual(played, []);
 }

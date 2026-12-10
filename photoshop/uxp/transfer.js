@@ -3,7 +3,7 @@
 const {app, action, constants, core} = require('photoshop');
 const {storage} = require('uxp');
 const {selectionTree, linkedSelection, isolateCopy} = require('./selection.js');
-const {planBlendRenames, formatBlendResult} = require('./blendNames.js');
+const {planBlendRenames, planClearBlendRenames, formatBlendResult, formatClearBlendResult} = require('./blendNames.js');
 const {readLayerTree, play, setLayerLock, renameLayer} = require('./layerActions.js');
 const {stageGroupMasks} = require('./groupMasks.js');
 const {prepareVectorLayers} = require('./vectorLayers.js');
@@ -70,20 +70,20 @@ async function stage(current, file, layered, readGroupMasks) {
   return groupMaskTag;
 }
 
-async function markBlends(current) {
+async function runBlendRenamePlan(current, buildPlan, formatMessage, commandName) {
   const document = current?.document || (app.documents.length ? app.activeDocument : null);
   if (!document) throw new Error('请先打开 Photoshop 文档。');
   let outcome;
   await core.executeAsModal(async executionContext => {
     const tree = await readLayerTree(document);
-    const plan = planBlendRenames(tree);
+    const plan = buildPlan(tree);
     if (!plan.renames.length) {
-      outcome = {changed: 0, message: formatBlendResult(plan.summary), summary: plan.summary};
+      outcome = {changed: 0, message: formatMessage(plan.summary), summary: plan.summary};
       return;
     }
     const hostControl = executionContext && executionContext.hostControl;
     const suspensionID = hostControl && typeof hostControl.suspendHistory === 'function'
-      ? await hostControl.suspendHistory({documentID: document.id, name: '标注叠加模式'})
+      ? await hostControl.suspendHistory({documentID: document.id, name: commandName})
       : null;
     let committed = false;
     let unlocked = false;
@@ -106,9 +106,17 @@ async function markBlends(current) {
         await hostControl.resumeHistory(suspensionID, committed);
       }
     }
-    outcome = {changed: plan.renames.length, message: formatBlendResult(plan.summary), summary: plan.summary};
-  }, {commandName: '标注叠加模式'});
+    outcome = {changed: plan.renames.length, message: formatMessage(plan.summary), summary: plan.summary};
+  }, {commandName});
   return outcome;
 }
 
-module.exports = {selection, localDocumentPath, link, stage, markBlends};
+async function markBlends(current) {
+  return runBlendRenamePlan(current, planBlendRenames, formatBlendResult, '标注叠加模式');
+}
+
+async function clearBlends(current) {
+  return runBlendRenamePlan(current, planClearBlendRenames, formatClearBlendResult, '清除叠加标注');
+}
+
+module.exports = {selection, localDocumentPath, link, stage, markBlends, clearBlends};

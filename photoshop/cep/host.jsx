@@ -324,14 +324,14 @@ var F2AClassicPS = (function () {
             }
         }
     }
-    function applyBlendRenames(documentId, renames, unlockIds) {
+    function applyBlendRenames(documentId, renames, unlockIds, historyName) {
         var doc = active(documentId);
         if (!renames || !renames.length) return 0;
         var dialogs = app.displayDialogs;
         pendingRenameJob = {renames: renames, unlockIds: unlockIds || [], error: null};
         try {
             app.displayDialogs = DialogModes.NO;
-            doc.suspendHistory('标注叠加模式', 'F2AClassicPS._runPendingRenames()');
+            doc.suspendHistory(historyName || '标注叠加模式', 'F2AClassicPS._runPendingRenames()');
             if (pendingRenameJob.error) throw pendingRenameJob.error;
             return renames.length;
         } finally {

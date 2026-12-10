@@ -282,6 +282,15 @@ function _syncBlendName(name, blend) {
   }
   return { name: next, hasBlend: !!cn, action: action };
 }
+function _formatClearBlendMessage(stats) {
+  var removed = stats.removed || 0, skipped = stats.skippedInstance || 0;
+  var msg;
+  if (removed > 0) msg = '已清除 ' + removed + ' 个叠加标注';
+  else if (skipped > 0) msg = '未清除叠加标注';
+  else msg = '当前范围内没有可清除的叠加标注';
+  if (skipped > 0) msg += '，跳过 ' + skipped + ' 个实例内图层（可先分离实例）';
+  return msg;
+}
 function _formatBlendToolMessage(stats) {
   var added = stats.added || 0, updated = stats.updated || 0, removed = stats.removed || 0;
   var total = added + updated + removed;
@@ -486,9 +495,9 @@ function _groupToFrame(n) {
 function runLayerTool(action) {
   if (_exporting) return;
   var roots = _selectionRoots(), count = 0, totalContainers = 0;
-  var labels = {detach: '已分离', 'group-to-frame': '已转换', 'delete-hidden': '已清理', expand: '已展开', 'mark-blends': '已标注'};
+  var labels = {detach: '已分离', 'group-to-frame': '已转换', 'delete-hidden': '已清理', expand: '已展开', 'mark-blends': '已标注', 'clear-blends': '已清除'};
   if (!labels[action]) return;
-  if (action !== 'expand' && action !== 'mark-blends' && !roots.length) return;
+  if (action !== 'expand' && action !== 'mark-blends' && action !== 'clear-blends' && !roots.length) return;
   _exporting = true; figma.ui.postMessage({ type: 'export-state', busy: true });
   try {
     function detach(n) {
@@ -575,6 +584,37 @@ function runLayerTool(action) {
       for (var bs = 0; bs < blendScope.length; bs++) syncBlends(blendScope[bs], hasInstanceAncestor(blendScope[bs]));
       if (count) figma.commitUndo();
       figma.ui.postMessage({ type: 'tool-result', message: _formatBlendToolMessage(blendStats) });
+    } else if (action === 'clear-blends') {
+      var clearScope = roots.length ? roots : (figma.currentPage && figma.currentPage.children ? figma.currentPage.children.slice() : []);
+      var clearStats = { removed: 0, skippedInstance: 0 };
+      function clearBlends(n, insideInstance) {
+        if (!n) return;
+        if (n.type !== 'PAGE' && n.type !== 'DOCUMENT' && typeof n.name === 'string' && n.name) {
+          var stripped = _stripBlendSuffixes(n.name);
+          if (stripped !== n.name) {
+            var renamed = false;
+            try {
+              n.name = stripped;
+              renamed = n.name === stripped;
+            } catch (err) {
+              if (!insideInstance) throw err;
+            }
+            if (renamed) {
+              clearStats.removed++;
+              count++;
+            } else if (insideInstance) {
+              clearStats.skippedInstance++;
+            }
+          }
+        }
+        if (n.children && n.children.length) {
+          var childInside = insideInstance || n.type === 'INSTANCE';
+          for (var ci = 0; ci < n.children.length; ci++) clearBlends(n.children[ci], childInside);
+        }
+      }
+      for (var cs = 0; cs < clearScope.length; cs++) clearBlends(clearScope[cs], hasInstanceAncestor(clearScope[cs]));
+      if (count) figma.commitUndo();
+      figma.ui.postMessage({ type: 'tool-result', message: _formatClearBlendMessage(clearStats) });
     } else {
       for (var i = 0; i < roots.length; i++) {
         if (action === 'detach') roots[i] = detach(roots[i]);
