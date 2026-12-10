@@ -2234,10 +2234,10 @@ var require_resolve = __commonJS({
       }
       return count;
     }
-    function getFullPath(resolver, id = "", normalize) {
+    function getFullPath(resolver, id2 = "", normalize) {
       if (normalize !== false)
-        id = normalizeId(id);
-      const p = resolver.parse(id);
+        id2 = normalizeId(id2);
+      const p = resolver.parse(id2);
       return _getFullPath(resolver, p);
     }
     exports2.getFullPath = getFullPath;
@@ -2247,13 +2247,13 @@ var require_resolve = __commonJS({
     }
     exports2._getFullPath = _getFullPath;
     var TRAILING_SLASH_HASH = /#\/?$/;
-    function normalizeId(id) {
-      return id ? id.replace(TRAILING_SLASH_HASH, "") : "";
+    function normalizeId(id2) {
+      return id2 ? id2.replace(TRAILING_SLASH_HASH, "") : "";
     }
     exports2.normalizeId = normalizeId;
-    function resolveUrl(resolver, baseId, id) {
-      id = normalizeId(id);
-      return resolver.resolve(baseId, id);
+    function resolveUrl(resolver, baseId, id2) {
+      id2 = normalizeId(id2);
+      return resolver.resolve(baseId, id2);
     }
     exports2.resolveUrl = resolveUrl;
     var ANCHOR = /^[a-z_][-a-z0-9._]*$/i;
@@ -3023,8 +3023,8 @@ var require_compile = __commonJS({
       if (Object.keys(root.schema).length > 0 && refPath === baseId) {
         return getJsonPointer.call(this, p, root);
       }
-      const id = (0, resolve_1.normalizeId)(refPath);
-      const schOrRef = this.refs[id] || this.schemas[id];
+      const id2 = (0, resolve_1.normalizeId)(refPath);
+      const schOrRef = this.refs[id2] || this.schemas[id2];
       if (typeof schOrRef == "string") {
         const sch = resolveSchema.call(this, root, schOrRef);
         if (typeof (sch === null || sch === void 0 ? void 0 : sch.schema) !== "object")
@@ -3035,7 +3035,7 @@ var require_compile = __commonJS({
         return;
       if (!schOrRef.validate)
         compileSchema.call(this, schOrRef);
-      if (id === (0, resolve_1.normalizeId)(ref)) {
+      if (id2 === (0, resolve_1.normalizeId)(ref)) {
         const { schema } = schOrRef;
         const { schemaId } = this.opts;
         const schId = schema[schemaId];
@@ -4518,15 +4518,15 @@ var require_core = __commonJS({
             this.addSchema(sch, void 0, _meta, _validateSchema);
           return this;
         }
-        let id;
+        let id2;
         if (typeof schema === "object") {
           const { schemaId } = this.opts;
-          id = schema[schemaId];
-          if (id !== void 0 && typeof id != "string") {
+          id2 = schema[schemaId];
+          if (id2 !== void 0 && typeof id2 != "string") {
             throw new Error(`schema ${schemaId} must be string`);
           }
         }
-        key2 = (0, resolve_1.normalizeId)(key2 || id);
+        key2 = (0, resolve_1.normalizeId)(key2 || id2);
         this._checkUnique(key2);
         this.schemas[key2] = this._addSchema(schema, _meta, key2, _validateSchema, true);
         return this;
@@ -4605,11 +4605,11 @@ var require_core = __commonJS({
           case "object": {
             const cacheKey = schemaKeyRef;
             this._cache.delete(cacheKey);
-            let id = schemaKeyRef[this.opts.schemaId];
-            if (id) {
-              id = (0, resolve_1.normalizeId)(id);
-              delete this.schemas[id];
-              delete this.refs[id];
+            let id2 = schemaKeyRef[this.opts.schemaId];
+            if (id2) {
+              id2 = (0, resolve_1.normalizeId)(id2);
+              delete this.schemas[id2];
+              delete this.refs[id2];
             }
             return this;
           }
@@ -4716,10 +4716,10 @@ var require_core = __commonJS({
         }
       }
       _addSchema(schema, meta3, baseId, validateSchema = this.opts.validateSchema, addSchema = this.opts.addUsedSchema) {
-        let id;
+        let id2;
         const { schemaId } = this.opts;
         if (typeof schema == "object") {
-          id = schema[schemaId];
+          id2 = schema[schemaId];
         } else {
           if (this.opts.jtd)
             throw new Error("schema must be object");
@@ -4729,7 +4729,7 @@ var require_core = __commonJS({
         let sch = this._cache.get(schema);
         if (sch !== void 0)
           return sch;
-        baseId = (0, resolve_1.normalizeId)(id || baseId);
+        baseId = (0, resolve_1.normalizeId)(id2 || baseId);
         const localRefs = resolve_1.getSchemaRefs.call(this, schema, baseId);
         sch = new compile_1.SchemaEnv({ schema, schemaId, meta: meta3, baseId, localRefs });
         this._cache.set(sch.schema, sch);
@@ -4742,9 +4742,9 @@ var require_core = __commonJS({
           this.validateSchema(schema, true);
         return sch;
       }
-      _checkUnique(id) {
-        if (this.schemas[id] || this.refs[id]) {
-          throw new Error(`schema with key or id "${id}" already exists`);
+      _checkUnique(id2) {
+        if (this.schemas[id2] || this.refs[id2]) {
+          throw new Error(`schema with key or id "${id2}" already exists`);
         }
       }
       _compileSchemaEnv(sch) {
@@ -7374,14 +7374,14 @@ var require_bridge = __commonJS({
     async function status2() {
       return request("/sessions");
     }
-    async function selectSession2(id = "") {
+    async function selectSession2(id2 = "") {
       const { sessions } = await status2();
       if (!sessions.length) throw new Error("\u8BF7\u5728 Figma \u6587\u6863\u4E2D\u6253\u5F00 F2A");
-      if (!id || id === "f2a") {
+      if (!id2 || id2 === "f2a") {
         if (sessions.length !== 1) throw new Error("\u5DF2\u6253\u5F00\u591A\u4E2A F2A \u6587\u6863\uFF0C\u8BF7\u7528 get_f2a_status \u67E5\u770B\uFF0C\u518D\u7528 join_channel \u9009\u62E9\u6587\u6863 ID");
         selectedSession = sessions[0].id;
       } else {
-        const matches = sessions.filter((session) => session.id === id || session.fileKey === id || session.name === id);
+        const matches = sessions.filter((session) => session.id === id2 || session.fileKey === id2 || session.name === id2);
         if (matches.length !== 1) throw new Error("\u6587\u6863\u4E0D\u5B58\u5728\u6216\u540D\u79F0\u91CD\u590D\uFF0C\u8BF7\u7528 get_f2a_status \u67E5\u770B\u6587\u6863 ID");
         selectedSession = matches[0].id;
       }
@@ -15143,15 +15143,15 @@ var $ZodObjectJIT = /* @__PURE__ */ $constructor("$ZodObjectJIT", (inst, def) =>
     const syms = normalized.symbolKeys;
     const doc = new Doc(["payload", "ctx"], { shape: shape2, inst, memo: memo2, syms });
     const parseStr = (k) => `shape[${k}]._zod.run({ value: input[${k}], issues: [] }, ctx)`;
-    const prefixStr = (id, k) => `
-          let ${id}_ab = false;
-          for (let i = 0; i < ${id}.issues.length; i++) {
-            const iss = ${id}.issues[i];
+    const prefixStr = (id2, k) => `
+          let ${id2}_ab = false;
+          for (let i = 0; i < ${id2}.issues.length; i++) {
+            const iss = ${id2}.issues[i];
             iss.path = iss.path ? [${k}, ...iss.path] : [${k}];
             payload.issues.push(iss);
-            if (iss.continue !== true) ${id}_ab = true;
+            if (iss.continue !== true) ${id2}_ab = true;
           }
-          if (${id}_ab && ctx && ctx.abortEarly) {
+          if (${id2}_ab && ctx && ctx.abortEarly) {
             payload.value = newResult;
             return payload;
           }`;
@@ -15165,34 +15165,34 @@ var $ZodObjectJIT = /* @__PURE__ */ $constructor("$ZodObjectJIT", (inst, def) =>
     for (const key2 of normalized.allKeys) {
       if (key2 === "__proto__")
         continue;
-      const id = ids[key2];
+      const id2 = ids[key2];
       const k = typeof key2 === "symbol" ? `syms[${syms.indexOf(key2)}]` : esc(key2);
       const isPresent = `${k} in input`;
       const schema = shape2[key2];
       const optin = schema?._zod?.optin;
       const isOptionalIn = optin !== void 0;
       const isOptionalOut = schema?._zod?.optout === "optional";
-      doc.write(`const ${id} = ${parseStr(k)};`);
+      doc.write(`const ${id2} = ${parseStr(k)};`);
       if (isOptionalIn && isOptionalOut) {
-        const assign = optin === "optional" ? `${id}_present` : `${id}.value !== undefined || ${id}_present`;
+        const assign = optin === "optional" ? `${id2}_present` : `${id2}.value !== undefined || ${id2}_present`;
         doc.write(`
-        const ${id}_present = ${isPresent};
-        if (!${id}.issues.length || ${id}_present) {
-          if (${id}.issues.length) {${prefixStr(id, k)}
+        const ${id2}_present = ${isPresent};
+        if (!${id2}.issues.length || ${id2}_present) {
+          if (${id2}.issues.length) {${prefixStr(id2, k)}
           }
 
           if (${assign}) {
-            newResult[${k}] = ${id}.value;
+            newResult[${k}] = ${id2}.value;
           }
         }
 
       `);
       } else if (!isOptionalIn) {
         doc.write(`
-        const ${id}_present = ${isPresent};
-        if (${id}.issues.length) {${prefixStr(id, k)}
+        const ${id2}_present = ${isPresent};
+        if (${id2}.issues.length) {${prefixStr(id2, k)}
         }
-        if (!${id}_present && !${id}.issues.length) {
+        if (!${id2}_present && !${id2}.issues.length) {
           payload.issues.push({
             code: "invalid_type",
             expected: "nonoptional",
@@ -15205,22 +15205,22 @@ var $ZodObjectJIT = /* @__PURE__ */ $constructor("$ZodObjectJIT", (inst, def) =>
           }
         }
 
-        if (${id}_present) {
-          newResult[${k}] = ${id}.value;
+        if (${id2}_present) {
+          newResult[${k}] = ${id2}.value;
         }
 
       `);
       } else {
         doc.write(`
-        if (${id}.issues.length) {${prefixStr(id, k)}
+        if (${id2}.issues.length) {${prefixStr(id2, k)}
         }
       `);
         if (optin === "defaulted") {
-          doc.write(`newResult[${k}] = ${id}.value;`);
+          doc.write(`newResult[${k}] = ${id2}.value;`);
         } else {
           doc.write(`
-        if (${id}.value !== undefined || ${isPresent}) {
-          newResult[${k}] = ${id}.value;
+        if (${id2}.value !== undefined || ${isPresent}) {
+          newResult[${k}] = ${id2}.value;
         }
       `);
         }
@@ -27248,26 +27248,26 @@ function extractDefs(ctx, schema) {
     return;
   const idToSchema = /* @__PURE__ */ new Map();
   for (const entry of ctx.seen.entries()) {
-    const id = ctx.metadataRegistry.get(entry[0])?.id;
-    if (id) {
-      const existing = idToSchema.get(id);
+    const id2 = ctx.metadataRegistry.get(entry[0])?.id;
+    if (id2) {
+      const existing = idToSchema.get(id2);
       if (existing && existing !== entry[0]) {
-        throw new Error(`Duplicate schema id "${id}" detected during JSON Schema conversion. Two different schemas cannot share the same id when converted together.`);
+        throw new Error(`Duplicate schema id "${id2}" detected during JSON Schema conversion. Two different schemas cannot share the same id when converted together.`);
       }
-      idToSchema.set(id, entry[0]);
+      idToSchema.set(id2, entry[0]);
     }
   }
   const makeURI = (entry) => {
     const defsSegment = ctx.target === "draft-2020-12" ? "$defs" : "definitions";
     if (ctx.external) {
       const externalId = ctx.external.registry.get(entry[0])?.id;
-      const uriGenerator = ctx.external.uri ?? ((id2) => id2);
+      const uriGenerator = ctx.external.uri ?? ((id3) => id3);
       if (externalId) {
         return { ref: uriGenerator(externalId) };
       }
-      const id = entry[1].defId ?? entry[1].schema.id ?? `schema${ctx.counter++}`;
-      entry[1].defId = id;
-      return { defId: id, ref: `${uriGenerator("__shared")}#/${defsSegment}/${encodeJSONPointerSegment(id)}` };
+      const id2 = entry[1].defId ?? entry[1].schema.id ?? `schema${ctx.counter++}`;
+      entry[1].defId = id2;
+      return { defId: id2, ref: `${uriGenerator("__shared")}#/${defsSegment}/${encodeJSONPointerSegment(id2)}` };
     }
     const uriPrefix = `#`;
     const defUriPrefix = `${uriPrefix}/${defsSegment}/`;
@@ -27315,8 +27315,8 @@ Set the \`cycles\` parameter to \`"ref"\` to resolve cyclical schemas with defs.
         continue;
       }
     }
-    const id = ctx.metadataRegistry.get(entry[0])?.id;
-    if (id) {
+    const id2 = ctx.metadataRegistry.get(entry[0])?.id;
+    if (id2) {
       extractToDef(entry);
       continue;
     }
@@ -27549,10 +27549,10 @@ function finalize(ctx, schema) {
   } else {
   }
   if (ctx.external?.uri) {
-    const id = ctx.external.registry.get(schema)?.id;
-    if (!id)
+    const id2 = ctx.external.registry.get(schema)?.id;
+    if (!id2)
       throw new Error("Schema is missing an `id` property");
-    result2.$id = ctx.external.uri(id);
+    result2.$id = ctx.external.uri(id2);
   }
   assignProps(result2, root.defId ? root.schema : root.def ?? root.schema);
   const rootMetaId = ctx.metadataRegistry.get(schema)?.id;
@@ -28158,7 +28158,7 @@ function stringifyKeyNames(bySchema, json3, visited) {
   const values = json3.enum ?? (json3.const !== void 0 ? [json3.const] : void 0);
   if (!numericType && !values?.some((v) => typeof v === "number"))
     return json3;
-  const { minimum, maximum, exclusiveMinimum, exclusiveMaximum, multipleOf, format, id, ...rest } = json3;
+  const { minimum, maximum, exclusiveMinimum, exclusiveMaximum, multipleOf, format, id: id2, ...rest } = json3;
   if (rest.enum)
     rest.enum = rest.enum.map((v) => typeof v === "number" ? String(v) : v);
   else if (typeof rest.const === "number")
@@ -35726,7 +35726,7 @@ var ExperimentalServerTasks = class {
       if (hasPreviousToolUse) {
         const toolUseIds = new Set(previousContent.filter((c) => c.type === "tool_use").map((c) => c.id));
         const toolResultIds = new Set(lastContent.filter((c) => c.type === "tool_result").map((c) => c.toolUseId));
-        if (toolUseIds.size !== toolResultIds.size || ![...toolUseIds].every((id) => toolResultIds.has(id))) {
+        if (toolUseIds.size !== toolResultIds.size || ![...toolUseIds].every((id2) => toolResultIds.has(id2))) {
           throw new Error("ids of tool_result blocks and tool_use blocks from previous message do not match");
         }
       }
@@ -36151,7 +36151,7 @@ var Server = class extends Protocol {
       if (hasPreviousToolUse) {
         const toolUseIds = new Set(previousContent.filter((c) => c.type === "tool_use").map((c) => c.id));
         const toolResultIds = new Set(lastContent.filter((c) => c.type === "tool_result").map((c) => c.toolUseId));
-        if (toolUseIds.size !== toolResultIds.size || ![...toolUseIds].every((id) => toolResultIds.has(id))) {
+        if (toolUseIds.size !== toolResultIds.size || ![...toolUseIds].every((id2) => toolResultIds.has(id2))) {
           throw new Error("ids of tool_result blocks and tool_use blocks from previous message do not match");
         }
       }
@@ -37473,6 +37473,40 @@ function registerLayerTools(server2, send2) {
         return layerJson(await send2("expand_containers", { nodeIds: nodeIds2, recursive: recursive2, includeSelf }));
       } catch (error62) {
         return failed("expand_containers", error62);
+      }
+    }
+  );
+  server2.tool(
+    "mark_blend_modes",
+    "Automatically detect non-default blend modes on layers (node.blendMode and visible fills/strokes paint.blendMode) and synchronise Chinese full-width suffixes like \uFF08\u67D4\u5149\uFF09 / \uFF08\u6EE4\u8272\uFF09 in place. Adds missing suffixes, replaces outdated or half-width/stacked ones, and strips stale suffixes when a layer returns to NORMAL/PASS_THROUGH, while preserving [root], *, and non-blend parentheses. Ideal right after batch_rename_nodes (or as the final op in a batch) so agents never hand-write blend mode suffixes. When nodeIds is provided, includeSelf defaults to false (keeps the root artboard untouched); when nodeIds is omitted, runs on the current selection or current page with includeSelf:true. Skips unrenamable instance descendants. Returns JSON {ok, recursive, includeSelf, includeHidden, added, updated, removed, matched, count, renamed:[{id, oldName, newName, blendMode, source, action}], skipped}.",
+    {
+      nodeIds: external_exports.array(id).optional().describe("Target root node ids; omit to use the current selection or entire current page"),
+      recursive: external_exports.boolean().optional().describe("Walk nested descendants (default true)"),
+      includeSelf: external_exports.boolean().optional().describe("Also sync suffixes on the passed root nodes themselves (default false when nodeIds is given, true otherwise)"),
+      includeHidden: external_exports.boolean().optional().describe("Include hidden layers and subtrees (default true)")
+    },
+    async ({ nodeIds: targetIds, recursive: recursive2, includeSelf, includeHidden }) => {
+      try {
+        return layerJson(await send2("mark_blend_modes", { nodeIds: targetIds, recursive: recursive2, includeSelf, includeHidden }));
+      } catch (error62) {
+        return failed("mark_blend_modes", error62);
+      }
+    }
+  );
+  server2.tool(
+    "clear_blend_modes",
+    "Remove trailing Chinese blend mode suffixes like \uFF08\u67D4\u5149\uFF09 / \uFF08\u6EE4\u8272\uFF09 from layer names in place, preserving [root], *, custom parentheses, and bare-suffix names. When nodeIds is provided, includeSelf defaults to false; when omitted, runs on the current selection or current page with includeSelf:true. Skips unrenamable instance descendants. Returns JSON {ok, recursive, includeSelf, includeHidden, removed, count, renamed:[{id, oldName, newName}], skipped}.",
+    {
+      nodeIds: external_exports.array(id).optional().describe("Target root node ids; omit to use the current selection or entire current page"),
+      recursive: external_exports.boolean().optional().describe("Walk nested descendants (default true)"),
+      includeSelf: external_exports.boolean().optional().describe("Also clear suffixes on the passed root nodes themselves (default false when nodeIds is given, true otherwise)"),
+      includeHidden: external_exports.boolean().optional().describe("Include hidden layers and subtrees (default true)")
+    },
+    async ({ nodeIds: targetIds, recursive: recursive2, includeSelf, includeHidden }) => {
+      try {
+        return layerJson(await send2("clear_blend_modes", { nodeIds: targetIds, recursive: recursive2, includeSelf, includeHidden }));
+      } catch (error62) {
+        return failed("clear_blend_modes", error62);
       }
     }
   );
@@ -40835,7 +40869,7 @@ var EXTENSIONS = {
   JPG: "jpg",
   SVG: "svg"
 };
-var sanitize = (id) => id.replace(/[^\w.-]/g, "-");
+var sanitize = (id2) => id2.replace(/[^\w.-]/g, "-");
 var writeScreenshots = async (outDir, images, request) => {
   const dir = (0, import_node_path5.resolve)(outDir);
   await (0, import_promises5.mkdir)(dir, { recursive: true });
@@ -41624,10 +41658,10 @@ var normalizeIdArgs = (args) => {
   if (Array.isArray(record2.nodeIds)) {
     const ids = record2.nodeIds;
     let changed = false;
-    const mapped = ids.map((id) => {
-      if (typeof id !== "string") return id;
-      const normalized = normalizeNodeId(id);
-      if (normalized !== id) changed = true;
+    const mapped = ids.map((id2) => {
+      if (typeof id2 !== "string") return id2;
+      const normalized = normalizeNodeId(id2);
+      if (normalized !== id2) changed = true;
       return normalized;
     });
     if (changed) ensure().nodeIds = mapped;
@@ -45056,9 +45090,9 @@ function builtinCatalogPath() {
   return import_node_path8.default.resolve(__dirname, "../motion-library/builtin.json");
 }
 function info(record2, file2, source = "user") {
-  const { id, name, tags, createdAt, contentHash, clip: clip2, category, phase: phase2, defaultAnchor, description } = record2;
+  const { id: id2, name, tags, createdAt, contentHash, clip: clip2, category, phase: phase2, defaultAnchor, description } = record2;
   return {
-    id,
+    id: id2,
     name,
     tags,
     createdAt,
@@ -45094,9 +45128,9 @@ async function readBuiltinClips() {
   }
   return { file: file2, records };
 }
-async function readArtifact(file2, id) {
+async function readArtifact(file2, id2) {
   const record2 = artifact.parse(JSON.parse((await (0, import_promises6.readFile)(file2, "utf8")).replace(/^\uFEFF/, "")));
-  if (id && record2.id !== id) throw new Error("Motion clip ID does not match its filename: " + file2);
+  if (id2 && record2.id !== id2) throw new Error("Motion clip ID does not match its filename: " + file2);
   if (hash2(record2.clip) !== record2.contentHash) throw new Error("Motion clip content hash does not match: " + record2.name);
   return record2;
 }
@@ -45134,11 +45168,11 @@ async function findMotions(query, limit, includeBuiltin = true) {
   const userClips = [], unreadable = [];
   const search = query.normalize("NFKC").toLowerCase();
   for (const name of files2) {
-    const id = name.slice(0, -5);
-    if (!name.endsWith(".json") || !motionId.safeParse(id).success) continue;
+    const id2 = name.slice(0, -5);
+    if (!name.endsWith(".json") || !motionId.safeParse(id2).success) continue;
     const file2 = import_node_path8.default.join(root, name);
     try {
-      const record2 = await readArtifact(file2, id);
+      const record2 = await readArtifact(file2, id2);
       const fields = [record2.name, ...record2.tags, record2.category || "", record2.description || ""].join(" ").normalize("NFKC").toLowerCase();
       if (fields.includes(search)) userClips.push(info(record2, file2, "user"));
     } catch {
@@ -45156,14 +45190,14 @@ async function findMotions(query, limit, includeBuiltin = true) {
   }
   return { clips: [...userClips, ...builtinClips].slice(0, limit), unreadable };
 }
-async function loadMotion(id) {
-  const file2 = import_node_path8.default.join(libraryPath(), id + ".json");
+async function loadMotion(id2) {
+  const file2 = import_node_path8.default.join(libraryPath(), id2 + ".json");
   try {
-    return await readArtifact(file2, id);
+    return await readArtifact(file2, id2);
   } catch (error62) {
     if (error62.code !== "ENOENT") throw error62;
     const builtin = await readBuiltinClips();
-    const match = builtin.records.find((item) => item.id === id);
+    const match = builtin.records.find((item) => item.id === id2);
     if (match) return match;
     throw error62;
   }
@@ -45238,10 +45272,10 @@ function registerAeMotionReuseTools(server2, call, jsx) {
     annotations: { readOnlyHint: true }
   }, async (source, { signal }) => {
     const data = await snapshot({ ...source, includeStatic: true }, signal);
-    const id = (0, import_node_crypto3.randomUUID)();
-    recording = { id, snapshot: data, scope: source.scope };
+    const id2 = (0, import_node_crypto3.randomUUID)();
+    recording = { id: id2, snapshot: data, scope: source.scope };
     return result({
-      recording_id: id,
+      recording_id: id2,
       comp_id: data.comp,
       composition: data.name,
       layers: data.layers.map((layer) => ({ id: layer.id, name: layer.name }))

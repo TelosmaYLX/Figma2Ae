@@ -94,10 +94,12 @@ BLEND_CN = {
     "MULTIPLY": "正片叠底",
     "COLOR_BURN": "颜色加深",
     "LINEAR_BURN": "线性加深",
+    "PLUS_DARKER": "线性加深",
     "LIGHTEN": "变亮",
     "SCREEN": "滤色",
     "COLOR_DODGE": "颜色减淡",
     "LINEAR_DODGE": "线性减淡",
+    "PLUS_LIGHTER": "线性减淡",
     "OVERLAY": "叠加",
     "SOFT_LIGHT": "柔光",
     "HARD_LIGHT": "强光",
@@ -799,13 +801,14 @@ def analyze(
 
         non_identity = ancestor_non_identity or (not is_root and has_non_identity_transform(node))
         n_blend = node_blend(node)
-        default_blend = "PASS_THROUGH" if ntype in CONTAINER_TYPES else "NORMAL"
         paint_blends = [
             p["blendMode"]
             for p in v_fills + v_strokes
-            if isinstance(p.get("blendMode"), str) and p["blendMode"] not in ("NORMAL", "PASS_THROUGH")
+            if p.get("opacity", 1) != 0
+            and isinstance(p.get("blendMode"), str)
+            and p["blendMode"] in BLEND_CN
         ]
-        effective_blend = n_blend if n_blend != default_blend else (paint_blends[0] if paint_blends else None)
+        effective_blend = n_blend if n_blend in BLEND_CN else (paint_blends[0] if paint_blends else None)
 
         # Naming checks apply ONLY to effective visible layers (skip hidden nodes and `*` interiors)
         if effective_node:
@@ -880,7 +883,7 @@ def analyze(
                         "type": ntype,
                         "blendMode": effective_blend,
                         "expectedSuffix": expected_suffix,
-                        "source": "node" if n_blend != default_blend else "paint",
+                        "source": "node" if n_blend in BLEND_CN else "paint",
                     })
 
         children = node.get("children") or []

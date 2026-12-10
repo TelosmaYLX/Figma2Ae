@@ -206,6 +206,8 @@ const halfWidth = new Layer('RECTANGLE', '高光(叠加)', [], {blendMode: 'OVER
 const stackedOld = new Layer('RECTANGLE', '纹理（滤色）（叠加）', [], {blendMode: 'MULTIPLY'});
 const reverted = new Layer('RECTANGLE', '旧光斑（线性减淡(添加)）', [], {blendMode: 'NORMAL'});
 const paintOnly = new Layer('RECTANGLE', '纯填充叠加', [], {blendMode: 'NORMAL', fills: [{type: 'SOLID', blendMode: 'MULTIPLY'}]});
+const strokeOnly = new Layer('RECTANGLE', '描边叠加', [], {blendMode: 'PASS_THROUGH', fills: [{type: 'SOLID', visible: false, blendMode: 'SCREEN'}, {type: 'SOLID', opacity: 0, blendMode: 'OVERLAY'}], strokes: [{type: 'SOLID', blendMode: 'SOFT_LIGHT'}]});
+const nodeWinsPaint = new Layer('RECTANGLE', '节点优先', [], {blendMode: 'SCREEN', fills: [{type: 'SOLID', blendMode: 'MULTIPLY'}]});
 const starCustom = new Layer('RECTANGLE', '*背景纹（10%）（叠加）', [], {blendMode: 'LINEAR_BURN'});
 const hiddenBlend = new Layer('RECTANGLE', '隐藏高光', [], {blendMode: 'PLUS_LIGHTER', visible: false});
 const bareSuffix = new Layer('RECTANGLE', '（柔光）', [], {blendMode: 'NORMAL'});
@@ -218,7 +220,7 @@ Object.defineProperty(instChild, 'name', {
   enumerable: true, configurable: true,
 });
 const instRoot = new Layer('INSTANCE', '组件按钮', [instChild], {blendMode: 'HARD_LIGHT'});
-const blendRoot = new Layer('FRAME', '[root] 主画框', [normalGroup, blendGroup, reverted, paintOnly, starCustom, hiddenBlend, bareSuffix, instRoot], {blendMode: 'PASS_THROUGH'});
+const blendRoot = new Layer('FRAME', '[root] 主画框', [normalGroup, blendGroup, reverted, paintOnly, strokeOnly, nodeWinsPaint, starCustom, hiddenBlend, bareSuffix, instRoot], {blendMode: 'PASS_THROUGH'});
 const siblingBlend = new Layer('RECTANGLE', '页外光效', [], {blendMode: 'DIFFERENCE'});
 
 const blendHarness = harness([blendRoot, siblingBlend], [blendRoot]);
@@ -231,7 +233,9 @@ assert.equal(updatedLayer.name, '氛围光（柔光）');
 assert.equal(halfWidth.name, '高光（叠加）', 'half-width suffix normalized to full-width');
 assert.equal(stackedOld.name, '纹理（正片叠底）', 'stacked stale suffixes collapsed and replaced');
 assert.equal(reverted.name, '旧光斑', 'reverted NORMAL layer strips stale PS/Figma blend suffix');
-assert.equal(paintOnly.name, '纯填充叠加', 'paint-level blendMode is ignored when own blendMode is NORMAL');
+assert.equal(paintOnly.name, '纯填充叠加（正片叠底）', 'visible paint-level blendMode is tagged even on NORMAL node');
+assert.equal(strokeOnly.name, '描边叠加（柔光）', 'hidden/zero-opacity fills are skipped and visible stroke blendMode is tagged');
+assert.equal(nodeWinsPaint.name, '节点优先（滤色）', 'node blendMode takes precedence over paint blendMode');
 assert.equal(starCustom.name, '*背景纹（10%）（线性加深）', 'star prefix and custom parentheses preserved');
 assert.equal(hiddenBlend.name, '隐藏高光（线性减淡）', 'hidden layers are also synchronized');
 assert.equal(bareSuffix.name, '（柔光）', 'bare suffix name is protected from becoming empty');
@@ -241,7 +245,7 @@ assert.equal(siblingBlend.name, '页外光效', 'unselected sibling stays untouc
 assert.deepEqual(blendHarness.page.selection, [blendRoot], 'selection stays intact');
 assert.equal(blendHarness.undos, 1);
 assert.equal(blendHarness.messages.find(m => m.type === 'tool-result').message,
-  '已更新 9 个图层名称（标注 4、更新 4、移除 1），跳过 1 个实例内图层（可先分离实例）');
+  '已更新 12 个图层名称（标注 7、更新 4、移除 1），跳过 1 个实例内图层（可先分离实例）');
 
 // Running again reports no further changes while still reporting the skipped instance descendant.
 blendHarness.run('mark-blends');

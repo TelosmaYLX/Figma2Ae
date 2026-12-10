@@ -189,7 +189,8 @@ function harness() {
     }
     throw new Error('No node named ' + name);
   };
-  return {page, figma, nodes, messages, execute, byName};
+  const isWrite = command => context.F2AMCP.isWrite(command);
+  return {page, figma, nodes, messages, execute, isWrite, byName};
 }
 
 async function check() {
@@ -479,12 +480,75 @@ async function check() {
   assert.equal(batchExp.results[0].result.count, 1);
   assert.deepEqual(hostIds(batchWrap.children), [batchLeaf.id]);
 
+  // --- mark_blend_modes & clear_blend_modes (including batch pipeline after batch_rename_nodes) ---
+  const blendRoot = new FakeNode('FRAME', '[root] 主画框', {blendMode: 'SCREEN'});
+  const bNode = new FakeNode('RECTANGLE', 'Rectangle 1', {blendMode: 'SCREEN'});
+  const bFill = new FakeNode('RECTANGLE', 'Rectangle 2', {blendMode: 'NORMAL', fills: [{type: 'SOLID', blendMode: 'MULTIPLY'}]});
+  const bStroke = new FakeNode('RECTANGLE', '旧名（滤色）', {blendMode: 'PASS_THROUGH', strokes: [{type: 'SOLID', blendMode: 'SOFT_LIGHT'}]});
+  const bHidden = new FakeNode('RECTANGLE', '隐藏光效', {blendMode: 'OVERLAY', visible: false});
+  const bInstChild = new FakeNode('RECTANGLE', '实例光效', {blendMode: 'SCREEN'});
+  Object.defineProperty(bInstChild, 'name', {
+    get() { return '实例光效'; },
+    set() { throw new Error('Cannot rename node inside an instance'); },
+    enumerable: true, configurable: true,
+  });
+  const bInst = new FakeNode('INSTANCE', '组件', {blendMode: 'HARD_LIGHT'});
+  bInst.appendChild(bInstChild);
+  for (const n of [blendRoot, bNode, bFill, bStroke, bHidden, bInst, bInstChild]) f.nodes.set(n.id, n);
+  for (const c of [bNode, bFill, bStroke, bHidden, bInst]) blendRoot.appendChild(c);
+  f.page.appendChild(blendRoot);
+
+  // Typical skill Stage 4 batch: semantic batch_rename_nodes followed immediately by mark_blend_modes.
+  const stage4 = await f.execute('batch', {
+    ops: [
+      {tool: 'batch_rename_nodes', params: {renames: [
+        {nodeId: bNode.id, name: '前景_光斑_01'},
+        {nodeId: bFill.id, name: '卡片_暗角'},
+        {nodeId: bStroke.id, name: '卡片_高光边（滤色）'},
+      ]}},
+      {tool: 'mark_blend_modes', params: {nodeIds: [blendRoot.id], includeHidden: false}},
+    ],
+  });
+  assert.equal(stage4.ok, true);
+  const markRes = stage4.results[1].result;
+  assert.equal(markRes.ok, true);
+  assert.equal(markRes.includeSelf, false, 'root frame untouched by default when nodeIds is passed');
+  assert.equal(blendRoot.name, '[root] 主画框');
+  assert.equal(bNode.name, '前景_光斑_01（滤色）');
+  assert.equal(bFill.name, '卡片_暗角（正片叠底）');
+  assert.equal(bStroke.name, '卡片_高光边（柔光）');
+  assert.equal(bHidden.name, '隐藏光效', 'includeHidden:false skips hidden layers');
+  assert.equal(bInst.name, '组件（强光）');
+  assert.equal(bInstChild.name, '实例光效');
+  assert.equal(markRes.added, 3);
+  assert.equal(markRes.updated, 1);
+  assert.equal(markRes.removed, 0);
+  assert.equal(markRes.skipped.length, 1);
+  assert.equal(f.isWrite('mark_blend_modes'), true);
+  assert.equal(f.isWrite('clear_blend_modes'), true);
+
+  // includeSelf:true + includeHidden:true tags both root and hidden layer; clear_blend_modes strips them back.
+  const markAll = await f.execute('mark_blend_modes', {nodeIds: [blendRoot.id], includeSelf: true, includeHidden: true});
+  assert.equal(blendRoot.name, '[root] 主画框（滤色）');
+  assert.equal(bHidden.name, '隐藏光效（叠加）');
+  assert.equal(markAll.added, 2);
+
+  const cleared = await f.execute('clear_blend_modes', {nodeIds: [blendRoot.id], includeSelf: true});
+  assert.equal(cleared.ok, true);
+  assert.equal(blendRoot.name, '[root] 主画框');
+  assert.equal(bNode.name, '前景_光斑_01');
+  assert.equal(bFill.name, '卡片_暗角');
+  assert.equal(bStroke.name, '卡片_高光边');
+  assert.equal(bHidden.name, '隐藏光效');
+  assert.equal(bInst.name, '组件');
+  assert.equal(cleared.removed, 6);
+
   // --- the upstream path still works through the new dispatcher ----------------------------
   const selection = await f.execute('get_selection');
   assert.equal(selection.selectionCount, 0);
   await assert.rejects(f.execute('not_a_command'), /Unknown command/);
 
-  console.log('PASS: 12 layer commands; z-order preserving group/ungroup, affine-safe reparent, expand_containers, bulk rename, visibility, lock, clip content, name/type search, recursive instance detach and sequential batch');
+  console.log('PASS: 14 layer commands; z-order preserving group/ungroup, affine-safe reparent, expand_containers, mark/clear_blend_modes, bulk rename, visibility, lock, clip content, name/type search, recursive instance detach and sequential batch');
 }
 
 check().catch(error => {

@@ -25,6 +25,8 @@ var F2A_LAYER_COMMANDS = {
   search_nodes: searchNodes,
   detach_instances: detachInstances,
   expand_containers: expandContainers,
+  mark_blend_modes: markBlendModes,
+  clear_blend_modes: clearBlendModes,
   batch: batchCommand
 };
 
@@ -43,7 +45,8 @@ var F2A_BATCH_COMMANDS = {
   set_focus: true, set_selections: true,
   group_nodes: true, ungroup_nodes: true, reorder_nodes: true, reparent_nodes: true,
   batch_rename_nodes: true, set_visible: true, set_locked: true, set_clips_content: true,
-  detach_instances: true, expand_containers: true
+  detach_instances: true, expand_containers: true,
+  mark_blend_modes: true, clear_blend_modes: true
 };
 
 function f2aIds(params, field) {
@@ -511,6 +514,162 @@ async function expandContainers(params) {
   for (var r = 0; r < resolved.nodes.length; r++) walk(resolved.nodes[r], 0, includeSelf);
   for (var m = 0; m < resolved.missing.length; m++) skipped.push({ id: resolved.missing[m], reason: 'not found' });
   return { ok: true, recursive: recursive, includeSelf: includeSelf, count: count, expanded: expanded, skipped: skipped };
+}
+
+function f2aHasInstanceAncestor(node) {
+  var p = node && node.parent;
+  while (p && p.type !== 'PAGE' && p.type !== 'DOCUMENT') {
+    if (p.type === 'INSTANCE') return true;
+    p = p.parent;
+  }
+  return false;
+}
+
+async function f2aResolveBlendRoots(params) {
+  var explicit = Array.isArray(params && params.nodeIds) && params.nodeIds.length > 0;
+  if (explicit) {
+    var ids = f2aIds(params);
+    var resolved = await f2aResolve(ids);
+    return { explicit: true, nodes: resolved.nodes, missing: resolved.missing };
+  }
+  var sel = figma.currentPage && Array.isArray(figma.currentPage.selection) ? figma.currentPage.selection.slice() : [];
+  if (sel.length) return { explicit: false, nodes: sel, missing: [] };
+  var pageKids = figma.currentPage && Array.isArray(figma.currentPage.children) ? figma.currentPage.children.slice() : [];
+  return { explicit: false, nodes: pageKids, missing: [] };
+}
+
+// Synchronise Chinese full-width blend mode suffixes across node + visible fill/stroke blendModes.
+// Shares _effectiveBlendInfo / _syncBlendName with the panel tool so UI and Agent stay identical.
+async function markBlendModes(params) {
+  var opts = params || {};
+  var recursive = opts.recursive !== false;
+  var includeHidden = opts.includeHidden !== false;
+  var resolved = await f2aResolveBlendRoots(opts);
+  var includeSelf = typeof opts.includeSelf === 'boolean' ? opts.includeSelf : !resolved.explicit;
+  var renamed = [], skipped = [], visited = {};
+  var stats = { added: 0, updated: 0, removed: 0, matched: 0 };
+
+  function walk(node, depth, applySelf, insideInstance) {
+    if (!node || visited[node.id]) return;
+    if (!includeHidden && node.visible === false) return;
+    visited[node.id] = true;
+    if (depth > 64) {
+      skipped.push({ id: node.id, name: node.name, reason: 'nesting deeper than 64 levels' });
+      return;
+    }
+    if (applySelf && node.type !== 'PAGE' && node.type !== 'DOCUMENT' && typeof node.name === 'string') {
+      var eff = _effectiveBlendInfo(node);
+      var res = _syncBlendName(node.name, eff.blend);
+      if (res.hasBlend) stats.matched++;
+      if (res.action !== 'none') {
+        var oldName = node.name;
+        var ok = false;
+        var errMsg = '';
+        try {
+          node.name = res.name;
+          ok = node.name === res.name;
+        } catch (error) {
+          errMsg = error && error.message ? error.message : String(error);
+          if (!insideInstance) {
+            skipped.push({ id: node.id, name: oldName, reason: errMsg });
+            ok = false;
+          }
+        }
+        if (ok) {
+          stats[res.action]++;
+          renamed.push({
+            id: node.id,
+            oldName: oldName,
+            newName: res.name,
+            blendMode: eff.blend || null,
+            source: eff.source || null,
+            action: res.action
+          });
+        } else if (insideInstance) {
+          skipped.push({ id: node.id, name: oldName, reason: 'inside instance (detach first)' });
+        }
+      }
+    }
+    if (!recursive || !node.children || !node.children.length) return;
+    var childInside = insideInstance || node.type === 'INSTANCE';
+    for (var i = 0; i < node.children.length; i++) walk(node.children[i], depth + 1, true, childInside);
+  }
+
+  for (var r = 0; r < resolved.nodes.length; r++) {
+    walk(resolved.nodes[r], 0, includeSelf, f2aHasInstanceAncestor(resolved.nodes[r]));
+  }
+  for (var m = 0; m < resolved.missing.length; m++) skipped.push({ id: resolved.missing[m], reason: 'not found' });
+  return {
+    ok: true,
+    recursive: recursive,
+    includeSelf: includeSelf,
+    includeHidden: includeHidden,
+    added: stats.added,
+    updated: stats.updated,
+    removed: stats.removed,
+    matched: stats.matched,
+    count: renamed.length,
+    renamed: renamed,
+    skipped: skipped
+  };
+}
+
+async function clearBlendModes(params) {
+  var opts = params || {};
+  var recursive = opts.recursive !== false;
+  var includeHidden = opts.includeHidden !== false;
+  var resolved = await f2aResolveBlendRoots(opts);
+  var includeSelf = typeof opts.includeSelf === 'boolean' ? opts.includeSelf : !resolved.explicit;
+  var renamed = [], skipped = [], visited = {};
+
+  function walk(node, depth, applySelf, insideInstance) {
+    if (!node || visited[node.id]) return;
+    if (!includeHidden && node.visible === false) return;
+    visited[node.id] = true;
+    if (depth > 64) {
+      skipped.push({ id: node.id, name: node.name, reason: 'nesting deeper than 64 levels' });
+      return;
+    }
+    if (applySelf && node.type !== 'PAGE' && node.type !== 'DOCUMENT' && typeof node.name === 'string' && node.name) {
+      var oldName = node.name;
+      var stripped = _stripBlendSuffixes(oldName);
+      if (stripped !== oldName) {
+        var ok = false;
+        try {
+          node.name = stripped;
+          ok = node.name === stripped;
+        } catch (error) {
+          if (!insideInstance) {
+            skipped.push({ id: node.id, name: oldName, reason: error && error.message ? error.message : String(error) });
+            ok = false;
+          }
+        }
+        if (ok) {
+          renamed.push({ id: node.id, oldName: oldName, newName: stripped });
+        } else if (insideInstance) {
+          skipped.push({ id: node.id, name: oldName, reason: 'inside instance (detach first)' });
+        }
+      }
+    }
+    if (!recursive || !node.children || !node.children.length) return;
+    var childInside = insideInstance || node.type === 'INSTANCE';
+    for (var i = 0; i < node.children.length; i++) walk(node.children[i], depth + 1, true, childInside);
+  }
+
+  for (var r = 0; r < resolved.nodes.length; r++) {
+    walk(resolved.nodes[r], 0, includeSelf, f2aHasInstanceAncestor(resolved.nodes[r]));
+  }
+  for (var m = 0; m < resolved.missing.length; m++) skipped.push({ id: resolved.missing[m], reason: 'not found' });
+  return {
+    ok: true,
+    recursive: recursive,
+    includeSelf: includeSelf,
+    includeHidden: includeHidden,
+    removed: renamed.length,
+    count: renamed.length,
+    renamed: renamed,
+    skipped: skipped
+  };
 }
 
 // "$0" in any argument means "the node id op 0 created". Without it a batch cannot build a

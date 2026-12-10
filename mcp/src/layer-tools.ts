@@ -211,6 +211,42 @@ export function registerLayerTools(server: LooseServer, send: SendCommand): void
   );
 
   server.tool(
+    'mark_blend_modes',
+    'Automatically detect non-default blend modes on layers (node.blendMode and visible fills/strokes paint.blendMode) and synchronise Chinese full-width suffixes like （柔光） / （滤色） in place. Adds missing suffixes, replaces outdated or half-width/stacked ones, and strips stale suffixes when a layer returns to NORMAL/PASS_THROUGH, while preserving [root], *, and non-blend parentheses. Ideal right after batch_rename_nodes (or as the final op in a batch) so agents never hand-write blend mode suffixes. When nodeIds is provided, includeSelf defaults to false (keeps the root artboard untouched); when nodeIds is omitted, runs on the current selection or current page with includeSelf:true. Skips unrenamable instance descendants. Returns JSON {ok, recursive, includeSelf, includeHidden, added, updated, removed, matched, count, renamed:[{id, oldName, newName, blendMode, source, action}], skipped}.',
+    {
+      nodeIds: z.array(id).optional().describe('Target root node ids; omit to use the current selection or entire current page'),
+      recursive: z.boolean().optional().describe('Walk nested descendants (default true)'),
+      includeSelf: z.boolean().optional().describe('Also sync suffixes on the passed root nodes themselves (default false when nodeIds is given, true otherwise)'),
+      includeHidden: z.boolean().optional().describe('Include hidden layers and subtrees (default true)')
+    },
+    async ({nodeIds: targetIds, recursive, includeSelf, includeHidden}: any) => {
+      try {
+        return layerJson(await send('mark_blend_modes', {nodeIds: targetIds, recursive, includeSelf, includeHidden}));
+      } catch (error) {
+        return failed('mark_blend_modes', error);
+      }
+    }
+  );
+
+  server.tool(
+    'clear_blend_modes',
+    'Remove trailing Chinese blend mode suffixes like （柔光） / （滤色） from layer names in place, preserving [root], *, custom parentheses, and bare-suffix names. When nodeIds is provided, includeSelf defaults to false; when omitted, runs on the current selection or current page with includeSelf:true. Skips unrenamable instance descendants. Returns JSON {ok, recursive, includeSelf, includeHidden, removed, count, renamed:[{id, oldName, newName}], skipped}.',
+    {
+      nodeIds: z.array(id).optional().describe('Target root node ids; omit to use the current selection or entire current page'),
+      recursive: z.boolean().optional().describe('Walk nested descendants (default true)'),
+      includeSelf: z.boolean().optional().describe('Also clear suffixes on the passed root nodes themselves (default false when nodeIds is given, true otherwise)'),
+      includeHidden: z.boolean().optional().describe('Include hidden layers and subtrees (default true)')
+    },
+    async ({nodeIds: targetIds, recursive, includeSelf, includeHidden}: any) => {
+      try {
+        return layerJson(await send('clear_blend_modes', {nodeIds: targetIds, recursive, includeSelf, includeHidden}));
+      } catch (error) {
+        return failed('clear_blend_modes', error);
+      }
+    }
+  );
+
+  server.tool(
     'batch',
     'Run several write commands in one call, in order. Each op is {tool, params} where tool is any write command (create_frame, move_node, rename_node, reparent_nodes, set_visible, set_layout_mode, ...). An id argument of "$N" means "the node id op N created (0-based)", so one call can create a frame, fill it, and name it. There is NO rollback: Figma has no transaction for plugins, so ops already applied stay applied and the result lists every op with its own result, plus failedIndex and rolledBack:false on failure. Ops are not validated upfront — a bad op fails when it runs. Returns JSON {ok, applied, total, results, failedIndex?, error?}.',
     {
