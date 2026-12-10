@@ -234,8 +234,8 @@ function create(options) {
           else extracted = null;
         }
         if (plan && plan.selection) job.selection = plan.selection;
-        if (plan && (plan.stacks.length || plan.masks.length || plan.ranges.length)) {
-          job.layout = {stacks: plan.stacks, ranges: plan.ranges, masks: []};
+        if (plan && (plan.stacks.length || plan.masks.length || plan.ranges.length || plan.feathers.length)) {
+          job.layout = {stacks: plan.stacks, ranges: plan.ranges, feathers: plan.feathers, masks: []};
           if (plan.offsets.length) {
             donor = path.join(await scratchDirectory(), 'layers.psd');
             job.layout.donor = await photoshopLayout.writeDonor(job.file, scratch, plan.offsets);

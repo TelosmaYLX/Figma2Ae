@@ -857,6 +857,105 @@ async function checkBlendTagging() {
   assert.deepEqual(played, []);
 }
 
+async function checkMaskFeathers() {
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'f2a-psd-feathers-'));
+  try {
+    const knots = [[10, 10], [70, 10], [70, 50], [10, 50]].map(([x, y]) => ({linked: true, points: [x, y, x, y, x, y]}));
+    const pixels = {width: 4, height: 3, data: new Uint8ClampedArray(48).fill(200)};
+    const maskPixels = {width: 4, height: 3, data: new Uint8ClampedArray(48).fill(255)};
+    const vecShape = (name, feather, extra) => ({
+      name,
+      vectorFill: {type: 'color', color: {r: 255, g: 120, b: 80}},
+      vectorMask: {paths: [{operation: 'combine', fillRule: 'non-zero', knots}], ...(extra && extra.vectorMask)},
+      mask: feather != null ? {top: 10, left: 10, bottom: 50, right: 70, defaultColor: 0, fromVectorData: true, vectorMaskFeather: feather, ...(extra && extra.mask)} : undefined,
+      ...(extra && extra.layer),
+    });
+    const psdBytes = Buffer.from(writePsd({
+      width: 100, height: 80,
+      children: [
+        // Bottom -> top in ag-psd children
+        vecShape('独立羽化椭圆', 40),
+        vecShape('禁用矢量蒙版', 30, {vectorMask: {disable: true}}),
+        // Dual pixel + vector mask (tests 36-byte realMask offset!)
+        {
+          name: '双蒙版羽化', left: 0, top: 0, imageData: pixels,
+          mask: {top: 0, left: 0, bottom: 3, right: 4, defaultColor: 0, imageData: maskPixels, userMaskFeather: 10, vectorMaskFeather: 25},
+          realMask: {top: 10, left: 10, bottom: 50, right: 70, defaultColor: 0, fromVectorData: true},
+          vectorMask: {paths: [{operation: 'combine', fillRule: 'non-zero', knots}]},
+        },
+        // Pure pixel clipping stack: base + clipped shape both with vectorMaskFeather
+        vecShape('剪贴底椭圆', 150),
+        vecShape('剪贴上层', 20, {layer: {clipping: true}}),
+        // Group clipping stack: pixel clipped onto a group (comes from donor!)
+        {name: '基底组', blendMode: 'pass through', children: [vecShape('组内羽化', 10)]},
+        vecShape('组上剪贴羽化', 15, {layer: {clipping: true}}),
+      ],
+    }));
+    const file = path.join(folder, 'feathers.psd');
+    await fs.writeFile(file, psdBytes);
+    const layout = await psdLayout.readLayout(file, true);
+    const plan = psdLayout.planLayout(layout, null, false);
+    assert.deepEqual(plan.feathers, [
+      {path: [[1, '组上剪贴羽化']], feather: 39, donor: true},
+      {path: [[1, '基底组'], [1, '组内羽化']], feather: 26},
+      {path: [[2, '剪贴底椭圆'], [1, '剪贴上层']], feather: 52},
+      {path: [[2, '剪贴底椭圆'], [2, '剪贴底椭圆']], feather: 390},
+      {path: [[3, '双蒙版羽化']], feather: 65},
+      {path: [[5, '独立羽化椭圆']], feather: 104},
+    ]);
+
+    // Verify host/photoshop/layerLayout.jsx prepare() applies feathers to comp and donor layers (including locked + multi-mask).
+    const mkProp = v => ({value: v, setValue(nv) { this.value = Array.isArray(nv) ? Array.from(nv) : nv; }});
+    function makeLayer(name, maskCount, locked, source) {
+      const masks = Array.from({length: maskCount}, () => {
+        const f = mkProp([0, 0]);
+        return {property: k => k === 'ADBE Mask Feather' ? f : null, _feather: f};
+      });
+      const parade = i => masks[i - 1];
+      Object.defineProperty(parade, 'numProperties', {get() { return masks.length; }});
+      return {
+        name, locked: !!locked, source: source || null,
+        property: k => k === 'ADBE Mask Parade' ? parade : null,
+        _masks: masks,
+      };
+    }
+    class CompItem {
+      constructor(layers) { this._layers = layers; }
+      get numLayers() { return this._layers.length; }
+      layer(i) { return this._layers[i - 1]; }
+    }
+    const innerLayer = makeLayer('组内羽化', 2, true);
+    const soloLayer = makeLayer('独立羽化椭圆', 1, false);
+    const mainComp = new CompItem([
+      makeLayer('基底组', 0, false, new CompItem([innerLayer])),
+      soloLayer,
+    ]);
+    const donorLayer = makeLayer('组上剪贴羽化', 1, false);
+    const donorComp = new CompItem([donorLayer]);
+    const ctx = vm.createContext({
+      CompItem,
+      ImportOptions: function (f) { this.file = f; },
+      File: function (p) { this.fsName = p; },
+      app: {project: {importFile: () => donorComp, numItems: 0}},
+    });
+    ctx.File.encode = s => s;
+    vm.runInContext(await fs.readFile(path.resolve(__dirname, '../host/photoshop/layerLayout.jsx'), 'utf8'), ctx);
+    ctx.F2APhotoshopLayout.prepare(mainComp, {
+      donor: 'C:/Temp/donor.psd',
+      stacks: [], masks: [], ranges: [],
+      feathers: [
+        {path: [[1, '基底组'], [1, '组内羽化']], feather: 26},
+        {path: [[1, '组上剪贴羽化']], feather: 39, donor: true},
+        {path: [[2, '独立羽化椭圆']], feather: 104},
+      ],
+    }, 'COMP_CROPPED_LAYERS', {});
+    assert.deepEqual(innerLayer._masks.map(m => m._feather.value), [[26, 26], [26, 26]]);
+    assert.equal(innerLayer.locked, true, 'locked layer is re-locked after setting feather');
+    assert.deepEqual(donorLayer._masks[0]._feather.value, [39, 39]);
+    assert.deepEqual(soloLayer._masks[0]._feather.value, [104, 104]);
+  } finally { await fs.rm(folder, {recursive: true, force: true}); }
+}
+
 async function checkGroupMaskStaging() {
   const group = {id: 42, kind: 'group', layers: [], duplicate() { throw Error('Invalid target for move.'); }};
   const copy = {id: 43, kind: 'group', layers: []};
@@ -1400,6 +1499,7 @@ async function checkRestart() {
   await checkLinkedLayers();
   await checkPanelSend();
   await checkBlendTagging();
+  await checkMaskFeathers();
   await checkGroupMaskStaging();
   await checkCoveringGroupClip();
   await checkVectorPreparation();

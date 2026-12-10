@@ -9,6 +9,38 @@ const inflate = promisify(zlib.inflate), deflate = promisify(zlib.deflate);
 
 const adjustmentTags = new Set('brit levl curv expA vibA hue2 blnc blwh phfl mixr clrL nvrt post thrs grdm selc CgEd'.split(' '));
 const pixelTags = new Set('luni lyid lyvr lclr lspf lnsr fxrp iOpa clbl infx knko tsly lsct lsdk shmd'.split(' '));
+// Photoshop's mask feather is Gaussian sigma in px; AE's Mask Feather matches at ~2.6x sigma.
+const AE_FEATHER_SCALE = 2.6;
+
+function aeMaskFeather(psFeather) {
+  if (!(typeof psFeather === 'number' && Number.isFinite(psFeather) && psFeather > 0)) return 0;
+  return Math.round(psFeather * AE_FEATHER_SCALE * 100) / 100;
+}
+
+function readMaskParams(mask, channels) {
+  if (!mask || mask.length < 19 || !(mask[17] & 16)) return null;
+  function decodeAt(offset) {
+    if (offset >= mask.length) return null;
+    const params = mask[offset];
+    if (!params || (params & ~0x0f)) return null;
+    let pos = offset + 1;
+    const out = {};
+    if (params & 1) { if (pos + 1 > mask.length) return null; out.userMaskDensity = mask[pos] / 255; pos += 1; }
+    if (params & 2) { if (pos + 8 > mask.length) return null; out.userMaskFeather = mask.readDoubleBE(pos); pos += 8; }
+    if (params & 4) { if (pos + 1 > mask.length) return null; out.vectorMaskDensity = mask[pos] / 255; pos += 1; }
+    if (params & 8) { if (pos + 8 > mask.length) return null; out.vectorMaskFeather = mask.readDoubleBE(pos); pos += 8; }
+    const remaining = mask.length - pos;
+    if (remaining < 0 || remaining > 4) return null;
+    return out;
+  }
+  const hasReal = Array.isArray(channels) && channels.some(c => c.id === -3);
+  if (hasReal && mask.length >= 36) return decodeAt(36);
+  if (mask.length >= 36) {
+    const withReal = decodeAt(36);
+    if (withReal) return withReal;
+  }
+  return decodeAt(18);
+}
 
 async function readLayout(file, inspectSubset = false) {
   const input = await fs.open(file, 'r');
@@ -133,6 +165,12 @@ async function readLayout(file, inspectSubset = false) {
         at += nbytes + nbytes % 2;
       }
       at = extraEnd;
+      if (layer.vectorMask && layer.mask && !((layer.mask[17] & 8) && (layer.mask[17] & 2))) {
+        const params = readMaskParams(layer.mask, layer.channels);
+        if (params && params.vectorMaskFeather > 0 && Number.isFinite(params.vectorMaskFeather)) {
+          layer.vectorMaskFeather = params.vectorMaskFeather;
+        }
+      }
       records.push(layer);
     }
     for (const layer of records) for (const channel of layer.channels) {
@@ -155,8 +193,13 @@ async function readLayout(file, inspectSubset = false) {
 // A pixel clipping base becomes a precomp. AE omits the layers clipped to a
 // group from its timeline, but creates their source footage in the project.
 function planLayout(layout, selection, expandSmartObjects) {
-  const stacks = [], masks = [], offsets = [], ranges = [];
+  const stacks = [], masks = [], offsets = [], ranges = [], feathers = [];
   const smartObjects = [];
+  function recordFeather(node, path, donor) {
+    const feather = aeMaskFeather(node && node.vectorMaskFeather);
+    if (!feather || !path) return;
+    feathers.push(donor ? {path, feather, donor: true} : {path, feather});
+  }
   function independent(node, inspectStyles = false) {
     return !node.backdrop && (!node.styles || (inspectStyles && !node.children)) &&
       (node.blend === 'norm' || node.blend === 'pass') &&
@@ -181,6 +224,8 @@ function planLayout(layout, selection, expandSmartObjects) {
       return expandSmartObjects && step(parent, index, node);
     }
     function child(node, a, b, scope, finalPath) {
+      if (a) recordFeather(node, a, false);
+      else if (b) recordFeather(node, b, true);
       if (expandSmartObjects && node.placed) smartObjects.push({index: node.index, path: finalPath});
       if (!node.children) return;
       if (node.mask && !(node.mask[17] & 2) && !(node.vectorMask && (node.mask[17] & 8)) &&
@@ -203,10 +248,13 @@ function planLayout(layout, selection, expandSmartObjects) {
         if (!include) continue;
         const target = smartPath(final, finalIndex, base);
         const members = entry && entry.clipping;
-        if (expandSmartObjects && clips.length) {
+        if (clips.length) {
           clips.concat(base).forEach((node, j) => {
-            if (node.placed && (!members || selected(members[j]))) {
-              smartObjects.push({index: node.index, path: step(target, j + 1, node)});
+            if (!members || selected(members[j])) {
+              recordFeather(node, step(a, j + 1, node), false);
+              if (expandSmartObjects && node.placed) {
+                smartObjects.push({index: node.index, path: step(target, j + 1, node)});
+              }
             }
           });
         }
@@ -258,6 +306,7 @@ function planLayout(layout, selection, expandSmartObjects) {
       const last = members && members[clips.length];
       if (!members || selected(last)) {
         const children = child(base, a, b, last && last.children, smartPath(wrapper, clips.length + 1, base));
+        if (clips.length - bottom > 0) recordFeather(base, b, true);
         if (keepMembers) keepMembers.push(indexed(last, clips.length + 1, children));
       }
       finalIndex++;
@@ -271,7 +320,7 @@ function planLayout(layout, selection, expandSmartObjects) {
     return retained;
   }
   const retained = visit(layout.roots, [], [], selection, []);
-  return {stacks, masks, ranges, offsets, smartObjects, selection: retained};
+  return {stacks, masks, ranges, feathers, offsets, smartObjects, selection: retained};
 }
 
 function word(value) { const b = Buffer.alloc(2); b.writeUInt16BE(value & 65535); return b; }
@@ -477,4 +526,4 @@ async function writeSubset(file, target, layout, plan) {
   } finally { await input.close(); }
 }
 
-module.exports = {readLayout, planLayout, writeMasks, writeDonor, planSubset, writeSubset};
+module.exports = {readLayout, planLayout, writeMasks, writeDonor, planSubset, writeSubset, aeMaskFeather, readMaskParams};

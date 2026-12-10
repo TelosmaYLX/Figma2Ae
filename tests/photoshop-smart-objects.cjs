@@ -876,6 +876,153 @@ async function checkSkewedSmartObjects(root) {
   } finally { srv.close(); }
 }
 
+async function checkSmartObjectMaskFeathers(root) {
+  const dir = path.join(root, 'feathered-smart');
+  await fs.mkdir(dir);
+  const knots = [[10, 10], [90, 10], [90, 50], [10, 50]].map(([x, y]) => ({linked: true, points: [x, y, x, y, x, y]}));
+  // Nested .psb smart object containing a vector shape with vectorMaskFeather: 40 (matches i;恭喜获得文字底.psb).
+  const innerPsb = Buffer.from(writePsd({
+    width: 120, height: 60,
+    children: [
+      {
+        name: '椭圆 6',
+        vectorFill: {type: 'color', color: {r: 255, g: 188, b: 144}},
+        vectorMask: {paths: [{operation: 'combine', fillRule: 'non-zero', knots}]},
+        mask: {top: 10, left: 10, bottom: 50, right: 90, defaultColor: 0, fromVectorData: true, vectorMaskDensity: 1, vectorMaskFeather: 40},
+      },
+      {name: 'i;弹框分割线', vectorFill: {type: 'color', color: {r: 248, g: 179, b: 159}},
+        vectorMask: {paths: [{operation: 'combine', fillRule: 'non-zero', knots}]}},
+    ],
+  }, {psb: true}));
+  const srcArt = raster(80, 40, (u, v) => 128 + u + v);
+  const srcPng = encodePngRgba(80, 40, srcArt.data);
+  const psbId = '11111111-2222-3333-4444-555555555555';
+  const imgId = '66666666-7777-8888-9999-aaaaaaaaaaaa';
+  // Outer PSD has: (1) nested .psb smart object, (2) scaled raster smart object with own vectorMaskFeather: 20,
+  // (3) skewed raster smart object with own vectorMaskFeather: 20 (must fall back to rasterized).
+  const outerPsd = Buffer.from(writePsd({
+    width: 300, height: 200,
+    children: [
+      {
+        name: 'i;恭喜获得文字底', id: 10, left: 0, top: 0,
+        imageData: {width: 1, height: 1, data: new Uint8ClampedArray(4).fill(255)},
+        placedLayer: {id: psbId, type: 'raster', width: 120, height: 60, transform: [20, 30, 140, 30, 140, 90, 20, 90]},
+      },
+      {
+        name: 'Scaled Masked Smart', id: 11, left: 0, top: 0,
+        imageData: {width: 1, height: 1, data: new Uint8ClampedArray(4).fill(255)},
+        // Scale X = 50% (40/80), Scale Y = 200% (80/40)
+        placedLayer: {id: imgId, type: 'raster', width: 80, height: 40, transform: [10, 10, 50, 10, 50, 90, 10, 90]},
+        vectorMask: {paths: [{operation: 'combine', fillRule: 'non-zero', knots}]},
+        mask: {top: 10, left: 10, bottom: 50, right: 90, defaultColor: 0, fromVectorData: true, vectorMaskDensity: 1, vectorMaskFeather: 20},
+      },
+      {
+        name: 'Skewed Feathered Smart', id: 12, left: 0, top: 0,
+        imageData: {width: 1, height: 1, data: new Uint8ClampedArray(4).fill(255)},
+        placedLayer: {id: imgId, type: 'raster', width: 80, height: 40, transform: [10, 10, 90, 10, 110, 50, 30, 50]},
+        vectorMask: {paths: [{operation: 'combine', fillRule: 'non-zero', knots}]},
+        mask: {top: 10, left: 10, bottom: 50, right: 90, defaultColor: 0, fromVectorData: true, vectorMaskDensity: 1, vectorMaskFeather: 20},
+      },
+    ],
+    linkedFiles: [
+      {id: psbId, name: 'i;恭喜获得文字底.psb', data: innerPsb},
+      {id: imgId, name: 'Card.png', data: srcPng},
+    ],
+  }));
+  const psdFile = path.join(dir, 'outer.psd');
+  await fs.writeFile(psdFile, outerPsd);
+  const plan = planLayout(await readLayout(psdFile), null, true);
+  const transfer = {files: []};
+  const extracted = await extract(psdFile, plan.smartObjects, () => dir, transfer, psdFile, {expandAll: true, preserveSkew: true});
+  assert.equal(extracted.job.instances.length, 2, 'skewed feathered smart object falls back while upright ones expand');
+  assert.equal(extracted.job.skipped, 1);
+  const psbResource = extracted.job.resources.find(r => r.name === 'i;恭喜获得文字底');
+  assert.deepEqual(psbResource.feathers, [{path: [[2, '椭圆 6']], feather: 104}]);
+  const scaledInst = extracted.job.instances.find(i => i.path[0][1] === 'Scaled Masked Smart');
+  // 20 * 2.6 = 52 in doc space -> /0.5 on X = 104, /2.0 on Y = 26 in layer space
+  assert.deepEqual(scaledInst.mask.feather, [104, 26]);
+
+  // Execute host/photoshop/smartObjects.jsx and verify both nested .psb layer feather and own mask feather are applied.
+  const smartJsx = await fs.readFile(path.join(__dirname, '../host/photoshop/smartObjects.jsx'), 'utf8');
+  let nextId = 1;
+  const mkProp = v => ({value: v, setValue(nv) { this.value = Array.isArray(nv) ? Array.from(nv) : nv; }});
+  class FootageItem {
+    constructor(name, w, h, parentFolder) {
+      this.id = nextId++; this.name = name; this.width = w; this.height = h;
+      this.pixelAspect = 1; this.parentFolder = parentFolder || null;
+    }
+  }
+  class CompItem {
+    constructor(name, w, h, parentFolder) {
+      this.id = nextId++; this.name = name; this.width = w; this.height = h;
+      this.pixelAspect = 1; this.duration = 10; this.frameRate = 30;
+      this.parentFolder = parentFolder || null;
+      this._layers = [];
+    }
+    get numLayers() { return this._layers.length; }
+    layer(i) { return this._layers[i - 1]; }
+    addLayer(name, src, maskCount = 0) {
+      const masks = Array.from({length: maskCount}, () => ({
+        maskMode: null, inverted: false, _shape: mkProp(null), _feather: mkProp([0, 0]),
+        property(k) { return k === 'ADBE Mask Shape' ? this._shape : k === 'ADBE Mask Feather' ? this._feather : null; },
+      }));
+      const parade = i => masks[i - 1];
+      Object.defineProperty(parade, 'numProperties', {get() { return masks.length; }});
+      parade.addProperty = () => {
+        const m = {
+          maskMode: null, inverted: false, _shape: mkProp(null), _feather: mkProp([0, 0]),
+          property(k) { return k === 'ADBE Mask Shape' ? this._shape : k === 'ADBE Mask Feather' ? this._feather : null; },
+        };
+        masks.push(m);
+        return m;
+      };
+      const l = {
+        name, source: src, containingComp: this, locked: false, outPoint: 10,
+        anchorPoint: mkProp([0, 0]), position: mkProp([0, 0]), scale: mkProp([100, 100]), rotation: mkProp(0),
+        property(k) { return k === 'ADBE Mask Parade' ? parade : null; },
+        replaceSource(s) { this.source = s; },
+        _masks: masks,
+      };
+      this._layers.push(l);
+      return l;
+    }
+  }
+  const rootFolder = {id: 0};
+  const hostComp = new CompItem('Outer', 300, 200, rootFolder);
+  // Matches AE layer order: top-to-bottom reverse of ag-psd children
+  hostComp.addLayer('Skewed Feathered Smart', new FootageItem('Skewed Feathered Smart', 300, 200, rootFolder));
+  const scaledLyr = hostComp.addLayer('Scaled Masked Smart', new FootageItem('Scaled Masked Smart', 300, 200, rootFolder), 1);
+  const psbHostLyr = hostComp.addLayer('i;恭喜获得文字底', new FootageItem('i;恭喜获得文字底', 300, 200, rootFolder));
+  const importedPsbComp = new CompItem('i;恭喜获得文字底', 120, 60, rootFolder);
+  importedPsbComp.addLayer('i;弹框分割线', new FootageItem('i;弹框分割线', 120, 60, rootFolder), 1);
+  const ellipse6 = importedPsbComp.addLayer('椭圆 6', new FootageItem('椭圆 6', 120, 60, rootFolder), 1);
+
+  const ctx = vm.createContext({
+    CompItem, FootageItem,
+    MaskMode: {ADD: 1},
+    ImportAsType: {COMP_CROPPED_LAYERS: 'COMP_CROPPED_LAYERS', FOOTAGE: 'FOOTAGE'},
+    Shape: function () {},
+    ImportOptions: function (f) { this.file = f; this.canImportAs = () => true; },
+    File: function (p) { this.fsName = p; },
+    app: {
+      project: {
+        importFile(io) {
+          if (decodeURI(io.file.fsName).endsWith('.psb')) return importedPsbComp;
+          return new FootageItem('Card.png', 80, 40, rootFolder);
+        },
+      },
+    },
+  });
+  ctx.File.encode = s => s;
+  vm.runInContext(smartJsx, ctx);
+  const captured = ctx.F2APhotoshopSmartObjects.capture(hostComp, extracted.job.instances);
+  const res = ctx.F2APhotoshopSmartObjects.apply(hostComp, captured, extracted.job);
+  assert.equal(res[0], 2);
+  assert.equal(psbHostLyr.source, importedPsbComp);
+  assert.deepEqual(ellipse6._masks[0]._feather.value, [104, 104], 'nested .psb layer receives restored mask feather');
+  assert.deepEqual(scaledLyr._masks[0]._feather.value, [104, 26], 'scaled smart object own mask receives scale-compensated feather');
+}
+
 (async () => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'f2a-smart-objects-'));
   try {
@@ -886,6 +1033,7 @@ async function checkSkewedSmartObjects(root) {
     await checkRegistration(root);
     await checkPhotoshopSampling(root);
     await checkSkewedSmartObjects(root);
+    await checkSmartObjectMaskFeathers(root);
   } finally { await fs.rm(root, {recursive: true, force: true}); }
   console.log('PASS: PS layer names, aliases, duplicate names, nested PSB, subpixel registration, optional skew preservation, flat storage, legacy links and cleanup');
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -6,6 +6,7 @@ const crypto = require('crypto');
 const {fromPhotoshopLayer} = require('../host/figma/aeFilename.js');
 const {decodeImageRgba} = require('../openpencil/decode-image.cjs');
 const {registrationPlan, calibrate} = require('./photoshopRegistration.js');
+const {aeMaskFeather} = require('./photoshopLayout.js');
 
 function documentData(bytes, deferSmartObjectPixels = false) {
   const psd = require('../scripts/psd/ag-psd.cjs').readPsd(bytes, {
@@ -96,14 +97,25 @@ function placement(layer, allowSkew, expandAll) {
   const mask = layer.vectorMask;
   if (mask && !mask.disable) {
     const shape = mask.paths[0];
+    const featherPx = layer.mask && !(layer.mask.fromVectorData && layer.mask.disabled)
+      ? aeMaskFeather(layer.mask.vectorMaskFeather) : 0;
     if (mask.paths.length !== 1 || shape.open || shape.knots.length < 2 || mask.fillStartsWithAllPixels ||
         (shape.operation && shape.operation !== 'combine' && shape.operation !== 'exclude') ||
-        (layer.mask && (layer.mask.vectorMaskFeather || layer.mask.vectorMaskDensity < 1))) return null;
+        (layer.mask && layer.mask.vectorMaskDensity < 1) ||
+        (featherPx > 0 && isSkewed)) return null;
     function point(x, y) {
       return [((x - t[0]) * vy - (y - t[1]) * vx) * p.width / cross,
         (dx * (y - t[1]) - dy * (x - t[0])) * p.height / cross];
     }
     spec.mask = {inverted: !!mask.invert, vertices: [], inTangents: [], outTangents: []};
+    if (featherPx > 0) {
+      const sx = Math.abs(spec.scale[0]) / 100 || 1;
+      const sy = Math.abs(spec.scale[1]) / 100 || 1;
+      spec.mask.feather = [
+        Math.round((featherPx / sx) * 100) / 100,
+        Math.round((featherPx / sy) * 100) / 100,
+      ];
+    }
     for (const knot of shape.knots) {
       const k = knot.points, a = point(k[2], k[3]), l = point(k[0], k[1]), r = point(k[4], k[5]);
       spec.mask.vertices.push(a);
@@ -142,7 +154,13 @@ async function payload(file, original) {
 // A nested document is imported directly by AE. Its pixel clipping stacks
 // have their own comp. Only match paths which the native importer exposes.
 function nestedPaths(doc) {
-  const candidates = [], indices = new Map(doc.records.map((layer, i) => [layer, i]));
+  const candidates = [], feathers = [], indices = new Map(doc.records.map((layer, i) => [layer, i]));
+  function recordFeather(layer, target) {
+    if (!layer || !layer.vectorMask || layer.vectorMask.disable || !layer.mask) return;
+    if (layer.mask.fromVectorData && layer.mask.disabled) return;
+    const feather = aeMaskFeather(layer.mask.vectorMaskFeather);
+    if (feather > 0) feathers.push({path: target, feather});
+  }
   function walk(layers, parent) {
     let row = 0;
     for (let i = layers.length - 1; i >= 0;) {
@@ -156,13 +174,14 @@ function nestedPaths(doc) {
       const outer = parent.concat([[++row, base.name]]);
       clips.concat(base).forEach((layer, j) => {
         const target = clips.length ? outer.concat([[j + 1, layer.name]]) : outer;
+        recordFeather(layer, target);
         if (layer.placedLayer) candidates.push({path: target, index: indices.get(layer)});
         if (layer.children) walk(layer.children, target);
       });
     }
   }
   walk(doc.psd.children || [], []);
-  return candidates;
+  return {candidates, feathers};
 }
 
 function digest(bytes) { return crypto.createHash('sha256').update(bytes).digest('hex'); }
@@ -225,10 +244,11 @@ async function extract(psdFile, candidates, smartDirectory, transfer, documentPa
           try { inner = documentData(content.bytes, true); } catch (e) { /* AE can still import the document natively. */ }
           if (inner) {
             asset.readPixels = inner.psd.readPixels;
-            const paths = nestedPaths(inner);
-            item.children = await inspect(inner, paths, next, content.external || source,
+            const nested = nestedPaths(inner);
+            if (nested.feathers.length) item.feathers = nested.feathers;
+            item.children = await inspect(inner, nested.candidates, next, content.external || source,
               content.external ? ancestry.concat(content.external) : ancestry);
-            if (expandAll) item.children.skipped += inner.records.filter(l => l && l.placedLayer).length - paths.length;
+            if (expandAll) item.children.skipped += inner.records.filter(l => l && l.placedLayer).length - nested.candidates.length;
           }
         } else asset.readPixels = () => decodeImageRgba(content.bytes, ext);
       }

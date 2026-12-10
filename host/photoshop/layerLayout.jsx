@@ -145,11 +145,29 @@ var F2APhotoshopLayout = (function () {
         return true;
     }
 
+    function applyMaskFeather(layer, feather) {
+        if (!layer || !(feather > 0)) return;
+        var masks = layer.property('ADBE Mask Parade');
+        if (!masks || !masks.numProperties) return;
+        var locked = layer.locked;
+        if (locked) layer.locked = false;
+        try {
+            for (var i = 1; i <= masks.numProperties; i++) {
+                masks(i).property('ADBE Mask Feather').setValue([feather, feather]);
+            }
+        } finally { if (locked) layer.locked = true; }
+    }
+
     function prepare(comp, spec, mode, previous) {
         var groups = {}, independent = {}, passStacks = {}, tasks = [], originals, donor;
         if (spec.donor) {
             originals = originalSources(app.project, previous);
             donor = importComp(spec.donor, mode);
+        }
+        for (var f = 0; spec.feathers && f < spec.feathers.length; f++) {
+            var entry = spec.feathers[f];
+            var targetComp = entry.donor ? donor : comp;
+            if (targetComp) applyMaskFeather(at(targetComp, entry.path), entry.feather);
         }
         for (var i = 0; i < spec.stacks.length; i++) {
             var s = spec.stacks[i], clips = [], present = [];

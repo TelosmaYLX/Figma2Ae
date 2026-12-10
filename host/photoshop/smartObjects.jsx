@@ -24,6 +24,28 @@ var F2APhotoshopSmartObjects = (function () {
 
     function apply(comp, captured, job) {
         var resources = job.resources, imported = {}, uprightComps = {}, used = {}, count = 0, skipped = job.skipped;
+        function locate(root, path) {
+            var owner = root, layer = null;
+            for (var i = 0; i < path.length; i++) {
+                var step = path[i];
+                layer = owner instanceof CompItem && step[0] <= owner.numLayers ? owner.layer(step[0]) : null;
+                if (!layer || (!step[2] && layer.name !== step[1])) return null;
+                owner = layer.source;
+            }
+            return layer;
+        }
+        function applyMaskFeather(layer, feather) {
+            if (!layer || !(feather > 0)) return;
+            var masks = layer.property('ADBE Mask Parade');
+            if (!masks || !masks.numProperties) return;
+            var locked = layer.locked;
+            if (locked) layer.locked = false;
+            try {
+                for (var i = 1; i <= masks.numProperties; i++) {
+                    masks(i).property('ADBE Mask Feather').setValue([feather, feather]);
+                }
+            } finally { if (locked) layer.locked = true; }
+        }
         function getSource(index, folder) {
             if (imported.hasOwnProperty(index)) return imported[index];
             var asset = resources[index], item = null;
@@ -38,6 +60,11 @@ var F2APhotoshopSmartObjects = (function () {
             if (item) {
                 item.parentFolder = folder;
                 item.name = asset.name;
+                if (item instanceof CompItem && asset.feathers && asset.feathers.length) {
+                    for (var f = 0; f < asset.feathers.length; f++) {
+                        applyMaskFeather(locate(item, asset.feathers[f].path), asset.feathers[f].feather);
+                    }
+                }
             }
             return item;
         }
@@ -113,6 +140,7 @@ var F2APhotoshopSmartObjects = (function () {
                     mask.maskMode = MaskMode.ADD;
                     mask.inverted = spec.mask.inverted;
                     mask.property('ADBE Mask Shape').setValue(shape);
+                    if (spec.mask.feather) mask.property('ADBE Mask Feather').setValue(spec.mask.feather);
                 }
                 var children = resources[spec.resource].children;
                 if (!used[spec.resource] && children && source instanceof CompItem) {
