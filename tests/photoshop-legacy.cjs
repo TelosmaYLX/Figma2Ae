@@ -27,8 +27,17 @@ function classicPanel(scratch, source) {
   const shared = path.join(scratch, 'shared');
   fs.mkdirSync(shared);
   fs.copyFileSync(path.join(root, 'photoshop/uxp/selection.js'), path.join(shared, 'selection.js'));
+  fs.copyFileSync(path.join(root, 'photoshop/uxp/blendNames.js'), path.join(shared, 'blendNames.js'));
   const selected = {documentId: 4, ids: [9], groupCount: 1, name: 'Group', file: source};
   const tree = {layers: [{id: 9, kind: 'group', name: 'Group', layers: [{id: 8, name: 'Shape'}]}]};
+  const blendTreeData = {layers: [
+    {id: 9, kind: 'group', name: '光效组', blendMode: 'passThrough', allLocked: true, layers: [
+      {id: 8, name: '辉光', blendMode: 'SftL', allLocked: true},
+      {id: 7, name: '旧叠加（滤色）', blendMode: 'normal', allLocked: false},
+    ]},
+    {id: 1, name: 'Background', blendMode: 'screen', isBackgroundLayer: true, allLocked: true},
+  ]};
+  const appliedBlendCalls = [];
   const host = {
     selection: () => selected,
     tree(id, linkedFile) {
@@ -43,6 +52,15 @@ function classicPanel(scratch, source) {
       fs.copyFileSync(source, file);
       return true;
     },
+    blendTree(id) {
+      assert.strictEqual(id, selected.documentId);
+      return blendTreeData;
+    },
+    applyBlendRenames(id, renames, unlockIds) {
+      assert.strictEqual(id, selected.documentId);
+      appliedBlendCalls.push({renames, unlockIds});
+      return renames.length;
+    },
   };
   const cep = {
     getSystemPath: () => scratch,
@@ -53,7 +71,115 @@ function classicPanel(scratch, source) {
   const window = {__adobe_cep__: cep};
   vm.runInNewContext(fs.readFileSync(path.join(root, 'photoshop/cep/classic.js'), 'utf8'),
     {window, document: {body: {style: {}}}, require, Buffer});
+  window.F2AClassicPhotoshop._appliedBlendCalls = appliedBlendCalls;
   return window.F2AClassicPhotoshop;
+}
+
+function checkClassicHostBlendRenames() {
+  const stringMap = new Map();
+  const idToString = new Map();
+  const idToChar = new Map();
+  let nextId = 100;
+  function stringIDToTypeID(s) {
+    if (!stringMap.has(s)) {
+      const id = nextId++;
+      stringMap.set(s, id);
+      idToString.set(id, s);
+    }
+    return stringMap.get(s);
+  }
+  const charOnlySoftLight = 9001;
+  idToChar.set(charOnlySoftLight, 'SftL');
+
+  function makeDesc(entries) {
+    const map = new Map();
+    for (const key of Object.keys(entries)) map.set(stringIDToTypeID(key), entries[key]);
+    return {
+      hasKey: id => map.has(id),
+      getInteger: id => map.get(id),
+      getString: id => map.get(id),
+      getBoolean: id => map.get(id),
+      getEnumerationValue: id => map.get(id),
+      getObjectValue: id => map.get(id),
+      putReference(k, v) { map.set(k, v); },
+      putBoolean(k, v) { map.set(k, v); },
+      putString(k, v) { map.set(k, v); },
+      putObject(k, _cls, v) { map.set(k, v); },
+      _map: map,
+    };
+  }
+
+  const layersByIndex = {
+    0: makeDesc({layerID: 1, name: 'Background', layerSection: stringIDToTypeID('layerSectionContent'), mode: stringIDToTypeID('normal'), background: true, layerLocking: makeDesc({protectAll: true})}),
+    1: makeDesc({layerID: 2, name: '</Layer group>', layerSection: stringIDToTypeID('layerSectionEnd')}),
+    2: makeDesc({layerID: 8, name: '辉光', layerSection: stringIDToTypeID('layerSectionContent'), mode: charOnlySoftLight, background: false, layerLocking: makeDesc({protectAll: true})}),
+    3: makeDesc({layerID: 9, name: '外组', layerSection: stringIDToTypeID('layerSectionStart'), mode: stringIDToTypeID('passThrough'), background: false, layerLocking: makeDesc({protectAll: true})}),
+  };
+  const actions = [];
+  const historyNames = [];
+  const ctx = vm.createContext({
+    stringIDToTypeID,
+    typeIDToStringID: id => idToString.get(id) || '',
+    typeIDToCharID: id => idToChar.get(id) || '',
+    DialogModes: {NO: 1},
+    ActionReference: function () {
+      this.props = {};
+      this.putProperty = (_c, k) => { this.props.property = idToString.get(k); };
+      this.putEnumerated = () => {};
+      this.putIndex = (_c, i) => { this.props.index = i; };
+      this.putIdentifier = (_c, id) => { this.props.id = id; };
+    },
+    ActionDescriptor: function () { return makeDesc({}); },
+    executeActionGet(ref) {
+      if (ref.props.property === 'documentID') return makeDesc({documentID: 4});
+      if (ref.props.property === 'numberOfLayers') return makeDesc({numberOfLayers: 3});
+      if (ref.props.property === 'hasBackgroundLayer') return makeDesc({hasBackgroundLayer: true});
+      return layersByIndex[ref.props.index];
+    },
+    executeAction(actionId, desc) {
+      const name = idToString.get(actionId);
+      const targetId = desc._map.get(stringIDToTypeID('null')).props.id;
+      if (name === 'applyLocking') {
+        const lock = desc._map.get(stringIDToTypeID('layerLocking'))._map.get(stringIDToTypeID('protectAll'));
+        actions.push(['lock', targetId, lock]);
+      } else if (name === 'set') {
+        const nextName = desc._map.get(stringIDToTypeID('to'))._map.get(stringIDToTypeID('name'));
+        actions.push(['rename', targetId, nextName]);
+      }
+    },
+    app: {
+      displayDialogs: 0,
+      documents: [{}],
+      activeDocument: {
+        suspendHistory(label, script) {
+          historyNames.push(label);
+          vm.runInContext(script, ctx);
+        },
+      },
+    },
+  });
+  vm.runInContext(fs.readFileSync(path.join(root, 'photoshop/cep/host.jsx'), 'utf8'), ctx);
+  const treeResp = JSON.parse(ctx.F2AClassicPS.blendTree(4));
+  assert.ok(!treeResp.error, treeResp.error);
+  assert.deepStrictEqual(treeResp.value, {
+    layers: [
+      {
+        id: 9, name: '外组', kind: 'group', blendMode: 'passThrough', isBackgroundLayer: false, allLocked: true,
+        layers: [{id: 8, name: '辉光', blendMode: 'SftL', isBackgroundLayer: false, allLocked: true}],
+      },
+      {id: 1, name: 'Background', blendMode: 'normal', isBackgroundLayer: true, allLocked: true},
+    ],
+  });
+  const renameResp = JSON.parse(ctx.F2AClassicPS.applyBlendRenames(4, [{id: 8, name: '辉光（柔光）'}], [9, 8]));
+  assert.strictEqual(renameResp.value, 1);
+  assert.deepStrictEqual(historyNames, ['标注叠加模式']);
+  assert.deepStrictEqual(actions, [
+    ['lock', 9, false],
+    ['lock', 8, false],
+    ['rename', 8, '辉光（柔光）'],
+    ['lock', 8, true],
+    ['lock', 9, true],
+  ]);
 }
 
 async function checkSubset(scratch) {
@@ -163,6 +289,14 @@ async function run() {
     }
     const state = await panel.refreshSelection();
     assert.strictEqual(state.name, panel.selection().name);
+    const blendRes = await panel.markBlends(state);
+    assert.strictEqual(blendRes.changed, 2);
+    assert.strictEqual(blendRes.message, '已更新 2 个图层名称（标注 1、移除 1）');
+    assert.deepStrictEqual(JSON.parse(JSON.stringify(panel._appliedBlendCalls)), [{
+      renames: [{id: 8, name: '辉光（柔光）'}, {id: 7, name: '旧叠加'}],
+      unlockIds: [9, 8],
+    }]);
+    checkClassicHostBlendRenames();
     const target = await request('/target');
     assert.ok(target.canReadGroupMasks);
     const query = '?target=' + target.token;

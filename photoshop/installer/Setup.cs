@@ -86,7 +86,7 @@ internal static class Setup
             if (!bundled.Equals(ReadClassicVersion(Path.Combine(cepPayload, "CSXS", "manifest.xml"))))
                 throw new InvalidDataException("Photoshop 扩展版本不一致。");
             string shared = Directory.CreateDirectory(Path.Combine(cepPayload, "shared")).FullName;
-            foreach (string name in new[] {"main.js", "selection.js"})
+            foreach (string name in new[] {"main.js", "selection.js", "blendNames.js"})
                 File.Copy(Path.Combine(uxpPayload, name), Path.Combine(shared, name));
 
             // Existing opt-ins from before the CEP panel receive it on their first upgrade.

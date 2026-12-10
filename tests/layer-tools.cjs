@@ -57,6 +57,7 @@ function harness(nodes, selection = nodes) {
   const context = vm.createContext({figma, __html__: ''}); vm.runInContext(source, context);
   const html = fs.readFileSync(path.join(__dirname, '../figma-plugin/ui.html'), 'utf8'), elements = {}, window = {};
   assert.match(html, /id="expand-groups"[^>]*>展开所有分组<\/button>/, 'the expand tool button is labelled 展开所有分组');
+  assert.match(html, /id="mark-blends"[^>]*>标注叠加模式<\/button>/, 'the blend marker button is labelled 标注叠加模式');
   assert.ok(!html.includes('展开空分组'), 'legacy 展开空分组 label is removed');
   for (const m of html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)) elements[m[1]] = {checked: /\bchecked\b/.test(m[0]), disabled: /\bdisabled\b/.test(m[0])};
   elements['raster-scale'].value='1';
@@ -67,7 +68,7 @@ function harness(nodes, selection = nodes) {
   });
   figma.ui.postMessage = m => { messages.push(m); window.onmessage({data: {pluginMessage: m}}); };
   context.reportSelection();
-  const buttons = {detach: 'detach-instances', 'group-to-frame': 'convert-groups', 'delete-hidden': 'delete-hidden', expand: 'expand-groups'};
+  const buttons = {detach: 'detach-instances', 'group-to-frame': 'convert-groups', 'delete-hidden': 'delete-hidden', expand: 'expand-groups', 'mark-blends': 'mark-blends'};
   return {page, figma, messages, context, get undos() { return undos; }, run(action) {
     messages.length = 0; assert.equal(elements[buttons[action]].disabled, false); elements[buttons[action]].onclick();
     assert.equal(messages.find(m => m.type === 'error'), undefined);
@@ -195,4 +196,83 @@ assert.equal(starNode.name, '*背景纹理（叠加）', 'Export name stripping 
 assert.equal(expansion.context._appendBlendSuffix('装饰_灯笼', 'SOFT_LIGHT'), '装饰_灯笼（柔光）');
 assert.equal(expansion.context._appendBlendSuffix('装饰_灯笼（柔光）', 'SOFT_LIGHT'), '装饰_灯笼（柔光）');
 assert.equal(expansion.context._appendBlendSuffix('装饰_灯笼', 'NORMAL'), '装饰_灯笼');
-console.log('PASS: scoped tools, nested detach, transform/style/order preservation, hidden cleanup, undo, and expand-all-groups unfolding');
+
+// 标注叠加模式: scans own blendMode only, auto-updates/removes stale suffixes,
+// skips unrenamable instance descendants, preserves prefixes/custom parens, and falls back to currentPage when unselected.
+const glow = new Layer('RECTANGLE', '光效', [], {blendMode: 'SCREEN'});
+const updatedLayer = new Layer('RECTANGLE', '氛围光（滤色）', [], {blendMode: 'SOFT_LIGHT'});
+const halfWidth = new Layer('RECTANGLE', '高光(叠加)', [], {blendMode: 'OVERLAY'});
+const stackedOld = new Layer('RECTANGLE', '纹理（滤色）（叠加）', [], {blendMode: 'MULTIPLY'});
+const reverted = new Layer('RECTANGLE', '旧光斑（线性减淡(添加)）', [], {blendMode: 'NORMAL'});
+const paintOnly = new Layer('RECTANGLE', '纯填充叠加', [], {blendMode: 'NORMAL', fills: [{type: 'SOLID', blendMode: 'MULTIPLY'}]});
+const starCustom = new Layer('RECTANGLE', '*背景纹（10%）（叠加）', [], {blendMode: 'LINEAR_BURN'});
+const hiddenBlend = new Layer('RECTANGLE', '隐藏高光', [], {blendMode: 'PLUS_LIGHTER', visible: false});
+const bareSuffix = new Layer('RECTANGLE', '（柔光）', [], {blendMode: 'NORMAL'});
+const normalGroup = new Layer('GROUP', '隔离组', [glow, updatedLayer], {blendMode: 'NORMAL'});
+const blendGroup = new Layer('GROUP', '辉光组', [halfWidth, stackedOld], {blendMode: 'COLOR_DODGE'});
+const instChild = new Layer('RECTANGLE', '实例光效', [], {blendMode: 'SCREEN'});
+Object.defineProperty(instChild, 'name', {
+  get() { return '实例光效'; },
+  set() { throw new Error('Cannot rename node inside an instance'); },
+  enumerable: true, configurable: true,
+});
+const instRoot = new Layer('INSTANCE', '组件按钮', [instChild], {blendMode: 'HARD_LIGHT'});
+const blendRoot = new Layer('FRAME', '[root] 主画框', [normalGroup, blendGroup, reverted, paintOnly, starCustom, hiddenBlend, bareSuffix, instRoot], {blendMode: 'PASS_THROUGH'});
+const siblingBlend = new Layer('RECTANGLE', '页外光效', [], {blendMode: 'DIFFERENCE'});
+
+const blendHarness = harness([blendRoot, siblingBlend], [blendRoot]);
+blendHarness.run('mark-blends');
+assert.equal(blendRoot.name, '[root] 主画框', 'PASS_THROUGH container stays unsuffixed');
+assert.equal(normalGroup.name, '隔离组', 'NORMAL container is not tagged as blend');
+assert.equal(blendGroup.name, '辉光组（颜色减淡）');
+assert.equal(glow.name, '光效（滤色）');
+assert.equal(updatedLayer.name, '氛围光（柔光）');
+assert.equal(halfWidth.name, '高光（叠加）', 'half-width suffix normalized to full-width');
+assert.equal(stackedOld.name, '纹理（正片叠底）', 'stacked stale suffixes collapsed and replaced');
+assert.equal(reverted.name, '旧光斑', 'reverted NORMAL layer strips stale PS/Figma blend suffix');
+assert.equal(paintOnly.name, '纯填充叠加', 'paint-level blendMode is ignored when own blendMode is NORMAL');
+assert.equal(starCustom.name, '*背景纹（10%）（线性加深）', 'star prefix and custom parentheses preserved');
+assert.equal(hiddenBlend.name, '隐藏高光（线性减淡）', 'hidden layers are also synchronized');
+assert.equal(bareSuffix.name, '（柔光）', 'bare suffix name is protected from becoming empty');
+assert.equal(instRoot.name, '组件按钮（强光）', 'instance root itself can be renamed');
+assert.equal(instChild.name, '实例光效', 'unrenamable instance child is skipped safely');
+assert.equal(siblingBlend.name, '页外光效', 'unselected sibling stays untouched when selection exists');
+assert.deepEqual(blendHarness.page.selection, [blendRoot], 'selection stays intact');
+assert.equal(blendHarness.undos, 1);
+assert.equal(blendHarness.messages.find(m => m.type === 'tool-result').message,
+  '已更新 9 个图层名称（标注 4、更新 4、移除 1），跳过 1 个实例内图层（可先分离实例）');
+
+// Running again reports no further changes while still reporting the skipped instance descendant.
+blendHarness.run('mark-blends');
+assert.equal(blendHarness.undos, 1, 'no-op run does not push another undo entry');
+assert.equal(blendHarness.messages.find(m => m.type === 'tool-result').message,
+  '未更新图层名称，跳过 1 个实例内图层（可先分离实例）');
+
+// Unselected click scans the entire currentPage.
+const pageBlend = harness([blendRoot, siblingBlend], []);
+pageBlend.run('mark-blends');
+assert.equal(siblingBlend.name, '页外光效（差值）');
+assert.equal(pageBlend.undos, 1);
+assert.equal(pageBlend.messages.find(m => m.type === 'tool-result').message,
+  '已标注 1 个叠加图层，跳过 1 个实例内图层（可先分离实例）');
+
+// Directly selecting an instance descendant also skips safely via ancestor check.
+const directInst = harness([instRoot], [instChild]);
+directInst.run('mark-blends');
+assert.equal(directInst.undos, 0);
+assert.equal(directInst.messages.find(m => m.type === 'tool-result').message,
+  '未更新图层名称，跳过 1 个实例内图层（可先分离实例）');
+
+// Re-running on an already up-to-date scope without instances reports up-to-date count.
+const upToDate = harness([glow], [glow]);
+upToDate.run('mark-blends');
+assert.equal(upToDate.undos, 0);
+assert.equal(upToDate.messages.find(m => m.type === 'tool-result').message, '叠加模式标注已是最新（共 1 个）');
+
+// Scope with no blend layers reports clearly.
+const noBlend = harness([new Layer('RECTANGLE', '普通矩形', [], {blendMode: 'NORMAL'})], []);
+noBlend.run('mark-blends');
+assert.equal(noBlend.undos, 0);
+assert.equal(noBlend.messages.find(m => m.type === 'tool-result').message, '当前范围内没有叠加模式图层');
+
+console.log('PASS: scoped tools, nested detach, transform/style/order preservation, hidden cleanup, undo, expand-all-groups, and mark-blends');

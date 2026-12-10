@@ -1445,11 +1445,70 @@ async function testOpenPencilExpandAllGroups() {
   console.log('PASS: OpenPencil expand-all-groups unfolds all nested containers via EditorStore.select (with set_selection fallback) and restores selection');
 }
 
+async function testOpenPencilMarkBlends() {
+  const { figma, page } = createMockOpenPencilScene();
+  page.children.length = 0;
+  const byId = new Map();
+  let undoCommits = 0;
+  figma.commitUndo = () => { undoCommits++; };
+  function index(n) { byId.set(n.id, n); return n; }
+  figma.getNodeByIdAsync = async id => byId.get(id) || null;
+
+  const frame = index(figma.createFrame()); frame.name = '主画框'; frame.blendMode = 'PASS_THROUGH';
+  const glow = index(figma.createRectangle()); glow.name = '光效'; glow.blendMode = 'SCREEN';
+  const oldGlow = index(figma.createRectangle()); oldGlow.name = '旧高光（柔光）'; oldGlow.blendMode = 'NORMAL';
+  const outside = index(figma.createRectangle()); outside.name = '外部叠层'; outside.blendMode = 'MULTIPLY';
+  frame.appendChild(glow); frame.appendChild(oldGlow);
+  page.appendChild(frame); page.appendChild(outside);
+
+  const selectionCalls = [];
+  const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
+  const fakeClient = {
+    async getSelection() {
+      return {
+        result: (figma.currentPage.selection || []).map(n => ({ id: n.id, name: n.name })),
+        target: { documentId: 'doc-1', pageId: page.id },
+      };
+    },
+    async evalCode(code) {
+      const fn = new AsyncFunction('figma', code);
+      return { result: await fn(figma), target: { documentId: 'doc-1', pageId: page.id } };
+    },
+    async callTool(name, args) {
+      if (name === 'set_selection') selectionCalls.push(args.ids.slice());
+      return { result: { ok: true } };
+    },
+  };
+  const runner = createRunner(fakeClient);
+
+  // Scoped to selected frame: tags glow, strips stale suffix on oldGlow, leaves outside untouched.
+  figma.currentPage.selection = [frame];
+  const res1 = await runner.runLayerTool('mark-blends');
+  assert.equal(glow.name, '光效（滤色）');
+  assert.equal(oldGlow.name, '旧高光');
+  assert.equal(outside.name, '外部叠层');
+  assert.equal(undoCommits, 1, 'forwards commitUndo when OpenPencil figma shim exposes it');
+  assert.deepEqual(selectionCalls, [], 'does not emit redundant set_selection RPC when selection is unchanged');
+  assert.equal(res1.find(m => m.type === 'tool-result').message, '已更新 2 个图层名称（标注 1、移除 1）');
+
+  // Mode change + page-wide run (no selection): updates glow and tags outside.
+  glow.blendMode = 'SOFT_LIGHT';
+  figma.currentPage.selection = [];
+  const res2 = await runner.runLayerTool('mark-blends');
+  assert.equal(glow.name, '光效（柔光）');
+  assert.equal(outside.name, '外部叠层（正片叠底）');
+  assert.equal(undoCommits, 2);
+  assert.equal(res2.find(m => m.type === 'tool-result').message, '已更新 2 个图层名称（标注 1、更新 1）');
+
+  console.log('PASS: OpenPencil mark-blends tags, updates, strips stale suffixes, and avoids redundant selection RPCs');
+}
+
 (async () => {
   await testCodeJsCompatibility();
   await testExportBatches();
   await testTiledReferenceBackdrop();
   await testOpenPencilExpandAllGroups();
+  await testOpenPencilMarkBlends();
   await testPngHelper();
   await testClientAndRunnerAndExport();
 })().catch(error => {

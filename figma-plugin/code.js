@@ -227,12 +227,86 @@ var _BLEND_MODE_CN = {
   COLOR: '颜色',
   LUMINOSITY: '明度'
 };
+var _KNOWN_BLEND_SUFFIXES = [
+  '线性减淡（添加）', '线性减淡(添加)',
+  '正片叠底', '颜色加深', '线性加深', '颜色减淡', '线性减淡', '实色混合',
+  '饱和度',
+  '溶解', '变暗', '深色', '变亮', '滤色', '浅色', '叠加', '柔光', '强光',
+  '亮光', '线性光', '点光', '差值', '排除', '减去', '划分', '色相', '颜色', '明度'
+];
 function _stripStarPrefix(name) {
   if (!name) return '';
   var s = String(name);
   var match = /^\[root\] ?/.exec(s);
   var prefix = match ? match[0] : '';
   return prefix + s.slice(prefix.length).replace(/^\*+/, '');
+}
+function _stripBlendSuffixes(name) {
+  var current = name == null ? '' : String(name);
+  for (;;) {
+    var matched = '';
+    for (var i = 0; i < _KNOWN_BLEND_SUFFIXES.length; i++) {
+      var token = _KNOWN_BLEND_SUFFIXES[i];
+      var full = '（' + token + '）';
+      var half = '(' + token + ')';
+      if (current.length >= full.length && current.slice(-full.length) === full) { matched = full; break; }
+      if (current.length >= half.length && current.slice(-half.length) === half) { matched = half; break; }
+    }
+    if (!matched) break;
+    var candidate = current.slice(0, current.length - matched.length).replace(/[ \t]+$/, '');
+    var core = _stripStarPrefix(candidate).replace(/^\[root\] ?/, '').replace(/^\s+|\s+$/g, '');
+    if (!core) break;
+    current = candidate;
+  }
+  return current;
+}
+function _syncBlendName(name, blend) {
+  var original = name == null ? '' : String(name);
+  var key = blend ? String(blend).toUpperCase() : '';
+  var cn = _BLEND_MODE_CN[key] || '';
+  if (!original) return { name: original, hasBlend: !!cn, action: 'none' };
+  var base = _stripBlendSuffixes(original);
+  var hadSuffix = base !== original;
+  var next;
+  if (cn) {
+    if (!hadSuffix && (original === '（' + cn + '）' || original === '(' + cn + ')')) next = '（' + cn + '）';
+    else next = base + '（' + cn + '）';
+  } else {
+    next = base;
+  }
+  var action = 'none';
+  if (next !== original) {
+    if (!cn) action = 'removed';
+    else if (hadSuffix) action = 'updated';
+    else action = 'added';
+  }
+  return { name: next, hasBlend: !!cn, action: action };
+}
+function _formatBlendToolMessage(stats) {
+  var added = stats.added || 0, updated = stats.updated || 0, removed = stats.removed || 0;
+  var total = added + updated + removed;
+  var matched = stats.matched || 0, skipped = stats.skippedInstance || 0;
+  var msg;
+  if (total > 0) {
+    if (added === total) msg = '已标注 ' + added + ' 个叠加图层';
+    else if (updated === total) msg = '已更新 ' + updated + ' 个叠加标注';
+    else if (removed === total) msg = '已移除 ' + removed + ' 个失效叠加标注';
+    else {
+      var parts = [];
+      if (added) parts.push('标注 ' + added);
+      if (updated) parts.push('更新 ' + updated);
+      if (removed) parts.push('移除 ' + removed);
+      msg = '已更新 ' + total + ' 个图层名称（' + parts.join('、') + '）';
+    }
+  } else if (skipped > 0) {
+    msg = '未更新图层名称';
+  } else if (matched > 0) {
+    msg = '叠加模式标注已是最新（共 ' + matched + ' 个）';
+  } else {
+    msg = '当前范围内没有叠加模式图层';
+  }
+  if (skipped > 0) msg += '，跳过 ' + skipped + ' 个实例内图层（可先分离实例）';
+  return msg;
 }
 function _sanitizeRasterName(name, fallback) {
   var stripped = _stripStarPrefix(name);
@@ -412,9 +486,9 @@ function _groupToFrame(n) {
 function runLayerTool(action) {
   if (_exporting) return;
   var roots = _selectionRoots(), count = 0, totalContainers = 0;
-  var labels = {detach: '已分离', 'group-to-frame': '已转换', 'delete-hidden': '已清理', expand: '已展开'};
+  var labels = {detach: '已分离', 'group-to-frame': '已转换', 'delete-hidden': '已清理', expand: '已展开', 'mark-blends': '已标注'};
   if (!labels[action]) return;
-  if (action !== 'expand' && !roots.length) return;
+  if (action !== 'expand' && action !== 'mark-blends' && !roots.length) return;
   _exporting = true; figma.ui.postMessage({ type: 'export-state', busy: true });
   try {
     function detach(n) {
@@ -443,6 +517,14 @@ function runLayerTool(action) {
       unfoldContainer(n);
       for (var i = 0; i < n.children.length; i++) expandAll(n.children[i]);
     }
+    function hasInstanceAncestor(n) {
+      var p = n && n.parent;
+      while (p && p.type !== 'PAGE' && p.type !== 'DOCUMENT') {
+        if (p.type === 'INSTANCE') return true;
+        p = p.parent;
+      }
+      return false;
+    }
     if (action === 'expand') {
       var scope = roots.length ? roots : (figma.currentPage && figma.currentPage.children ? figma.currentPage.children.slice() : []);
       var seenAncestors = {};
@@ -461,6 +543,38 @@ function runLayerTool(action) {
         ? '当前没有可展开的分组'
         : (count > 0 ? ('已展开 ' + count + ' 个分组') : '所有分组已展开');
       figma.ui.postMessage({ type: 'tool-result', message: expandMsg });
+    } else if (action === 'mark-blends') {
+      var blendScope = roots.length ? roots : (figma.currentPage && figma.currentPage.children ? figma.currentPage.children.slice() : []);
+      var blendStats = { added: 0, updated: 0, removed: 0, matched: 0, skippedInstance: 0 };
+      function syncBlends(n, insideInstance) {
+        if (!n) return;
+        if (n.type !== 'PAGE' && n.type !== 'DOCUMENT' && typeof n.blendMode === 'string') {
+          var res = _syncBlendName(n.name, n.blendMode);
+          if (res.hasBlend) blendStats.matched++;
+          if (res.action !== 'none') {
+            var renamed = false;
+            try {
+              n.name = res.name;
+              renamed = n.name === res.name;
+            } catch (err) {
+              if (!insideInstance) throw err;
+            }
+            if (renamed) {
+              blendStats[res.action]++;
+              count++;
+            } else if (insideInstance) {
+              blendStats.skippedInstance++;
+            }
+          }
+        }
+        if (n.children && n.children.length) {
+          var childInside = insideInstance || n.type === 'INSTANCE';
+          for (var ci = 0; ci < n.children.length; ci++) syncBlends(n.children[ci], childInside);
+        }
+      }
+      for (var bs = 0; bs < blendScope.length; bs++) syncBlends(blendScope[bs], hasInstanceAncestor(blendScope[bs]));
+      if (count) figma.commitUndo();
+      figma.ui.postMessage({ type: 'tool-result', message: _formatBlendToolMessage(blendStats) });
     } else {
       for (var i = 0; i < roots.length; i++) {
         if (action === 'detach') roots[i] = detach(roots[i]);

@@ -242,5 +242,109 @@ var F2AClassicPS = (function () {
         }
         return true;
     }
-    return {selection: reply(selection), tree: reply(tree), stage: reply(stage)};
+    var pendingRenameJob = null;
+    function setLayerLockById(id, locked) {
+        var cmd = new ActionDescriptor(), ref = new ActionReference(), locking = new ActionDescriptor();
+        ref.putIdentifier(type('layer'), id);
+        cmd.putReference(type('null'), ref);
+        locking.putBoolean(type('protectAll'), !!locked);
+        cmd.putObject(type('layerLocking'), type('layerLocking'), locking);
+        executeAction(type('applyLocking'), cmd, DialogModes.NO);
+    }
+    function setLayerNameById(id, name) {
+        var cmd = new ActionDescriptor(), ref = new ActionReference(), value = new ActionDescriptor();
+        ref.putIdentifier(type('layer'), id);
+        cmd.putReference(type('null'), ref);
+        value.putString(type('name'), String(name));
+        cmd.putObject(type('to'), type('layer'), value);
+        executeAction(type('set'), cmd, DialogModes.NO);
+    }
+    function enumKey(desc, key) {
+        if (!desc.hasKey(type(key))) return '';
+        var id = desc.getEnumerationValue(type(key));
+        return typeIDToStringID(id) || typeIDToCharID(id) || '';
+    }
+    function blendTree(documentId) {
+        active(documentId);
+        var count = activeProperty('numberOfLayers').getInteger(type('numberOfLayers'));
+        var hasBg = false;
+        try { hasBg = activeProperty('hasBackgroundLayer').getBoolean(type('hasBackgroundLayer')); } catch (e) {}
+        var start = hasBg ? 0 : 1;
+        var root = {layers: []}, parents = [root];
+        for (var i = count; i >= start; i--) {
+            var ref = new ActionReference();
+            ref.putIndex(type('layer'), i);
+            var desc = executeActionGet(ref);
+            var section = enumKey(desc, 'layerSection') || 'layerSectionContent';
+            if (section === 'layerSectionEnd') {
+                if (parents.length > 1) parents.pop();
+                continue;
+            }
+            var mode = enumKey(desc, 'mode') || 'normal';
+            var locked = false;
+            if (desc.hasKey(type('layerLocking'))) {
+                var lockDesc = desc.getObjectValue(type('layerLocking'));
+                if (lockDesc.hasKey(type('protectAll'))) locked = lockDesc.getBoolean(type('protectAll'));
+            }
+            var isBg = desc.hasKey(type('background')) && desc.getBoolean(type('background'));
+            var item = {
+                id: desc.getInteger(type('layerID')),
+                name: desc.getString(type('name')),
+                blendMode: mode,
+                isBackgroundLayer: isBg,
+                allLocked: locked
+            };
+            parents[parents.length - 1].layers.push(item);
+            if (section === 'layerSectionStart') {
+                item.kind = 'group';
+                item.layers = [];
+                parents.push(item);
+            }
+        }
+        return root;
+    }
+    function runPendingRenames() {
+        var job = pendingRenameJob;
+        if (!job) return;
+        var unlocked = [];
+        try {
+            var i;
+            for (i = 0; i < job.unlockIds.length; i++) {
+                setLayerLockById(job.unlockIds[i], false);
+                unlocked.push(job.unlockIds[i]);
+            }
+            for (i = 0; i < job.renames.length; i++) {
+                setLayerNameById(job.renames[i].id, job.renames[i].name);
+            }
+        } catch (e) {
+            job.error = e;
+        } finally {
+            for (var r = unlocked.length - 1; r >= 0; r--) {
+                try { setLayerLockById(unlocked[r], true); } catch (e2) {}
+            }
+        }
+    }
+    function applyBlendRenames(documentId, renames, unlockIds) {
+        var doc = active(documentId);
+        if (!renames || !renames.length) return 0;
+        var dialogs = app.displayDialogs;
+        pendingRenameJob = {renames: renames, unlockIds: unlockIds || [], error: null};
+        try {
+            app.displayDialogs = DialogModes.NO;
+            doc.suspendHistory('标注叠加模式', 'F2AClassicPS._runPendingRenames()');
+            if (pendingRenameJob.error) throw pendingRenameJob.error;
+            return renames.length;
+        } finally {
+            pendingRenameJob = null;
+            app.displayDialogs = dialogs;
+        }
+    }
+    return {
+        selection: reply(selection),
+        tree: reply(tree),
+        stage: reply(stage),
+        blendTree: reply(blendTree),
+        applyBlendRenames: reply(applyBlendRenames),
+        _runPendingRenames: runPendingRenames
+    };
 })();

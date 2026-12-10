@@ -32,6 +32,8 @@
     .radio-options label:last-child { margin-right: 0; }
     .radio-options input { flex-shrink: 0; margin: 0 4px 0 0; }
     .field sp-checkbox { margin-top: 4px; }
+    .tools-field { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--uxp-host-border-color, #737373); }
+    .tools-field sp-button { width: 100%; margin-top: 4px; }
     #result { color: var(--uxp-host-text-color-secondary, #b5b5b5); margin-bottom: 4px; max-height: 48px; overflow-y: auto; }
     #result:empty { display: none; }
   </style>
@@ -66,6 +68,10 @@
         <sp-checkbox id="expand-smart-objects">展开智能对象</sp-checkbox>
         <sp-checkbox id="preserve-smart-skew">保留斜切变换</sp-checkbox>
         <sp-checkbox id="convert-shapes">矢量转为形状图层</sp-checkbox>
+      </div>
+      <div class="field tools-field">
+        <sp-body id="tools-label">图层工具</sp-body>
+        <sp-button id="mark-blends" variant="secondary" title="识别当前文档所有图层的叠加模式，自动添加或更新中文后缀" disabled>标注叠加模式</sp-button>
       </div>
     </div>
     <footer class="actions">

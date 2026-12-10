@@ -16,9 +16,12 @@
     label { display: inline-flex; align-items: center; margin: 0 8px 4px 0; }
     input { margin: 0 4px 0 0; vertical-align: middle; }
     .check { margin-top: 4px; }
+    .tools { border-top: 1px solid; margin-top: 8px; padding-top: 8px; }
+    .tools-label { margin-bottom: 4px; }
     [hidden] { display: none; }
     #result { max-height: 48px; overflow: auto; margin: 4px 0; }
     button { width: 100%; min-height: 28px; border: 0; border-radius: 4px; background: #1769b5; color: white; font: inherit; }
+    button.secondary { background: #4a4a4a; color: #f0f0f0; border: 1px solid #666; }
     button:disabled { opacity: .55; }
   </style>
 </head>
@@ -40,6 +43,10 @@
         <div class="check"><input id="expand-smart-objects" type="checkbox"><label for="expand-smart-objects">展开智能对象</label></div>
         <div class="check"><input id="preserve-smart-skew" type="checkbox"><label for="preserve-smart-skew">保留斜切变换</label></div>
         <label class="check"><input id="convert-shapes" type="checkbox">矢量转为形状图层</label>
+      </div>
+      <div class="tools">
+        <div class="tools-label">图层工具</div>
+        <button id="mark-blends" class="secondary" type="button" title="识别当前文档所有图层的叠加模式，自动添加或更新中文后缀" disabled>标注叠加模式</button>
       </div>
     </div>
   </div>

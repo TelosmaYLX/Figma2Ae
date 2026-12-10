@@ -12,6 +12,7 @@ const psdLayout = require('../client/photoshopLayout.js');
 const {start} = require('../client/mkBridgeServer.js');
 const {writePsd} = require('../scripts/psd/ag-psd.cjs');
 const {selectionTree, linkedSelection, isolateCopy} = require('../photoshop/uxp/selection.js');
+const blendNames = require('../photoshop/uxp/blendNames.js');
 const photoshopManifest = require('../photoshop/uxp/manifest.json');
 const {files} = require('../scripts/package-dist.cjs');
 const activeCompMode = 'ACTIVE_COMP';
@@ -404,7 +405,8 @@ async function checkDistributedMasks() {
 async function checkPanelSend() {
   const source = await fs.readFile(path.resolve(__dirname, '../photoshop/uxp/main.js'), 'utf8');
   const {localDocumentPath, link} = await loadUxpModule('transfer.js', {
-    photoshop: {}, uxp: {}, './selection.js': {linkedSelection}, './groupMasks.js': {}, './vectorLayers.js': {},
+    photoshop: {}, uxp: {}, './selection.js': {linkedSelection}, './blendNames.js': blendNames,
+    './groupMasks.js': {}, './vectorLayers.js': {},
     './layerActions.js': {readLayerTree: async doc => doc},
   });
   const receiver = {id: 0, name: '', token: 'scene', canTargetComp: true, canConvertShapes: true, canPreserveGroupMasks: true};
@@ -412,8 +414,10 @@ async function checkPanelSend() {
   let stagingError;
   let current;
   let copies = 0;
+  let aeOffline = false;
+  let blendCalls = 0;
   const controls = {};
-  for (const id of ['send', 'target', 'selection', 'result', 'layer-size-field', 'convert-shapes', 'expand-smart-objects', 'preserve-smart-skew']) {
+  for (const id of ['send', 'mark-blends', 'target', 'selection', 'result', 'layer-size-field', 'convert-shapes', 'expand-smart-objects', 'preserve-smart-skew']) {
     controls[id] = {
       addEventListener(event, handler) { this[event] = handler; },
       setAttribute(name) { this[name] = true; },
@@ -439,6 +443,8 @@ async function checkPanelSend() {
     assert.doesNotMatch(html, /sub-check/);
     assert.match(html, /id="preserve-smart-skew"/);
     assert.match(html, /保留斜切变换/);
+    assert.match(html, /id="mark-blends"/);
+    assert.match(html, /标注叠加模式/);
   }
   for (const option of allRadios) {
     option.addEventListener = function (event, handler) { this[event] = handler; };
@@ -467,14 +473,22 @@ async function checkPanelSend() {
         localDocumentPath,
         link,
         selection: () => current,
+        async markBlends(state) {
+          blendCalls++;
+          assert.equal(state, current);
+          assert.equal(controls.send.disabled, true);
+          assert.equal(controls['mark-blends'].disabled, true);
+          return {changed: 3, message: '已标注 3 个叠加图层'};
+        },
         async stage() {
-          assert.ok([...allRadios, controls['convert-shapes'], controls['expand-smart-objects'], controls['preserve-smart-skew']].every(option => option.disabled));
+          assert.ok([...allRadios, controls['convert-shapes'], controls['expand-smart-objects'], controls['preserve-smart-skew'], controls['mark-blends']].every(option => option.disabled));
           if (stagingError) throw stagingError;
           return '';
         },
       };
     },
     async fetch(url, options) {
+      if (aeOffline) throw new Error('ECONNREFUSED');
       if (!options.method) return {ok: true, json: async () => receiver};
       const {pathname, searchParams: query} = new URL(url);
       if (pathname === '/photoshop/import-source') {
@@ -627,6 +641,157 @@ async function checkPanelSend() {
   await controls.send.click();
   assert.equal(posts.at(-1).get('importAs'), 'FOOTAGE');
   assert.equal(sourcePosts.length, 2);
+
+  // Blend tagging works even when After Effects is disconnected, as long as a PS document is open.
+  aeOffline = true;
+  await vm.runInContext('refresh()', context);
+  assert.equal(controls.send.disabled, true, 'send requires AE connection');
+  assert.equal(controls['mark-blends'].disabled, false, 'mark-blends stays enabled offline');
+  await controls['mark-blends'].click();
+  assert.equal(blendCalls, 1);
+  assert.equal(controls.result.textContent, '已标注 3 个叠加图层');
+  assert.equal(controls['mark-blends'].disabled, false);
+
+  // With no open PS document, mark-blends is disabled.
+  current = null;
+  await vm.runInContext('refresh()', context);
+  assert.equal(controls['mark-blends'].disabled, true);
+  aeOffline = false;
+}
+
+async function checkBlendTagging() {
+  // All 27 Photoshop non-default blend modes plus charID fallbacks and normal/passThrough defaults.
+  const cases = [
+    ['dissolve', '溶解'], ['Dslv', '溶解'],
+    ['darken', '变暗'], ['multiply', '正片叠底'], ['Mltp', '正片叠底'],
+    ['colorBurn', '颜色加深'], ['linearBurn', '线性加深'], ['darkerColor', '深色'],
+    ['lighten', '变亮'], ['screen', '滤色'], ['Scrn', '滤色'],
+    ['colorDodge', '颜色减淡'], ['linearDodge', '线性减淡'], ['lighterColor', '浅色'],
+    ['overlay', '叠加'], ['softLight', '柔光'], ['SftL', '柔光'],
+    ['hardLight', '强光'], ['vividLight', '亮光'], ['linearLight', '线性光'],
+    ['pinLight', '点光'], ['hardMix', '实色混合'],
+    ['difference', '差值'], ['exclusion', '排除'],
+    ['blendSubtraction', '减去'], ['subtract', '减去'],
+    ['blendDivide', '划分'], ['divide', '划分'],
+    ['hue', '色相'], ['H   ', '色相'],
+    ['saturation', '饱和度'], ['color', '颜色'], ['Clr ', '颜色'],
+    ['luminosity', '明度'], ['Lmns', '明度'],
+    ['BlendMode.LINEARDODGE', '线性减淡'],
+  ];
+  for (const [mode, cn] of cases) {
+    assert.equal(blendNames.blendModeToCn(mode), cn, mode);
+    assert.equal(blendNames.syncBlendName('光效', mode).name, '光效（' + cn + '）', mode);
+  }
+  assert.equal(blendNames.blendModeToCn('normal'), '');
+  assert.equal(blendNames.blendModeToCn('passThrough'), '');
+  assert.equal(blendNames.syncBlendName('光效（滤色）', 'softLight').name, '光效（柔光）');
+  assert.equal(blendNames.syncBlendName('光效(线性减淡(添加))', 'linearDodge').name, '光效（线性减淡）');
+  assert.equal(blendNames.syncBlendName('光效（滤色）（叠加）', 'normal').name, '光效');
+  assert.equal(blendNames.syncBlendName('*阴影（50%）（正片叠底）', 'screen').name, '*阴影（50%）（滤色）');
+  assert.equal(blendNames.syncBlendName('（柔光）', 'normal').name, '（柔光）', 'never strips name to empty');
+
+  // End-to-end UXP transfer.markBlends: multiGet reads mode & layerLocking, unlocks outer-to-inner,
+  // renames in a single suspendHistory transaction, skips background layer, and relocks inner-to-outer.
+  const record = (layerID, name, section, extra) =>
+    ({layerID, name, layerSection: {_value: 'layerSection' + section}, ...extra});
+  const records = [
+    record(1, '背景', 'Content', {background: true, mode: {_value: 'screen'}, layerLocking: {protectAll: true}}),
+    record(2, '</Layer group>', 'End'),
+    record(3, '</Layer group>', 'End'),
+    record(4, '锁内光效', 'Content', {mode: {_value: 'linearDodge'}, layerLocking: {protectAll: true}}),
+    record(5, '旧辉光（柔光）', 'Content', {mode: {_value: 'normal'}}),
+    record(6, '内锁组', 'Start', {mode: {_value: 'passThrough'}, layerLocking: {protectAll: true}}),
+    record(7, '外锁组（叠加）', 'Start', {mode: {_value: 'softLight'}, layerLocking: {protectAll: true}}),
+    record(8, '已最新（滤色）', 'Content', {mode: {_value: 'screen'}}),
+  ];
+  const played = [];
+  const historyEvents = [];
+  let failRename = false;
+  const photoshop = {
+    app: {documents: []},
+    action: {
+      async batchPlay(commands) {
+        if (commands.length === 1 && commands[0]._obj === 'multiGet') {
+          assert.ok(commands[0].extendedReference[0].includes('mode'));
+          assert.ok(commands[0].extendedReference[0].includes('layerLocking'));
+          return [{list: records}];
+        }
+        played.push(commands.map(c => ({
+          obj: c._obj,
+          id: c._target[0]._id,
+          name: c.to && c.to.name,
+          lock: c.layerLocking && c.layerLocking.protectAll,
+        })));
+        if (failRename && commands.some(c => c._obj === 'set')) {
+          return [{_obj: 'error', message: 'rename failed'}];
+        }
+        return commands.map(() => ({}));
+      },
+    },
+    core: {
+      async executeAsModal(fn) {
+        return fn({
+          hostControl: {
+            async suspendHistory(opts) { historyEvents.push(['suspend', opts.documentID, opts.name]); return 77; },
+            async resumeHistory(id, commit) { historyEvents.push(['resume', id, commit]); },
+          },
+        });
+      },
+    },
+  };
+  const layerActions = await loadUxpModule('layerActions.js', {photoshop});
+  const transfer = await loadUxpModule('transfer.js', {
+    photoshop, uxp: {}, './selection.js': {selectionTree, linkedSelection, isolateCopy},
+    './blendNames.js': blendNames, './layerActions.js': layerActions,
+    './groupMasks.js': {}, './vectorLayers.js': {},
+  });
+  const doc = {id: 19, backgroundLayer: {id: 1}};
+  const res = await transfer.markBlends({document: doc});
+  assert.equal(res.changed, 3);
+  assert.equal(res.message, '已更新 3 个图层名称（标注 1、更新 1、移除 1）');
+  assert.deepEqual(historyEvents, [['suspend', 19, '标注叠加模式'], ['resume', 77, true]]);
+  assert.deepEqual(played, [
+    // Outer locked group 7 -> inner locked group 6 -> locked child 4 (background 1 never touched)
+    [
+      {obj: 'applyLocking', id: 7, name: undefined, lock: false},
+      {obj: 'applyLocking', id: 6, name: undefined, lock: false},
+      {obj: 'applyLocking', id: 4, name: undefined, lock: false},
+    ],
+    [
+      {obj: 'set', id: 7, name: '外锁组（柔光）', lock: undefined},
+      {obj: 'set', id: 5, name: '旧辉光', lock: undefined},
+      {obj: 'set', id: 4, name: '锁内光效（线性减淡）', lock: undefined},
+    ],
+    // Relock inner-to-outer: 4 -> 6 -> 7
+    [
+      {obj: 'applyLocking', id: 4, name: undefined, lock: true},
+      {obj: 'applyLocking', id: 6, name: undefined, lock: true},
+      {obj: 'applyLocking', id: 7, name: undefined, lock: true},
+    ],
+  ]);
+
+  // Failure during rename restores locks and rolls back the history suspension.
+  played.length = 0;
+  historyEvents.length = 0;
+  failRename = true;
+  await assert.rejects(() => transfer.markBlends({document: doc}), /rename failed/);
+  assert.deepEqual(historyEvents, [['suspend', 19, '标注叠加模式'], ['resume', 77, false]]);
+  assert.deepEqual(played.at(-1), [
+    {obj: 'applyLocking', id: 4, name: undefined, lock: true},
+    {obj: 'applyLocking', id: 6, name: undefined, lock: true},
+    {obj: 'applyLocking', id: 7, name: undefined, lock: true},
+  ]);
+
+  // No-op document does not open a history suspension.
+  failRename = false;
+  played.length = 0;
+  historyEvents.length = 0;
+  records.splice(0, records.length, record(8, '已最新（滤色）', 'Content', {mode: {_value: 'screen'}}));
+  const noop = await transfer.markBlends({document: {id: 19, backgroundLayer: null}});
+  assert.equal(noop.changed, 0);
+  assert.equal(noop.message, '叠加模式标注已是最新（共 1 个）');
+  assert.deepEqual(historyEvents, []);
+  assert.deepEqual(played, []);
 }
 
 async function checkGroupMaskStaging() {
@@ -774,6 +939,7 @@ async function checkStagedMaskTag() {
       return 'staged-psd';
     }}}},
     './selection.js': {selectionTree, isolateCopy},
+    './blendNames.js': blendNames,
     './layerActions.js': {readLayerTree: async doc => doc},
     './vectorLayers.js': {async prepareVectorLayers(doc) { assert.equal(doc, copy); prepare.push('vectors'); }},
     './groupMasks.js': {async stageGroupMasks() { prepare.push('masks'); return groupMaskTag; }},
@@ -1170,6 +1336,7 @@ async function checkRestart() {
   await checkDistributedMasks();
   await checkLinkedLayers();
   await checkPanelSend();
+  await checkBlendTagging();
   await checkGroupMaskStaging();
   await checkCoveringGroupClip();
   await checkVectorPreparation();
@@ -1183,7 +1350,7 @@ async function checkRestart() {
   const displayName = 'F2A v' + photoshopManifest.version;
   assert.equal(photoshopManifest.name, displayName);
   assert.equal(photoshopManifest.entrypoints.find(entry => entry.id === 'photoshopToAe').label.default, displayName);
-  for (const entry of ['photoshop/uxp/manifest.json', 'photoshop/uxp/transfer.js', 'photoshop/uxp/groupMasks.js',
+  for (const entry of ['photoshop/uxp/manifest.json', 'photoshop/uxp/transfer.js', 'photoshop/uxp/blendNames.js', 'photoshop/uxp/groupMasks.js',
     'photoshop/uxp/layerActions.js', 'photoshop/uxp/vectorLayers.js',
     'client/photoshopShapes.js', 'client/photoshopLayout.js', 'host/photoshop/import.jsx', 'host/photoshop/sourceLinks.jsx',
     'host/photoshop/layerLayout.jsx', 'host/photoshop/smartObjects.jsx', 'client/photoshopSmartObjects.js',

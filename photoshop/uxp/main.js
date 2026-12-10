@@ -2,10 +2,11 @@
 
 const classic = typeof window !== 'undefined' && window.F2AClassicPhotoshop;
 const {entrypoints, storage} = classic || require('uxp');
-const {selection, localDocumentPath, link, stage} = classic || require('./transfer.js');
+const {selection, localDocumentPath, link, stage, markBlends} = classic || require('./transfer.js');
 const base = 'http://localhost:7365/photoshop';
 
 const sendButton = document.getElementById('send');
+const markBlendsButton = document.getElementById('mark-blends');
 const targetLabel = document.getElementById('target');
 const selected = document.getElementById('selection');
 const result = document.getElementById('result');
@@ -42,6 +43,7 @@ function canLinkPsd(destination, receiver, documentPath) {
 function setOptionsDisabled(disabled) {
   const all = [...destinationOptions, ...layerSizeOptions, shapeOption, smartOption];
   if (skewOption) all.push(skewOption);
+  if (markBlendsButton) all.push(markBlendsButton);
   for (const option of all) option.disabled = disabled;
 }
 
@@ -66,6 +68,9 @@ function updateSelection() {
     targetLabel.textContent = !useActiveComp ? 'AE 已连接' :
       target.id ? '目标合成「' + target.name + '」' : '请在 AE 打开目标合成。';
   }
+  if (markBlendsButton) {
+    markBlendsButton.disabled = busy || !current || typeof markBlends !== 'function';
+  }
   sendButton.disabled = busy || !target || !counts.length || (useActiveComp && !target.id);
 }
 
@@ -88,6 +93,26 @@ async function refresh() {
 }
 
 for (const option of destinationOptions) option.addEventListener('change', updateSelection);
+if (markBlendsButton) {
+  markBlendsButton.addEventListener('click', async () => {
+    if (busy || markBlendsButton.disabled || typeof markBlends !== 'function') return;
+    busy = sendButton.disabled = true;
+    setOptionsDisabled(true);
+    result.textContent = '正在标注叠加模式…';
+    try {
+      const current = classic ? await classic.refreshSelection() : selection();
+      if (!current) throw new Error('请先打开 Photoshop 文档。');
+      const outcome = await markBlends(current);
+      result.textContent = (outcome && outcome.message) || '标注完成';
+    } catch (error) {
+      result.textContent = (error && error.message) || String(error);
+    } finally {
+      busy = false;
+      setOptionsDisabled(false);
+      await refresh();
+    }
+  });
+}
 sendButton.addEventListener('click', async () => {
   if (busy || sendButton.disabled) return;
   const receiver = target;

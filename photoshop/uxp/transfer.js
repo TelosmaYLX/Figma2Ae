@@ -3,7 +3,8 @@
 const {app, action, constants, core} = require('photoshop');
 const {storage} = require('uxp');
 const {selectionTree, linkedSelection, isolateCopy} = require('./selection.js');
-const {readLayerTree} = require('./layerActions.js');
+const {planBlendRenames, formatBlendResult} = require('./blendNames.js');
+const {readLayerTree, play, setLayerLock, renameLayer} = require('./layerActions.js');
 const {stageGroupMasks} = require('./groupMasks.js');
 const {prepareVectorLayers} = require('./vectorLayers.js');
 
@@ -69,4 +70,45 @@ async function stage(current, file, layered, readGroupMasks) {
   return groupMaskTag;
 }
 
-module.exports = {selection, localDocumentPath, link, stage};
+async function markBlends(current) {
+  const document = current?.document || (app.documents.length ? app.activeDocument : null);
+  if (!document) throw new Error('请先打开 Photoshop 文档。');
+  let outcome;
+  await core.executeAsModal(async executionContext => {
+    const tree = await readLayerTree(document);
+    const plan = planBlendRenames(tree);
+    if (!plan.renames.length) {
+      outcome = {changed: 0, message: formatBlendResult(plan.summary), summary: plan.summary};
+      return;
+    }
+    const hostControl = executionContext && executionContext.hostControl;
+    const suspensionID = hostControl && typeof hostControl.suspendHistory === 'function'
+      ? await hostControl.suspendHistory({documentID: document.id, name: '标注叠加模式'})
+      : null;
+    let committed = false;
+    let unlocked = false;
+    try {
+      if (plan.unlockIds.length) {
+        await play(plan.unlockIds.map(id => setLayerLock(id, false)));
+        unlocked = true;
+      }
+      await play(plan.renames.map(item => renameLayer(item.id, item.name)));
+      if (unlocked) {
+        await play(plan.unlockIds.slice().reverse().map(id => setLayerLock(id, true)));
+        unlocked = false;
+      }
+      committed = true;
+    } finally {
+      if (unlocked) {
+        await play(plan.unlockIds.slice().reverse().map(id => setLayerLock(id, true))).catch(() => {});
+      }
+      if (suspensionID != null) {
+        await hostControl.resumeHistory(suspensionID, committed);
+      }
+    }
+    outcome = {changed: plan.renames.length, message: formatBlendResult(plan.summary), summary: plan.summary};
+  }, {commandName: '标注叠加模式'});
+  return outcome;
+}
+
+module.exports = {selection, localDocumentPath, link, stage, markBlends};

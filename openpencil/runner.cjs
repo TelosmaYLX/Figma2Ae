@@ -151,7 +151,7 @@ function buildEvalScript(bodySource, { includeMcp = false, selectionIds = null, 
     '  once() {},',
     '  notify() { return { cancel() {} }; },',
     '  closePlugin() {},',
-    '  commitUndo() {},',
+    '  commitUndo() { if (typeof __f2aOrigFigma.commitUndo === "function") return __f2aOrigFigma.commitUndo(); },',
     '  pluginId: __f2aConfig.workspacePlugin ? "f2a-ship-to-ae-workspace" : "f2a-ship-to-ae",',
     '  fileKey: __f2aConfig.fileKey,',
     '  editorType: "figma",',
@@ -661,12 +661,14 @@ function createRunner(client, runnerOptions = {}) {
       return [{ type: 'tool-result', message }];
     }
     const body = [
+      'const __beforeSel = (__f2aOrigFigma.currentPage.selection || []).map(n => n.id);',
       'runLayerTool(' + JSON.stringify(action) + ');',
-      'return { messages: __f2aMessages, nextSelectionIds: (__f2aOrigFigma.currentPage.selection || []).map(n => n.id) };',
+      'const __afterSel = (__f2aOrigFigma.currentPage.selection || []).map(n => n.id);',
+      'return { messages: __f2aMessages, selectionChanged: JSON.stringify(__beforeSel) !== JSON.stringify(__afterSel), nextSelectionIds: __afterSel };',
     ].join('\n');
     const script = buildEvalScript(body, { workspacePlugin, selectionIds: sel.ids });
     const { result } = await client.evalCode(script, effectiveTarget);
-    if (result && Array.isArray(result.nextSelectionIds) && result.nextSelectionIds.length) {
+    if (result && result.selectionChanged && Array.isArray(result.nextSelectionIds) && result.nextSelectionIds.length) {
       try {
         await client.callTool('set_selection', { ids: result.nextSelectionIds }, effectiveTarget);
       } catch {}

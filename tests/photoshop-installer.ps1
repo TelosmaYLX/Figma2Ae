@@ -37,7 +37,7 @@ ExpectLaunches 1
 if ($launches[0] -ne '--quiet' -or !(Test-Path $manifest)) { throw 'Opt-in failed' }
 $classicXml = ([xml](Get-Content -LiteralPath $classicManifest -Raw -Encoding UTF8)).ExtensionManifest
 if ($classicXml.ExtensionBundleVersion -ne $bundled.version) { throw 'Classic version mismatch' }
-foreach ($name in 'main.js','selection.js') {
+foreach ($name in 'main.js','selection.js','blendNames.js') {
     if ((Get-FileHash (Join-Path $plugin $name)).Hash -ne (Get-FileHash (Join-Path $classic "shared\$name")).Hash) {
         throw "Classic shared script differs: $name"
     }

@@ -78,6 +78,7 @@
   details { margin-top:12px; border-radius:8px; background:var(--panel); padding:12px; }
   summary { cursor:pointer; font-weight:600; }
   .tool-actions { display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-top:8px; }
+  .tool-actions .tool-full { grid-column:1 / -1; }
   /* Layer tools sit on a panel surface, so their buttons need a raised fill and a hairline
      edge; panel-colored buttons read as plain text against the panel. */
   .layer-tools button { padding:9px 10px; border:1px solid var(--line); background:var(--surface); color:var(--text); }
@@ -229,6 +230,7 @@
       <button id="convert-groups" disabled>Group 转 Frame</button>
       <button id="expand-groups" title="展开所选范围（未选中时展开当前页）内所有折叠的分组" disabled>展开所有分组</button>
       <button id="delete-hidden" disabled>清理隐藏图层</button>
+      <button id="mark-blends" class="tool-full" title="识别所选范围（未选中时为当前页）内图层的叠加模式，自动添加或更新中文后缀" disabled>标注叠加模式</button>
     </div>
   </details>
   <fieldset class="settings">
@@ -309,7 +311,7 @@
   var errorNodeId = null, locatingLayer = false;
   var imageTasks = Promise.resolve(), processingImages = false, imageProcessingFailed = false;
   var $ = function (id) { return document.getElementById(id); };
-  var toolButtons = { 'detach-instances': 'detach', 'convert-groups': 'group-to-frame', 'expand-groups': 'expand', 'delete-hidden': 'delete-hidden' };
+  var toolButtons = { 'detach-instances': 'detach', 'convert-groups': 'group-to-frame', 'expand-groups': 'expand', 'delete-hidden': 'delete-hidden', 'mark-blends': 'mark-blends' };
   var mcpSocket = null, mcpRetryTimer = null, mcpExecuting = false, mcpAepParts = false;
   var agentAep = null;
   var availableUpdate = null, updatingApp = false, updatePollTimer = null;
@@ -637,7 +639,7 @@
   };
   for (var toolId in toolButtons) (function (id) {
     $(id).onclick = function () {
-      if (toolButtons[id] !== 'expand' && !requireSelection()) return;
+      if (toolButtons[id] !== 'expand' && toolButtons[id] !== 'mark-blends' && !requireSelection()) return;
       parent.postMessage({ pluginMessage: { type: 'layer-tool', action: toolButtons[id] } }, '*');
     };
   })(toolId);
