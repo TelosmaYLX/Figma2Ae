@@ -56,6 +56,8 @@ async function checkMcp(target) {
     assert.ok(result.tools.some(tool => tool.name === 'ae_render_mp4'));
     assert.ok(result.tools.some(tool => tool.name === 'ae_motion_apply'));
     assert.ok(result.tools.some(tool => tool.name === 'ae_render_background'));
+    assert.ok(result.tools.some(tool => tool.name === 'mark_blend_modes'));
+    assert.ok(result.tools.some(tool => tool.name === 'clear_blend_modes'));
     return result.tools.length;
   } finally {
     for (const job of pending.values()) clearTimeout(job.timer);

@@ -214,7 +214,7 @@ export function registerLayerTools(server: LooseServer, send: SendCommand): void
     'mark_blend_modes',
     'Automatically detect non-default blend modes on layers (node.blendMode and visible fills/strokes paint.blendMode) and synchronise Chinese full-width suffixes like （柔光） / （滤色） in place. Adds missing suffixes, replaces outdated or half-width/stacked ones, and strips stale suffixes when a layer returns to NORMAL/PASS_THROUGH, while preserving [root], *, and non-blend parentheses. Ideal right after batch_rename_nodes (or as the final op in a batch) so agents never hand-write blend mode suffixes. When nodeIds is provided, includeSelf defaults to false (keeps the root artboard untouched); when nodeIds is omitted, runs on the current selection or current page with includeSelf:true. Skips unrenamable instance descendants. Returns JSON {ok, recursive, includeSelf, includeHidden, added, updated, removed, matched, count, renamed:[{id, oldName, newName, blendMode, source, action}], skipped}.',
     {
-      nodeIds: z.array(id).optional().describe('Target root node ids; omit to use the current selection or entire current page'),
+      nodeIds: z.array(z.string()).optional().describe('Target root node ids; omit to use the current selection or entire current page'),
       recursive: z.boolean().optional().describe('Walk nested descendants (default true)'),
       includeSelf: z.boolean().optional().describe('Also sync suffixes on the passed root nodes themselves (default false when nodeIds is given, true otherwise)'),
       includeHidden: z.boolean().optional().describe('Include hidden layers and subtrees (default true)')
@@ -232,7 +232,7 @@ export function registerLayerTools(server: LooseServer, send: SendCommand): void
     'clear_blend_modes',
     'Remove trailing Chinese blend mode suffixes like （柔光） / （滤色） from layer names in place, preserving [root], *, custom parentheses, and bare-suffix names. When nodeIds is provided, includeSelf defaults to false; when omitted, runs on the current selection or current page with includeSelf:true. Skips unrenamable instance descendants. Returns JSON {ok, recursive, includeSelf, includeHidden, removed, count, renamed:[{id, oldName, newName}], skipped}.',
     {
-      nodeIds: z.array(id).optional().describe('Target root node ids; omit to use the current selection or entire current page'),
+      nodeIds: z.array(z.string()).optional().describe('Target root node ids; omit to use the current selection or entire current page'),
       recursive: z.boolean().optional().describe('Walk nested descendants (default true)'),
       includeSelf: z.boolean().optional().describe('Also clear suffixes on the passed root nodes themselves (default false when nodeIds is given, true otherwise)'),
       includeHidden: z.boolean().optional().describe('Include hidden layers and subtrees (default true)')
