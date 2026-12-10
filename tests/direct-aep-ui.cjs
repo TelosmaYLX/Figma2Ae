@@ -73,6 +73,7 @@ function ui(packet, behavior='success') {
   assert.match(effectGroup[0], /<summary>效果<\/summary>/, 'the effects group heading reads 效果');
   assert.match(effectGroup[0], /<label class="option"><input[^>]*id="preserve-image-filters"[^>]*> 保留图片调色属性<\/label>/, 'colour preservation sits in the effects group without a caption');
   assert.match(effectGroup[0], /<label class="option" title="[^"]*"><input[^>]*id="preserve-background-blur"[^>]*> 保留背景模糊<\/label>/, 'background blur sits in the effects group');
+  assert.match(effectGroup[0], /<label class="option" title="[^"]*"><input[^>]*id="preserve-skew"[^>]*> 保留斜切变换<\/label>/, 'skew preservation sits in the effects group');
   assert.equal(html.includes('优先用 Figma 调色插件还原，缺失时退回 LUT 调色。'), false, 'the panel no longer explains the LUT fallback');
   assert.equal(html.includes('option-hint'), false, 'the removed caption leaves no dead style');
   assert.match(html, /select:focus,select:focus-visible \{ outline:none; \}/, 'dropdowns no longer draw the accent focus ring');
@@ -123,7 +124,7 @@ function ui(packet, behavior='success') {
       assert.equal(elements['export-aep'].disabled,true,'Button stays locked while the server writes');
       assert.equal(elements['raster-scale'].disabled,true,'Keep the selected scale fixed until export completes');
       assert.equal(elements['native-image-masks'].disabled,true);
-      for(const id of ['aep-version','aep-duration','aep-fps','organize','precomp-layers','enableclip','ignorehidden','text-mode',...Object.values(rasterControls),'mergeblends','raster-vector-shapes','rasterallgroups','rasterinstances'])assert.equal(elements[id].disabled,true,id+' stays locked during export');
+      for(const id of ['aep-version','aep-duration','aep-fps','organize','precomp-layers','enableclip','ignorehidden','preserve-skew','text-mode',...Object.values(rasterControls),'mergeblends','raster-vector-shapes','rasterallgroups','rasterinstances'])assert.equal(elements[id].disabled,true,id+' stays locked during export');
       assert.equal(posts.filter(m=>m.type==='ship-selection').length,1,'Collect and check Figma content before the server can choose a folder');
       assert.equal(elements['open-aep-folder'].hidden,true);
       assert.equal(elements['open-export-file'].hidden,true);
@@ -145,9 +146,10 @@ function ui(packet, behavior='success') {
       for(const [key,id] of Object.entries(rasterControls))assert.equal(message.rasterize[key],elements[id].checked,key+' is independently transmitted');
       assert.equal(message.preserveImageFilters,elements['preserve-image-filters'].checked);
       assert.equal(message.preserveBackgroundBlur,elements['preserve-background-blur'].checked);
+      assert.equal(message.preserveSkew,elements['preserve-skew'].checked);
       assert.equal(message.precompLayers,elements['precomp-layers'].checked);
       emit({...packet,type:'ship',preserveImageFilters:message.preserveImageFilters,
-        preserveBackgroundBlur:message.preserveBackgroundBlur,imageCount:packet.images.length});
+        preserveBackgroundBlur:message.preserveBackgroundBlur,preserveSkew:message.preserveSkew,imageCount:packet.images.length});
       if(behavior==='export-error'){emit({type:'error',message:'Figma error'});finish();return;}
       for(let i=0;i<packet.images.length;i++){
         if(behavior==='missing-image'&&i===0)continue;
@@ -167,9 +169,11 @@ function ui(packet, behavior='success') {
   assert.equal(elements.rastergroups,undefined);
   assert.equal(elements['preserve-image-filters'].checked,false);
   assert.equal(elements['preserve-background-blur'].checked,false);
+  assert.equal(elements['preserve-skew'].checked,false);
   assert.equal(elements['precomp-layers'].checked,true);
   if(['image-grade','old-grade-service'].includes(behavior))elements['preserve-image-filters'].checked=true;
   if(['background-blur','old-blur-service'].includes(behavior))elements['preserve-background-blur'].checked=true;
+  if(behavior==='preserve-skew')elements['preserve-skew'].checked=true;
   assert.equal(elements.rastertexts,undefined,'Text modes are mutually exclusive');
   for(const id of Object.values(rasterControls))assert.equal(elements[id].checked,true,id+' preserves automatic handling by default');
   if(behavior==='merged-masks')elements['native-image-masks'].value='merge';
@@ -239,6 +243,12 @@ assert.match(pluginCode, /figma\.showUI\(__html__, \{ width: 320, height: 800, t
     const upload=h.requests.find(r=>r.url.endsWith('/export'));
     if(mode==='background-blur')assert.equal(JSON.parse(upload.options.body).packet.preserveBackgroundBlur,true);
     else {assert.equal(upload,undefined);assert.match(h.elements.msg.textContent,/保留背景模糊需要更新/);}
+  }
+  {
+    const h=ui(packet,'preserve-skew');h.elements['export-aep'].onclick();
+    for(let i=0;i<200&&h.context.aepBusy;i++)await flush();
+    const upload=h.requests.find(r=>r.url.endsWith('/export'));
+    assert.equal(JSON.parse(upload.options.body).packet.preserveSkew,true);
   }
   {
     const stale=ui(packet,'old-label-service');stale.elements['export-aep'].onclick();

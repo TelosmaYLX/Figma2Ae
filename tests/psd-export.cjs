@@ -738,6 +738,8 @@ async function checkMaskedBlendsAndMinification() {
     const opCliOut = path.join(tmpRoot, 'openpencil-cli.psd');
     const cliOpts = parseOpenPencilArgs(['--format', 'psd', '-o', opCliOut, '--text-mode', 'vector']);
     assert.equal(parseOpenPencilArgs(['--raster-scale', 'original']).rasterScale, 'original');
+    assert.equal(parseOpenPencilArgs(['--preserve-skew']).preserveSkew, true);
+    assert.equal(cliOpts.preserveSkew, false);
     assert.equal(cliOpts.format, 'psd');
     const cliRes = await runOpenPencilExport(cliOpts, {
       quiet: true,
@@ -748,6 +750,7 @@ async function checkMaskedBlendsAndMinification() {
           assert.equal(settings.precompLayers, false);
           assert.equal(settings.preserveImageFilters, false);
           assert.equal(settings.preserveBackgroundBlur, false);
+          assert.equal(settings.preserveSkew, false);
           return {
             packet: {
               name: 'OpenPencilFrame',

@@ -541,6 +541,7 @@ function createRunner(client, runnerOptions = {}) {
         organize: cleanShip.organize,
         preserveImageFilters: cleanShip.preserveImageFilters === true,
         preserveBackgroundBlur: cleanShip.preserveBackgroundBlur === true,
+        preserveSkew: cleanShip.preserveSkew === true,
         imageCount: finalImages.length,
         images: finalImages.map(item => ({ ...item.meta, data: item.data })),
         newComp: cleanShip.newComp,

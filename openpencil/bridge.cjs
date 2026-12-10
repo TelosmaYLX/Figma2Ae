@@ -627,6 +627,7 @@ function startBridge(options = {}) {
                 nativeImageMasks: params.nativeImageMasks !== false,
                 preserveImageFilters: !!params.preserveImageFilters,
                 preserveBackgroundBlur: !!params.preserveBackgroundBlur,
+                preserveSkew: !!params.preserveSkew,
                 rasterScale: 1,
                 outlineTexts: params.textMode === 'vector' || params.outlineTexts === true,
                 rasterTexts: params.textMode === 'png' || params.rasterTexts === true,

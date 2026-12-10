@@ -69,7 +69,7 @@ async function check() {
     const original = await fs.readFile(project.project);
     assert.equal(original.subarray(0, 4).toString(), 'RIFX');
 
-    const second = JSON.parse(result(await client.tool('export_aep', {...args, aeVersion: '16.0', duration: 5, frameRate: 60, preserveImageFilters: true})));
+    const second = JSON.parse(result(await client.tool('export_aep', {...args, aeVersion: '16.0', duration: 5, frameRate: 60, preserveImageFilters: true, preserveSkew: true})));
     assert.equal(second.aeVersion, '16.0');
     assert.equal(second.duration, 5);
     assert.equal(second.frameRate, 60);

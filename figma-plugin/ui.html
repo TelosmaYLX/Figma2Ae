@@ -17,8 +17,8 @@
      bottom gap, reusing the existing --surface/--line secondary button, --bg inset notes box,
      8px radii, 12px padding and --text/--muted/--ok/--err tokens with no custom gradients or dots.
      Image and coordinate markers use paired secondary buttons with the existing --surface fill and --line edge.
-     Colour preservation and background blur are secondary export effects, so they share the
-     效果 group instead of the layer and image fieldsets; both start unchecked.
+     Colour preservation, background blur and skew preservation are secondary export effects, so they share the
+     效果 group instead of the layer and image fieldsets; all start unchecked.
      Node export and mask conversion are standard behavior, not redundant visible switches.
      Sending to Photoshop and PSD export share the #31A8FF action fill with 8px gap; HTML export keeps the secondary surface. -->
 <style>
@@ -276,6 +276,7 @@
     <div class="option-spaced">
       <label class="option"><input type="checkbox" id="preserve-image-filters"> 保留图片调色属性</label>
       <label class="option" title="在 AE 中用调整图层保留可编辑的背景模糊。"><input type="checkbox" id="preserve-background-blur"> 保留背景模糊</label>
+      <label class="option" title="勾选时使用空对象或智能对象保留斜切；未勾选时直接栅格化拍扁。"><input type="checkbox" id="preserve-skew"> 保留斜切变换</label>
     </div>
   </details>
   <details id="advanced-options">
@@ -451,7 +452,7 @@
     };
   }
   var CHECKBOX_SETTINGS = [
-    'organize', 'precomp-layers', 'enableclip', 'ignorehidden', 'preserve-image-filters', 'preserve-background-blur',
+    'organize', 'precomp-layers', 'enableclip', 'ignorehidden', 'preserve-image-filters', 'preserve-background-blur', 'preserve-skew',
     'raster-effects', 'raster-paints', 'raster-image-crops', 'raster-masks', 'raster-booleans',
     'mergeblends', 'raster-vector-shapes', 'rasterallgroups', 'rasterinstances'
   ];
@@ -649,6 +650,7 @@
       rasterScale: scale === 'original' ? scale : Number(scale), nativeImageMasks: $('native-image-masks').value === 'separate',
       preserveImageFilters: target !== 'psd' && $('preserve-image-filters').checked,
       preserveBackgroundBlur: target !== 'web' && target !== 'psd' && $('preserve-background-blur').checked,
+      preserveSkew: $('preserve-skew').checked,
       ignoreHidden: $('ignorehidden').checked, convertMasks: true,
       rasterize: {effects: $('raster-effects').checked, paints: $('raster-paints').checked, imageCrops: $('raster-image-crops').checked,
         masks: $('raster-masks').checked, booleans: $('raster-booleans').checked},
@@ -664,6 +666,7 @@
     var params = message.params || {}, settings = exportSettings(true);
     if (typeof params.preserveImageFilters === 'boolean') settings.preserveImageFilters = params.preserveImageFilters;
     if (typeof params.preserveBackgroundBlur === 'boolean') settings.preserveBackgroundBlur = params.preserveBackgroundBlur;
+    if (typeof params.preserveSkew === 'boolean') settings.preserveSkew = params.preserveSkew;
     if (params.textMode) {
       settings.outlineTexts = params.textMode === 'vector';
       settings.rasterTexts = params.textMode === 'png';
@@ -1060,6 +1063,7 @@
         aepPacket = {name: msg.name, frame: msg.frame, svg: msg.svg, nodes: msg.nodes, texts: msg.texts,
           effects: msg.effects, shift: msg.shift, containers: msg.containers, organize: msg.organize,
           preserveImageFilters: msg.preserveImageFilters === true, preserveBackgroundBlur: msg.preserveBackgroundBlur === true,
+          preserveSkew: msg.preserveSkew === true,
           imageCount: msg.imageCount || 0, images: []};
         if (!aepPacket.imageCount) finishAep();
         return;

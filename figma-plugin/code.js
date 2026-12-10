@@ -130,6 +130,7 @@ var _convertMasks = false;      // original-compatible default: masks stay ordin
 var _nativeImageMasks = false;
 var _preserveImageFilters = false;
 var _preserveBackgroundBlur = false;
+var _preserveSkew = false;
 var _editableBackdrops = {};
 var _directAep = false;
 var _webTarget = false;
@@ -726,6 +727,7 @@ function _canPlaceOriginalImage(n, paint) {
   var corners = [n.topLeftRadius, n.topRightRadius, n.bottomLeftRadius, n.bottomRightRadius];
   if (['RECTANGLE', 'ROUNDED_RECTANGLE', 'ELLIPSE', 'FRAME', 'COMPONENT', 'INSTANCE'].indexOf(n.type) < 0 ||
       paint.scaleMode === 'TILE' || paint.rotation || _imagePaintHasDegenerateTransform(n, paint) ||
+      (!_preserveSkew && _imagePaintHasSkew(n, paint)) ||
       n.cornerRadius === figma.mixed || corners.some(function (r) { return r !== corners[0]; }) ||
       (n.cornerSmoothing && (n.cornerRadius || corners[0])) ||
       (n.arcData && (n.arcData.innerRadius || Math.abs(n.arcData.endingAngle - n.arcData.startingAngle) < 2 * Math.PI - 1e-5)))
@@ -793,7 +795,7 @@ function _singleImageNeedsRaster(n, effects) {
     }
   } catch (e) { return false; }
   if (_maskByNode[n.id] || _usesIndependentMask(n)) return false;
-  if (image && crop) _requireRasterOption(n, 'imageCrops', '的自定义图片裁剪需要固定为 PNG');
+  if (image && crop && !skew) _requireRasterOption(n, 'imageCrops', '的自定义图片裁剪需要固定为 PNG');
   var effect = _rasterOptions.effects && effects.length;
   return image && (crop || skew || effect);
 }
@@ -824,7 +826,16 @@ function _collectRasterCandidates(root, organize, matchSourceRendering, mergedSc
     if (_rasterWhole(n) || _shouldRasterVectorShape(n) || (mergedScopes && mergedScopes[n.id])) {
       add(n); return;
     }
-    if (_rasterTexts && n.type === 'TEXT') { add(n); return; }
+    if (n.type === 'TEXT') {
+      var textM = _nodeMatrix(n);
+      if (textM && _matrixIsDegenerate(textM[0], textM[1], textM[2], textM[3])) {
+        throw _layerError(n, '文字「' + n.name + '」存在无效的零面积变形，无法导出');
+      }
+      if (_rasterTexts) { add(n); return; }
+      if (!_preserveSkew && !_vectorText(n) && (_nodeHasSkew(n) || _skewOf(n)) && !_maskSourceByNode[n.id]) {
+        add(n); return;
+      }
+    }
     if (n.type === 'TEXT' && n.hasMissingFont && !_vectorText(n)) throw _layerError(n, '文字「' + n.name + '」缺少字体');
     var paintLists = [n.fills || [], n.strokes || []], unsupportedPaint = [], adjustedImageFill = false, tiledFill = false, skewedImageFill = false;
     for (var pl = 0; pl < paintLists.length; pl++) if (paintLists[pl] !== figma.mixed) {
@@ -2211,6 +2222,7 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
   _nativeImageMasks = options.nativeImageMasks === true;
   _preserveImageFilters = options.preserveImageFilters === true;
   _preserveBackgroundBlur = options.preserveBackgroundBlur === true && !_webTarget;
+  _preserveSkew = options.preserveSkew === true;
   if (_preserveBackgroundBlur) useNodes = true;
   // Keep the legacy API argument as the default for callers without per-category settings.
   var rasterDefaults = rasterGroups !== false, rasterOptions = options.rasterize || {};
@@ -2325,7 +2337,7 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
     // In organize mode the group's blur and opacity stay ON THE GROUP (they become the precomp's),
     // so they must NOT be multiplied into the children as well — that would apply them twice.
     // A fully rasterized selection needs no SVG, including a directly selected text node.
-    if (_rasterWhole(node) || (_rasterTexts && node.type === 'TEXT')) useNodes = true;
+    if (_rasterWhole(node) || (node.type === 'TEXT' && (_rasterTexts || (!_preserveSkew && !_vectorText(node) && (_nodeHasSkew(node) || _skewOf(node)))))) useNodes = true;
     _zMap = buildZMap(node);
     if (node.isMask === true) throw _layerError(node, '蒙版「' + node.name + '」缺少作用内容，请选择其所在分组');
     buildImportMaps(node);
@@ -2625,6 +2637,7 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
                     shift: svgShift, nodes: nodeShapes, nodeOrigin: origin, bytes: svg.length,
                     containers: containers, organize: !!(organize || (containers && containers.length)), preserveImageFilters: _preserveImageFilters,
                     preserveBackgroundBlur: _preserveBackgroundBlur,
+                    preserveSkew: _preserveSkew,
                     imageCount: images.length, imageBatch: true,
                     vnStats: _vnStats, blendStats: blendBake.stats };
     if (options.skipReferences) {
@@ -2659,6 +2672,7 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
     _webTarget = false;
     _useOriginalImages = false;
     _preserveBackgroundBlur = false;
+    _preserveSkew = false;
     _editableBackdrops = {};
     _exporting = false;
     figma.ui.postMessage({ type: 'export-state', busy: false });
@@ -3243,7 +3257,7 @@ function _matteOf(n) {
 function _imagePaintMeta(n, f, rootId, organize, editable) {
   var b = n.absoluteBoundingBox;
   var mode = f.scaleMode || 'FILL';
-  var nodeMatrix = _nodeHasSkew(n) ? _nodeMatrix(n) : null;
+  var nodeMatrix = (_preserveSkew && _nodeHasSkew(n)) ? _nodeMatrix(n) : null;
   var imageMatrix = null;
   if (mode === 'CROP' && f.imageTransform && (_useOriginalImages || editable || _usesIndependentMask(n) || _isContainer(n))) {
     imageMatrix = _imageCropPlacement(n, f);
@@ -3807,7 +3821,7 @@ function collectTexts(root, rootBox, rootId, organize, vectorTexts) {
           var lw = (typeof n.width === 'number' && n.width > 0) ? n.width : b.width;
           var lh = (typeof n.height === 'number' && n.height > 0) ? n.height : b.height;
           var cx = x + b.width / 2, cy = y + b.height / 2;
-          var textNodeMatrix = _nodeHasSkew(n) ? _nodeMatrix(n) : null;
+          var textNodeMatrix = (_preserveSkew && _nodeHasSkew(n)) ? _nodeMatrix(n) : null;
           if (textNodeMatrix && _matrixIsDegenerate(textNodeMatrix[0], textNodeMatrix[1], textNodeMatrix[2], textNodeMatrix[3])) {
             throw new Error('存在无效的零面积变形，无法导出');
           }
@@ -3858,7 +3872,7 @@ function collectTexts(root, rootBox, rootId, organize, vectorTexts) {
                          _rendersMultiline(n, rSize);
             out.push({ _ownerId: n.id, _node: n, sourceId: _exportSourceIds[n.id] || n.id, runs: true, name: _stripStarPrefix(n.name) || 'Text', opacity: nodeOp, maskId: _maskByNode[n.id] || null, x: x, y: y, w: b.width, h: b.height, lw: lw, lh: lh, cx: cx, cy: cy, align: align, vAlign: vAlign, autoResize: autoResize, truncation: truncation, maxLines: maxLines, decoration: decoration, segs: runs,
                        path: _pathOf(n, rootId), z: _zOf(n), box: !!(rFixed && rWraps), hidden: _hid, blur: _blurOf(n), blend: n.blendMode || 'NORMAL',
-                       rotation: _rotOf(n), skewX: _skewOf(n), nodeMatrix: textNodeMatrix, stroke: _textStroke(n), fx: _textEffects(n), grad: _gradFill(n), ink: _inkBounds(n, rootBox),
+                       rotation: _rotOf(n), skewX: _preserveSkew ? _skewOf(n) : 0, nodeMatrix: textNodeMatrix, stroke: _textStroke(n), fx: _textEffects(n), grad: _gradFill(n), ink: _inkBounds(n, rootBox),
                        leading: _leading(n.lineHeight, rSize), paragraphSpacing: typeof n.paragraphSpacing === 'number' ? n.paragraphSpacing : null,
                        paragraphIndent: typeof n.paragraphIndent === 'number' ? n.paragraphIndent : null });
           } else {
@@ -3889,7 +3903,7 @@ function collectTexts(root, rootBox, rootId, organize, vectorTexts) {
               fontSize: fsz, family: fam2, style: sty2,
               color: cc.color, opacity: nodeOp, fillOpacity: cc.opacity, align: align, vAlign: vAlign, autoResize: autoResize, truncation: truncation, maxLines: maxLines, decoration: dec2, box: !!isBox, hidden: _hid, blur: _blurOf(n),
               blend: n.blendMode || 'NORMAL',
-              tracking: _tracking(ls, fsz), rotation: _rotOf(n), skewX: _skewOf(n), nodeMatrix: textNodeMatrix, stroke: _textStroke(n), fx: _textEffects(n), grad: _gradFill(n), ink: _inkBounds(n, rootBox),
+              tracking: _tracking(ls, fsz), rotation: _rotOf(n), skewX: _preserveSkew ? _skewOf(n) : 0, nodeMatrix: textNodeMatrix, stroke: _textStroke(n), fx: _textEffects(n), grad: _gradFill(n), ink: _inkBounds(n, rootBox),
               leading: _leading(n.lineHeight, fsz), paragraphSpacing: typeof n.paragraphSpacing === 'number' ? n.paragraphSpacing : null,
               paragraphIndent: typeof n.paragraphIndent === 'number' ? n.paragraphIndent : null
             });

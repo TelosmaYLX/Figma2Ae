@@ -41,6 +41,7 @@ function printHelp() {
     '  --merged-image-masks     图片蒙版改为合并导出（默认独立轨道遮罩）',
     '  --preserve-image-filters 保留可编辑图片调色参数',
     '  --preserve-background-blur 保留背景模糊调整图层',
+    '  --preserve-skew          保留斜切变换（空对象或智能对象）',
     '  --raster-all-groups      所有分组转为图片',
     '  --raster-instances       所有组件实例转为图片',
     '  --no-reference           不渲染原图对照层',
@@ -71,6 +72,7 @@ function parseArgs(argv) {
     nativeImageMasks: true,
     preserveImageFilters: false,
     preserveBackgroundBlur: false,
+    preserveSkew: false,
     rasterAllGroups: false,
     rasterInstances: false,
     skipReferences: false,
@@ -109,6 +111,7 @@ function parseArgs(argv) {
     else if (arg === '--merged-image-masks') opts.nativeImageMasks = false;
     else if (arg === '--preserve-image-filters') opts.preserveImageFilters = true;
     else if (arg === '--preserve-background-blur') opts.preserveBackgroundBlur = true;
+    else if (arg === '--preserve-skew') opts.preserveSkew = true;
     else if (arg === '--raster-all-groups') opts.rasterAllGroups = true;
     else if (arg === '--raster-instances') opts.rasterInstances = true;
     else if (arg === '--no-reference') opts.skipReferences = true;
@@ -235,6 +238,7 @@ async function runExport(opts, deps = {}) {
     nativeImageMasks: opts.nativeImageMasks,
     preserveImageFilters: targetKind !== 'psd' && opts.preserveImageFilters,
     preserveBackgroundBlur: targetKind !== 'web' && targetKind !== 'psd' && opts.preserveBackgroundBlur,
+    preserveSkew: opts.preserveSkew,
     rasterScale: opts.rasterScale,
     rasterize: { effects: true, paints: true, imageCrops: true, masks: true, booleans: true },
     mergeBlends: opts.mergeBlends,

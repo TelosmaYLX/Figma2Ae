@@ -193,9 +193,35 @@ async function check() {
     return rect;
   };
   for (const target of ['ae', 'aep', 'psd', 'web']) {
+    // Default (preserveSkew omitted / false): all skewed images flatten to raster PNGs without nodeMatrix/imageMatrix.
+    for (const rasterScale of [1, 'original']) {
+      const flatResult = await skewedHarness.run(true, true, true, false, {
+        ...settings, target, rasterScale, skipReferences: true, deferHashImages: true,
+      });
+      const flatDeferred = skewedHarness.messages.filter(m => m.type === 'image-deferred').map(m => m.meta);
+      assert.equal(flatDeferred.length, 0, `${target} @ ${rasterScale}: preserveSkew=false must not defer skewed original bytes`);
+      const byFlatId = id => flatResult.images.find(im => im.sourceId === id);
+      for (const layer of [skewFill, skewMarkedOriginal, skewCrop, skewMasked, skewFrame, skewPolygon]) {
+        const im = byFlatId(layer.id);
+        assert.ok(im, `${target} @ ${rasterScale} (flat): missing image for ${layer.name}`);
+        assert.equal(im.rasterScale, 1, `${layer.name} must rasterize flat when preserveSkew is false`);
+        assert.equal(im.nodeMatrix, null, `${layer.name} must omit nodeMatrix when preserveSkew is false`);
+        assert.equal(im.imageMatrix, null, `${layer.name} must omit imageMatrix when preserveSkew is false`);
+      }
+      const flatMaskedOut = byFlatId(skewMasked.id);
+      const flatMaskNode = flatResult.ship.nodes.find(n => n.sourceId === skewMask.id);
+      assert.ok(flatMaskedOut.maskId && flatMaskNode && flatMaskedOut.maskId === flatMaskNode.maskSource,
+        'Flattened skewed image inside independent mask still preserves its vector mask');
+      assert.ok(flatResult.ship.texts.some(t => t.sourceId === skewChildText.id),
+        'Flattened skewed container image fill keeps unskewed child text editable');
+      assert.ok(flatResult.ship.nodes.some(n => n.sourceId === skewFrame.id && n.strokes.length === 1),
+        'Flattened skewed container keeps its own vector stroke alongside the rasterized fill');
+    }
+
+    // Opt-in preserveSkew: true preserves raw original bytes & exact nodeMatrix/imageMatrix on primitives.
     for (const rasterScale of [1, 'original']) {
       const result = await skewedHarness.run(true, true, true, false, {
-        ...settings, target, rasterScale, skipReferences: true, deferHashImages: true,
+        ...settings, target, rasterScale, preserveSkew: true, skipReferences: true, deferHashImages: true,
       });
       const deferred = skewedHarness.messages.filter(m => m.type === 'image-deferred').map(m => m.meta);
       const allImages = [...result.images, ...deferred];

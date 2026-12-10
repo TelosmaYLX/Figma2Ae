@@ -743,11 +743,12 @@ async function check() {
     };
   };
 
-  // 1) Original mode with imageCrops disabled: all 10 skewed image primitives + skewed editable texts export cleanly
+  // 1) With preserveSkew: true in original mode (imageCrops disabled): all 10 skewed image primitives + skewed editable texts export cleanly
   const resOrig = await h.run(true, true, true, false, {
-    target: 'aep', rasterScale: 'original', nativeImageMasks: true, skipReferences: true,
+    target: 'aep', rasterScale: 'original', nativeImageMasks: true, preserveSkew: true, skipReferences: true,
     rasterize: {effects: false, paints: false, imageCrops: false, masks: false, booleans: false},
   });
+  assert.equal(resOrig.ship.preserveSkew, true);
   const packetOrig = addLegacySkewXText(assemblePacket(h, resOrig.ship));
   assert.equal(packetOrig.images.length, 10);
   assert.ok(packetOrig.images.every(im => im.rasterScale === null && im.originalImage === true));
@@ -764,11 +765,11 @@ async function check() {
     assertClose(collected.nodeMatrix[5], tn.absoluteTransform[1][2] - 10, 1e-4, `${tn.name} rebased ty`);
   }
 
-  // 2) Default 1x PSD export (NOT 'original'): skewed images AND skewed texts MUST become editable Smart Objects in PSD
+  // 2) Default 1x PSD export with preserveSkew: true (NOT 'original'): skewed images AND skewed texts MUST become editable Smart Objects in PSD
   const textPreviewPng = png(48, 24);
   skewPlainText.exportAsync = async opts => opts.format === 'PNG' ? textPreviewPng : Buffer.from('<svg/>');
   const res1x = await h.run(true, true, true, false, {
-    target: 'psd', rasterScale: 1, nativeImageMasks: true, skipReferences: true,
+    target: 'psd', rasterScale: 1, nativeImageMasks: true, preserveSkew: true, skipReferences: true,
     rasterize: {effects: false, paints: false, imageCrops: true, masks: false, booleans: false},
   });
   const packet1x = addLegacySkewXText(assemblePacket(h, res1x.ship));
@@ -779,9 +780,9 @@ async function check() {
   assert.equal(skewed1x.images.length, 9, '1x PSD keeps 9 unbaked skewed images (all node-skew + masked crop)');
   assert.ok(skewed1x.images.every(im => !im.originalImage), '1x mode does not set originalImage flag');
 
-  // 2b) Default precompLayers: true must NOT double-nest standalone skewed images or skewed texts
+  // 2b) Default precompLayers: true with preserveSkew: true must NOT double-nest standalone skewed images or skewed texts
   const resSingle = await h.run(true, true, true, false, {
-    target: 'aep', rasterScale: 'original', nativeImageMasks: true, precompLayers: true, skipReferences: true,
+    target: 'aep', rasterScale: 'original', nativeImageMasks: true, precompLayers: true, preserveSkew: true, skipReferences: true,
     rasterize: {effects: false, paints: false, imageCrops: false, masks: false, booleans: false},
   });
   const packetSingle = assemblePacket(h, resSingle.ship);
@@ -793,6 +794,70 @@ async function check() {
   assert.equal(textSingle.singleLayer, true, 'precompLayers: true marks skewed text as its own singleLayer precomp');
   assert.ok(!packetSingle.containers.some(c => c.singleLayer && c.name === 'Skew plain text'),
     'precompLayers: true must not create a duplicate outer singleLayer container for a skewed text');
+
+  // 2c) Default preserveSkew: false (unchecked): ALL skewed images and skewed editable texts rasterize flat
+  //     (no skew Nulls in AE/AEP, no Smart Objects in PSD), while unskewed editable text & independent masks remain intact.
+  const flatPng = png(64, 40);
+  const flatScene = buildSkewScene();
+  const flatH = harness(flatScene.root);
+  flatH.figma.getImageByHash = h.figma.getImageByHash;
+  flatH.figma.createRectangle = () => {
+    const r = skewedNode('RECTANGLE', 'TempRect', [[1, 0, 0], [0, 1, 0]], 10, 10, {});
+    r.resizeWithoutConstraints = (w, h) => { r.width = w; r.height = h; };
+    Object.defineProperty(r, 'relativeTransform', {
+      set(m) {
+        r.absoluteTransform = m;
+        const box = boxFromTransform(m, r.width, r.height);
+        r.absoluteBoundingBox = box;
+        r.absoluteRenderBounds = box;
+      },
+      get() { return r.absoluteTransform; },
+    });
+    r.exportAsync = async () => flatPng;
+    r.remove = () => { r.removed = true; };
+    return r;
+  };
+  (function patchExport(n) {
+    n.exportAsync = async opts => opts.format === 'PNG' ? flatPng : Buffer.from('<svg/>');
+    if (n.children) n.children.forEach(patchExport);
+  })(flatScene.root);
+  const resFlat = await flatH.run(true, true, true, false, {
+    target: 'aep', rasterScale: 'original', nativeImageMasks: true, skipReferences: true,
+    rasterize: {effects: false, paints: false, imageCrops: false, masks: false, booleans: false},
+  });
+  assert.equal(resFlat.ship.preserveSkew, false, 'preserveSkew defaults to false');
+  const packetFlat = assemblePacket(flatH, resFlat.ship);
+  assert.equal(packetFlat.images.length, 14, '10 skewed images + 4 skewed editable texts are all flattened to raster PNGs');
+  for (const im of packetFlat.images) {
+    assert.equal(im.rasterScale, 1, `${im.name} must be rasterized flat when preserveSkew is off`);
+    assert.equal(im.nodeMatrix, null, `${im.name} must not emit nodeMatrix when preserveSkew is off`);
+    assert.equal(im.imageMatrix, null, `${im.name} must not emit imageMatrix when preserveSkew is off`);
+  }
+  const flatMasked = packetFlat.images.find(im => im.sourceId === flatScene.maskedSkew.id);
+  assert.ok(flatMasked && flatMasked.maskId, 'Flattened skewed image inside independent mask still preserves its vector mask');
+  assert.equal(packetFlat.texts.length, 1, 'Only unskewed editable text stays in texts when preserveSkew is off');
+  assert.equal(packetFlat.texts[0].name, 'Editable label');
+  assert.ok(packetFlat.nodes.some(n => n.sourceId === flatScene.frameBg.id && n.strokes.length === 1),
+    'Skewed container still keeps its vector stroke when image fill is flattened');
+
+  // Vector text mode (outlineTexts: true) keeps skewed text as vector paths even when preserveSkew is false
+  const flatVecScene = buildSkewScene();
+  const flatVecH = harness(flatVecScene.root);
+  flatVecH.figma.getImageByHash = h.figma.getImageByHash;
+  flatVecH.figma.createRectangle = flatH.figma.createRectangle;
+  (function patchVecExport(n) {
+    n.exportAsync = async opts => opts.format === 'PNG' ? flatPng : Buffer.from('<svg/>');
+    if (n.type === 'TEXT') n.fillGeometry = [{data: 'M0 0H20V10H0Z', windingRule: 'NONZERO'}];
+    if (n.children) n.children.forEach(patchVecExport);
+  })(flatVecScene.root);
+  const resFlatVec = await flatVecH.run(true, true, true, false, {
+    target: 'aep', outlineTexts: true, rasterScale: 1, nativeImageMasks: true, skipReferences: true,
+  });
+  const packetFlatVec = assemblePacket(flatVecH, resFlatVec.ship);
+  assert.equal(packetFlatVec.texts.length, 0, 'Vector text mode emits no text layers');
+  assert.equal(packetFlatVec.images.length, 10, 'Vector skewed texts stay vector shapes instead of rasterizing');
+  assert.ok(packetFlatVec.nodes.some(n => n.sourceId === flatVecScene.skewPlainText.id),
+    'Skewed vector text remains in shape nodes when preserveSkew is off');
 
   // 3) Degenerate (zero-area) skewed image & text matrices must be rejected with exact source nodeId
   const badImg = skewedNode('RECTANGLE', 'Degenerate img', [[1, 1, 0], [1, 1, 0]], 100, 60, {
@@ -838,10 +903,39 @@ print(json.dumps(res))
     await verifyPsd(packetOrig, bytesBySize, 'original');
     await verifyPsd(skewed1x, bytesBySize, '1x');
     await verifyWeb(packetOrig, tempDir);
+
+    // 5) Verify flattened (preserveSkew: false) packet produces ZERO skew Nulls in AEP and ZERO Smart Objects in PSD
+    const flatAepDir = path.join(tempDir, 'aep-flat');
+    const flatAepRes = await exportAep({...packetFlat, aeVersion: '26.0'}, flatAepDir);
+    assert.equal(flatAepRes.warnings.length, 0, JSON.stringify(flatAepRes.warnings));
+    const {stdout: flatOut} = await run(py, ['-c', `
+import json, sys, py_aep
+p = py_aep.parse(sys.argv[1]).project
+nulls = [l.name for c in p.compositions for l in c.layers if getattr(l, 'null_layer', False) or l.name.endswith(' 倾斜')]
+parents = [l.parent.name for c in p.compositions for l in c.layers if l.parent is not None]
+print(json.dumps({'nulls': nulls, 'parents': parents}))
+`, flatAepRes.project], {env: {...process.env, PYTHONUTF8: '1'}});
+    const flatReport = JSON.parse(flatOut);
+    assert.deepEqual(flatReport.nulls, [], 'Flattened AEP must create zero skew Null layers');
+    assert.deepEqual(flatReport.parents, [], 'Flattened AEP must have zero skew parent links');
+
+    const {buffer: flatPsdBuf} = await buildPsdBuffer(packetFlat);
+    const flatPsd = readPsd(new Uint8Array(flatPsdBuf), {useImageData: true, skipCompositeImageData: true, skipThumbnail: true});
+    const flatPsdLayers = [];
+    (function walkPsd(children) {
+      for (const ch of children || []) {
+        flatPsdLayers.push(ch);
+        if (ch.children) walkPsd(ch.children);
+      }
+    })(flatPsd.children);
+    assert.equal(flatPsdLayers.filter(l => l.placedLayer).length, 0, 'Flattened PSD must create zero Smart Objects');
+    assert.equal((flatPsd.linkedFiles || []).length, 0, 'Flattened PSD must embed zero linked Smart Object files');
+    assert.ok(flatPsdLayers.some(l => l.name === 'Editable label' && l.text && !l.placedLayer),
+      'Flattened PSD keeps unskewed text as a live Type Layer');
   } finally {
     await fs.rm(tempDir, {recursive: true, force: true});
   }
-  console.log('PASS: upright precomp + outer Null parent skew for editable images & texts, embedded .psb text Smart Objects & image Smart Objects in PSD, integer-rounding mask elimination, organize() safety, and Web export verified');
+  console.log('PASS: preserveSkew opt-in (upright precomp + outer Null parent, PSD Smart Objects, Web matrix) and default flat rasterization (zero skew Nulls / zero Smart Objects) verified');
 }
 
 check().catch(error => { console.error(error); process.exitCode = 1; });
