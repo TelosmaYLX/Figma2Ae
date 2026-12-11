@@ -41,7 +41,7 @@ async function removeLayer(layer) {
   if (result._obj === 'error') throw new Error(result.message);
 }
 
-async function stage(current, file, layered, readGroupMasks) {
+async function stage(current, file, layered, readGroupMasks, convertShapes) {
   let groupMaskTag = '';
   await core.executeAsModal(async () => {
     const tree = selectionTree(await readLayerTree(current.document), current.ids);
@@ -52,7 +52,7 @@ async function stage(current, file, layered, readGroupMasks) {
         remove: removeLayer,
       });
       if (layered) {
-        await prepareVectorLayers(copy);
+        await prepareVectorLayers(copy, !!convertShapes);
         groupMaskTag = await stageGroupMasks(copy, removeLayer, readGroupMasks);
       }
       const [save] = await action.batchPlay([{

@@ -25,29 +25,73 @@ async function bakeFillOpacity(document, layer) {
   return baked;
 }
 
-async function prepareVectorLayers(document) {
+const validCompoundOps = new Set(['add', 'subtract', 'interfaceIconFrameDimmed', 'xor']);
+
+function canConvertCompound(layer, desc, path, clippedAbove) {
+  if (layer.kind !== LayerKind.SOLIDFILL || clippedAbove || desc.group) return false;
+  if (desc.hasUserMask || desc.layerEffects || (desc.vectorMaskFeather > 0) ||
+      (desc.vectorMaskDensity != null && desc.vectorMaskDensity !== 255)) return false;
+  const stroke = desc.AGMStrokeStyleInfo;
+  const fillEnabled = !stroke || stroke.fillEnabled !== false;
+  const strokeEnabled = Boolean(stroke && stroke.strokeEnabled);
+  if (!fillEnabled && !strokeEnabled) return false;
+  if (strokeEnabled) {
+    if (stroke.strokeStyleContent?._obj !== 'solidColorLayer') return false;
+    if (stroke.strokeStyleLineDashSet?.length) return false;
+    if (stroke.strokeStyleBlendMode?._value !== 'normal') return false;
+    const width = stroke.strokeStyleLineWidth;
+    if (!width || (width._unit !== 'pixelsUnit' && width._unit !== 'pointsUnit') || !(width._value > 0)) return false;
+  }
+  const components = path.pathContents?.pathComponents;
+  if (!components || !components.length) return false;
+  for (let i = 0; i < components.length; i++) {
+    const component = components[i];
+    const op = component.shapeOperation?._value;
+    if (op && !validCompoundOps.has(op)) return false;
+    if (i === 0 && op && op !== 'add' && op !== 'xor') return false;
+    const list = component.subpathListKey;
+    if (!list || !list.length) return false;
+    if (components.length > 1 && list.length > 1 && component.windingFill === true) return false;
+    for (const sub of list) {
+      if (!sub || !sub.closedSubpath || !sub.points || sub.points.length < 2) return false;
+    }
+  }
+  return true;
+}
+
+async function prepareVectorLayers(document, convertShapes) {
   const candidates = [];
   function collect(layers) {
-    for (const layer of Array.from(layers)) {
+    const list = Array.from(layers);
+    for (let i = 0; i < list.length; i++) {
+      const layer = list[i];
       if (!layer.visible) continue;
       if (layer.kind === LayerKind.GROUP) collect(layer.layers);
-      else if (shapeKinds.has(layer.kind)) candidates.push(layer);
+      else if (shapeKinds.has(layer.kind)) {
+        candidates.push({layer, clippedAbove: Boolean(i > 0 && list[i - 1].isClippingMask)});
+      }
     }
   }
   collect(document.layers);
   if (!candidates.length) return;
-  const descriptors = await play(candidates.map(layer => ({_obj: 'get', _target: [layerRef(layer)]})));
-  const shapes = candidates.filter((layer, i) => descriptors[i].hasVectorMask && descriptors[i].vectorMaskEnabled !== false);
+  const descriptors = await play(candidates.map(item => ({_obj: 'get', _target: [layerRef(item.layer)]})));
+  const shapes = [];
+  for (let i = 0; i < candidates.length; i++) {
+    if (descriptors[i].hasVectorMask && descriptors[i].vectorMaskEnabled !== false) {
+      shapes.push({...candidates[i], desc: descriptors[i]});
+    }
+  }
   if (!shapes.length) return;
-  const paths = await play(shapes.map(layer => ({
-    _obj: 'get', _target: [{_ref: 'path', _enum: 'path', _value: 'vectorMask'}, layerRef(layer)],
+  const paths = await play(shapes.map(item => ({
+    _obj: 'get', _target: [{_ref: 'path', _enum: 'path', _value: 'vectorMask'}, layerRef(item.layer)],
   })));
   for (let i = 0; i < shapes.length; i++) {
-    let layer = shapes[i];
+    let layer = shapes[i].layer;
     const changedFill = layer.fillOpacity !== 100;
     // After Effects treats the remaining contours in a Photoshop path component as holes.
     const compound = paths[i].pathContents?.pathComponents?.some(component => component.subpathListKey?.length > 1);
     if (!changedFill && !compound) continue;
+    if (!changedFill && convertShapes && canConvertCompound(layer, shapes[i].desc, paths[i], shapes[i].clippedAbove)) continue;
     if (changedFill && separateFillModes.has(layer.blendMode)) continue;
     const locked = layer.allLocked;
     if (locked) layer.allLocked = false;

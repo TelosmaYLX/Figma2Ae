@@ -5,8 +5,10 @@ var F2APhotoshopShapes = (function () {
         if (!(source instanceof FootageItem) || original.locked || original.parent ||
             original.hasTrackMatte || original.isTrackMatte) return false;
         var style = node.shape;
-        var verts = style.subpaths[0].verts;
-        for (var i = 0; i < verts.length; i++) verts[i] = [verts[i][0] - position[0], verts[i][1] - position[1]];
+        for (var s = 0; s < style.subpaths.length; s++) {
+            var verts = style.subpaths[s].verts;
+            for (var i = 0; i < verts.length; i++) verts[i] = [verts[i][0] - position[0], verts[i][1] - position[1]];
+        }
         var originalOpacity = original.property('ADBE Transform Group').property('ADBE Opacity').value;
         var shape = comp.layers.addShape();
         try {

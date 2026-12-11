@@ -713,6 +713,43 @@ var AEShapeBuilder = (function () {
         }
       } catch (ep) { _diag.push("prim:" + ep); }   // fall through to paths
     }
+    if (sdata.pathOps && sdata.pathOps.length) {
+      var inserted = [];
+      for (var oi = 0; oi < sdata.pathOps.length; oi++) {
+        var step = sdata.pathOps[oi];
+        for (var ii = 0; ii < step.items.length; ii++) {
+          var indices = step.items[ii];
+          if (indices.length === 1) {
+            try {
+              var pp1 = contents.addProperty("ADBE Vector Shape - Group");
+              pp1.property("ADBE Vector Shape").setValue(toShape(sdata.subpaths[indices[0]]));
+              inserted.push(pp1);
+            } catch (epath1) { _diag.push("pathOp" + oi + ":" + epath1); }
+          } else {
+            var subGroup = contents.addProperty("ADBE Vector Group");
+            var subContents = subGroup.property("ADBE Vectors Group");
+            for (var si = 0; si < indices.length; si++) {
+              try {
+                var subPath = subContents.addProperty("ADBE Vector Shape - Group");
+                subPath.property("ADBE Vector Shape").setValue(toShape(sdata.subpaths[indices[si]]));
+              } catch (esub) { _diag.push("subpath" + oi + ":" + esub); }
+            }
+            var subMerge = subContents.addProperty("ADBE Vector Filter - Merge");
+            subMerge.property("ADBE Vector Merge Type").setValue(5);
+            inserted.push(subGroup);
+          }
+        }
+        var merge = contents.addProperty("ADBE Vector Filter - Merge");
+        merge.property("ADBE Vector Merge Type").setValue(step.mode);
+        inserted.push(merge);
+      }
+      if (toFront) {
+        for (var mi = inserted.length - 1; mi >= 0; mi--) {
+          try { inserted[mi].moveTo(1); } catch (emf) {}
+        }
+      }
+      return false;
+    }
     for (var i = 0; i < sdata.subpaths.length; i++) {
       try {
         var pp = contents.addProperty("ADBE Vector Shape - Group");

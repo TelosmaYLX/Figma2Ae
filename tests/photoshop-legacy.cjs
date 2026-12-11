@@ -45,10 +45,11 @@ function classicPanel(scratch, source) {
       if (linkedFile) assert.strictEqual(linkedFile, source);
       return tree;
     },
-    stage(id, flags, file, layered) {
+    stage(id, flags, file, layered, canReadMasks, convertShapes) {
       assert.strictEqual(id, selected.documentId);
       assert.strictEqual(flags[0].selected, true);
       assert.strictEqual(layered, true);
+      assert.strictEqual(convertShapes, true);
       fs.copyFileSync(source, file);
       return true;
     },
@@ -318,7 +319,7 @@ async function run() {
     assert.strictEqual(jobs[0].selection[0].selected, true);
     assert.strictEqual(jobs[0].compId, 7);
     temporary = await (await panel.storage.localFileSystem.getTemporaryFolder()).createFile('selection.psd');
-    await panel.stage(state, temporary, true, target.canReadGroupMasks);
+    await panel.stage(state, temporary, true, target.canReadGroupMasks, true);
     const stagedQuery = query + '&convertShapes=1&expandSmartObjects=1&sourceDocument=' + encodeURIComponent(panel.localDocumentPath(state));
     const staged = await request('/import-staged' + stagedQuery,
       JSON.stringify({file: temporary.nativePath}), 'application/json');

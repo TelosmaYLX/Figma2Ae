@@ -9,6 +9,7 @@ const vm = require('node:vm');
 const {once} = require('node:events');
 const {create} = require('../client/photoshopBridge.js');
 const psdLayout = require('../client/photoshopLayout.js');
+const {readShapes} = require('../client/photoshopShapes.js');
 const {start} = require('../client/mkBridgeServer.js');
 const {writePsd} = require('../scripts/psd/ag-psd.cjs');
 const {selectionTree, linkedSelection, isolateCopy} = require('../photoshop/uxp/selection.js');
@@ -1044,6 +1045,43 @@ async function checkVectorPreparation() {
   assert.equal(baked.opacity, 40);
   assert.equal(baked.blendMode, 'multiply');
   assert.equal(label.allLocked, true);
+
+  // With convertShapes enabled, convertible compound solid shapes keep their vector mask.
+  const keepChanges = [];
+  const makeCompound = (id, name, extra) => ({
+    id, name, kind: 'solid', visible: true, fillOpacity: 100, opacity: 100, blendMode: 'normal',
+    async rasterize(type) { keepChanges.push([name, type]); },
+    ...extra,
+  });
+  const convertible = makeCompound(11, 'Convertible compound');
+  const styled = makeCompound(12, 'Styled compound');
+  const grad = makeCompound(13, 'Gradient compound', {kind: 'gradient'});
+  const clipper = {id: 14, name: 'Clipped', kind: 'pixel', visible: true, isClippingMask: true};
+  const clipBase = makeCompound(15, 'Clip base');
+  const keepDoc = {layers: [convertible, styled, grad, clipper, clipBase]};
+  const closedSub = {closedSubpath: true, points: [{}, {}, {}]};
+  const keepPs = {
+    constants: photoshop.constants,
+    action: {async batchPlay(batch) {
+      return batch.map(command => {
+        if (command._obj === 'get' && command._target[0]._ref === 'layer') {
+          const id = command._target[0]._id;
+          return {hasVectorMask: true, vectorMaskEnabled: true, layerEffects: id === styled.id ? {} : undefined};
+        }
+        return {pathContents: {pathComponents: [{shapeOperation: {_value: 'add'}, subpathListKey: [closedSub, closedSub]}]}};
+      });
+    }},
+  };
+  const keepActions = await loadUxpModule('layerActions.js', {photoshop: keepPs});
+  const {prepareVectorLayers: prepareWithShapes} = await loadUxpModule('vectorLayers.js', {
+    photoshop: keepPs, './layerActions.js': keepActions,
+  });
+  await prepareWithShapes(keepDoc, true);
+  assert.deepEqual(keepChanges, [
+    ['Styled compound', 'shape'],
+    ['Gradient compound', 'shape'],
+    ['Clip base', 'shape'],
+  ]);
 }
 
 async function checkCoveringGroupClip() {
@@ -1103,13 +1141,287 @@ async function checkStagedMaskTag() {
     './selection.js': {selectionTree, isolateCopy},
     './blendNames.js': blendNames,
     './layerActions.js': {readLayerTree: async doc => doc},
-    './vectorLayers.js': {async prepareVectorLayers(doc) { assert.equal(doc, copy); prepare.push('vectors'); }},
+    './vectorLayers.js': {async prepareVectorLayers(doc, asShapes) { assert.equal(doc, copy); prepare.push(['vectors', asShapes]); }},
     './groupMasks.js': {async stageGroupMasks() { prepare.push('masks'); return groupMaskTag; }},
   };
   const {stage} = await loadUxpModule('transfer.js', modules);
-  assert.equal(await stage({document, ids: [1]}, file, true), groupMaskTag);
-  assert.deepEqual(prepare, ['vectors', 'masks']);
+  assert.equal(await stage({document, ids: [1]}, file, true, false, true), groupMaskTag);
+  assert.deepEqual(prepare, [['vectors', true], 'masks']);
   assert.equal(closed, true);
+}
+
+async function checkCompoundShapes() {
+  const rect = (x1, y1, x2, y2) => [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]
+    .map(([x, y]) => ({linked: true, points: [x, y, x, y, x, y]}));
+  const white = {type: 'color', color: {r: 255, g: 255, b: 255}};
+  const blueStroke = (align = 'center') => ({
+    strokeEnabled: true, fillEnabled: true, lineWidth: {units: 'Pixels', value: 4}, resolution: 72,
+    lineAlignment: align, lineJoinType: 'round', content: {type: 'color', color: {r: 0, g: 0, b: 255}},
+  });
+  const psd = Buffer.from(writePsd({
+    width: 200, height: 200,
+    children: [
+      // Mixed boolean operations: combine - subtract - subtract + combine + combine
+      {
+        name: 'Piggy', left: 10, top: 10, right: 190, bottom: 190, vectorFill: white,
+        vectorMask: {paths: [
+          {operation: 'combine', fillRule: 'even-odd', knots: rect(20, 60, 180, 180)},
+          {operation: 'subtract', fillRule: 'even-odd', knots: rect(50, 80, 80, 140)},
+          {operation: 'subtract', fillRule: 'even-odd', knots: rect(120, 80, 150, 140)},
+          {operation: 'combine', fillRule: 'even-odd', knots: rect(10, 10, 50, 50)},
+          {operation: 'combine', fillRule: 'even-odd', knots: rect(150, 10, 190, 50)},
+        ]},
+      },
+      // All 4 operations with a multi-subpath even-odd component
+      {
+        name: 'AllOps', left: 0, top: 0, right: 200, bottom: 200, vectorFill: white,
+        vectorMask: {paths: [
+          {operation: 'combine', fillRule: 'even-odd', knots: rect(10, 10, 190, 190)},
+          {operation: 'subtract', fillRule: 'even-odd', knots: rect(40, 40, 160, 160)},
+          {fillRule: 'even-odd', knots: rect(70, 70, 130, 130)},
+          {operation: 'intersect', fillRule: 'even-odd', knots: rect(20, 20, 180, 180)},
+          {operation: 'exclude', fillRule: 'even-odd', knots: rect(90, 90, 110, 110)},
+        ]},
+      },
+      // Single component with multiple subpaths (no stroke -> native fillRule, no Merge Paths)
+      {
+        name: 'DonutPlain', left: 20, top: 20, right: 180, bottom: 180, vectorFill: white,
+        vectorMask: {paths: [
+          {operation: 'combine', fillRule: 'even-odd', knots: rect(20, 20, 180, 180)},
+          {fillRule: 'even-odd', knots: rect(60, 60, 140, 140)},
+        ]},
+      },
+      // Single even-odd multi-subpath component with INSIDE stroke -> normalizes via Exclude Merge Paths
+      {
+        name: 'DonutInsideStroke', left: 20, top: 20, right: 180, bottom: 180, vectorFill: white,
+        vectorStroke: blueStroke('inside'),
+        vectorMask: {paths: [
+          {operation: 'combine', fillRule: 'even-odd', knots: rect(20, 20, 180, 180)},
+          {fillRule: 'even-odd', knots: rect(60, 60, 140, 140)},
+        ]},
+      },
+      // Multi-component where a component has >1 subpaths with non-zero fillRule -> rejected safely
+      {
+        name: 'NonZeroMultiComp', left: 0, top: 0, right: 100, bottom: 100, vectorFill: white,
+        vectorMask: {paths: [
+          {operation: 'combine', fillRule: 'non-zero', knots: rect(0, 0, 100, 100)},
+          {fillRule: 'non-zero', knots: rect(20, 20, 80, 80)},
+          {operation: 'subtract', fillRule: 'non-zero', knots: rect(30, 30, 70, 70)},
+        ]},
+      },
+      // First path subtract -> rejected safely
+      {
+        name: 'LeadSubtract', left: 0, top: 0, right: 100, bottom: 100, vectorFill: white,
+        vectorMask: {paths: [
+          {operation: 'subtract', fillRule: 'even-odd', knots: rect(10, 10, 90, 90)},
+        ]},
+      },
+      // Multi open paths stroke-only combine -> allowed without pathOps
+      {
+        name: 'OpenLines', left: 10, top: 10, right: 90, bottom: 90,
+        vectorStroke: {...blueStroke('center'), fillEnabled: false},
+        vectorMask: {paths: [
+          {open: true, operation: 'combine', fillRule: 'even-odd', knots: rect(10, 10, 50, 10).slice(0, 2)},
+          {open: true, operation: 'combine', fillRule: 'even-odd', knots: rect(10, 50, 90, 50).slice(0, 2)},
+        ]},
+      },
+      // Multi open paths with fill -> rejected safely
+      {
+        name: 'OpenFilled', left: 10, top: 10, right: 90, bottom: 90, vectorFill: white,
+        vectorMask: {paths: [
+          {open: true, operation: 'combine', fillRule: 'even-odd', knots: rect(10, 10, 50, 10).slice(0, 2)},
+          {open: true, operation: 'combine', fillRule: 'even-odd', knots: rect(10, 50, 90, 50).slice(0, 2)},
+        ]},
+      },
+    ],
+  }));
+
+  const data = readShapes(psd);
+  assert.ok(data);
+  const byName = name => data.layers.find(layer => layer.name === name);
+
+  const piggy = byName('Piggy');
+  assert.equal(piggy.shape.subpaths.length, 5);
+  assert.deepEqual(piggy.shape.pathOps, [
+    {mode: 3, items: [[0], [1], [2]]},
+    {mode: 2, items: [[3], [4]]},
+  ]);
+
+  const allOps = byName('AllOps');
+  assert.equal(allOps.shape.subpaths.length, 5);
+  assert.deepEqual(allOps.shape.pathOps, [
+    {mode: 3, items: [[0], [1, 2]]},
+    {mode: 4, items: [[3]]},
+    {mode: 5, items: [[4]]},
+  ]);
+
+  const donutPlain = byName('DonutPlain');
+  assert.equal(donutPlain.shape.subpaths.length, 2);
+  assert.equal(donutPlain.shape.pathOps, undefined);
+
+  const donutStroke = byName('DonutInsideStroke');
+  assert.equal(donutStroke.shape.subpaths.length, 2);
+  assert.deepEqual(donutStroke.shape.pathOps, [{mode: 5, items: [[0], [1]]}]);
+
+  assert.equal(byName('NonZeroMultiComp').shape, undefined);
+  assert.equal(byName('LeadSubtract').shape, undefined);
+  assert.equal(byName('OpenFilled').shape, undefined);
+
+  const openLines = byName('OpenLines');
+  assert.equal(openLines.shape.subpaths.length, 2);
+  assert.equal(openLines.shape.pathOps, undefined);
+  assert.equal(openLines.shape.strokeAlign, 'CENTER');
+
+  // Verify host/photoshop/shapes.jsx + host/figma/aeShapeBuilder.jsx build Merge Paths and offset all subpaths.
+  const builderSource = await fs.readFile(path.resolve(__dirname, '../host/figma/aeShapeBuilder.jsx'), 'utf8');
+  const shapesSource = await fs.readFile(path.resolve(__dirname, '../host/photoshop/shapes.jsx'), 'utf8');
+  const makeGroup = (matchName) => {
+    const items = [];
+    const group = {
+      matchName,
+      name: '',
+      items,
+      get numProperties() { return items.length; },
+      addProperty(childMatch) {
+        if (childMatch === 'ADBE Vector Group') {
+          const inner = makeGroup('ADBE Vectors Group');
+          const vg = {
+            matchName: childMatch, name: '', inner,
+            property(k) { return k === 'ADBE Vectors Group' ? inner : null; },
+            moveTo(idx) {
+              const cur = items.indexOf(vg);
+              if (cur >= 0) { items.splice(cur, 1); items.splice(idx - 1, 0, vg); }
+            },
+          };
+          items.push(vg);
+          return vg;
+        }
+        const props = {};
+        const leaf = {
+          matchName: childMatch, name: '', props,
+          property(k) {
+            if (!props[k]) props[k] = {value: null, setValue(v) { this.value = v; }};
+            return props[k];
+          },
+          moveTo(idx) {
+            const cur = items.indexOf(leaf);
+            if (cur >= 0) { items.splice(cur, 1); items.splice(idx - 1, 0, leaf); }
+          },
+        };
+        items.push(leaf);
+        return leaf;
+      },
+      property(k) {
+        if (typeof k === 'number') return items[k - 1];
+        return items.find(p => p.matchName === k) || null;
+      },
+    };
+    return group;
+  };
+  class FootageItem {
+    constructor(name) { this.name = name; this.usedIn = [true]; this.parentFolder = {id: 1, numItems: 1}; }
+    remove() {}
+  }
+  class Shape {}
+  const makeLayer = (name, source) => {
+    const root = makeGroup('ADBE Root Vectors Group');
+    const transform = {
+      pos: {value: [0, 0], setValue(v) { this.value = v; }},
+      op: {value: 100, setValue(v) { this.value = v; }},
+      property(k) { return k === 'ADBE Position' ? this.pos : k === 'ADBE Opacity' ? this.op : null; },
+    };
+    const lyr = {
+      name, source, locked: false, parent: null, hasTrackMatte: false, isTrackMatte: false,
+      startTime: 0, inPoint: 0, outPoint: 10, blendingMode: 1, label: 1, enabled: true,
+      root, transform,
+      get index() { return compLayers.indexOf(lyr) + 1; },
+      property(k) { return k === 'ADBE Root Vectors Group' ? root : k === 'ADBE Transform Group' ? transform : null; },
+    };
+    return lyr;
+  };
+  const compLayers = [];
+  compLayers.push(makeLayer('AllOps', new FootageItem('AllOps')), makeLayer('DonutInsideStroke', new FootageItem('DonutInsideStroke')));
+  const comp = {
+    width: 200, height: 200,
+    get numLayers() { return compLayers.length; },
+    layer(i) { return compLayers[i - 1]; },
+    layers: {
+      addShape() {
+        const s = makeLayer('Shape Layer', null);
+        s.moveBefore = other => {
+          compLayers.splice(compLayers.indexOf(s), 1);
+          compLayers.splice(compLayers.indexOf(other), 0, s);
+        };
+        s.remove = () => compLayers.splice(compLayers.indexOf(s), 1);
+        compLayers.unshift(s);
+        return s;
+      },
+    },
+  };
+  for (const l of compLayers) l.remove = () => compLayers.splice(compLayers.indexOf(l), 1);
+  const shapeJson = JSON.stringify({width: 200, height: 200, layers: [allOps, donutStroke]});
+  const ctx = vm.createContext({
+    Shape, FootageItem, CompItem: class CompItem {},
+    app: {project: {rootFolder: {id: 1}}},
+    File: class File {
+      open() { return true; }
+      read() { return shapeJson; }
+      close() {}
+    },
+  });
+  vm.runInContext(builderSource, ctx);
+  vm.runInContext(shapesSource, ctx);
+  const converted = ctx.F2APhotoshopShapes.convert(comp, 'virtual.json', true);
+  assert.equal(converted, 2);
+
+  // Check AllOps shape structure & coordinate translation of ALL subpaths (position≈[100,100])
+  const nearPair = (actual, expected) => {
+    assert.ok(Math.abs(actual[0] - expected[0]) < 0.001, actual + ' != ' + expected);
+    assert.ok(Math.abs(actual[1] - expected[1]) < 0.001, actual + ' != ' + expected);
+  };
+  const allOpsLayer = comp.layer(1);
+  assert.equal(allOpsLayer.name, 'AllOps');
+  nearPair(allOpsLayer.transform.pos.value, [100, 100]);
+  const allOpsContents = allOpsLayer.root.items[0].inner.items;
+  // Expected: Path(0), Group(Path(1), Path(2), Merge(5)), Merge(3), Path(3), Merge(4), Path(4), Merge(5), Fill
+  assert.deepEqual(allOpsContents.map(p => p.matchName), [
+    'ADBE Vector Shape - Group',
+    'ADBE Vector Group',
+    'ADBE Vector Filter - Merge',
+    'ADBE Vector Shape - Group',
+    'ADBE Vector Filter - Merge',
+    'ADBE Vector Shape - Group',
+    'ADBE Vector Filter - Merge',
+    'ADBE Vector Graphic - Fill',
+  ]);
+  assert.equal(allOpsContents[2].props['ADBE Vector Merge Type'].value, 3);
+  assert.equal(allOpsContents[4].props['ADBE Vector Merge Type'].value, 4);
+  assert.equal(allOpsContents[6].props['ADBE Vector Merge Type'].value, 5);
+  assert.deepEqual(allOpsContents[1].inner.items.map(p => p.matchName), [
+    'ADBE Vector Shape - Group',
+    'ADBE Vector Shape - Group',
+    'ADBE Vector Filter - Merge',
+  ]);
+  assert.equal(allOpsContents[1].inner.items[2].props['ADBE Vector Merge Type'].value, 5);
+  // Every subpath vertex must be shifted by -position ([100, 100])
+  nearPair(allOpsContents[0].props['ADBE Vector Shape'].value.vertices[0], [-90, -90]);
+  nearPair(allOpsContents[1].inner.items[0].props['ADBE Vector Shape'].value.vertices[0], [-60, -60]);
+  nearPair(allOpsContents[1].inner.items[1].props['ADBE Vector Shape'].value.vertices[0], [-30, -30]);
+  nearPair(allOpsContents[5].props['ADBE Vector Shape'].value.vertices[0], [-10, -10]);
+
+  // Check DonutInsideStroke: Stroke group on top with Merge(5) + Offset(-2) + Stroke, Fill group below with Merge(5) + Fill
+  const donutLayer = comp.layer(2);
+  assert.equal(donutLayer.root.items.length, 2);
+  assert.equal(donutLayer.root.items[0].name, 'Stroke');
+  assert.deepEqual(donutLayer.root.items[0].inner.items.map(p => p.matchName), [
+    'ADBE Vector Shape - Group',
+    'ADBE Vector Shape - Group',
+    'ADBE Vector Filter - Merge',
+    'ADBE Vector Filter - Offset',
+    'ADBE Vector Graphic - Stroke',
+  ]);
+  assert.equal(donutLayer.root.items[0].inner.items[2].props['ADBE Vector Merge Type'].value, 5);
+  assert.equal(donutLayer.root.items[0].inner.items[3].props['ADBE Vector Offset Amount'].value, -2);
 }
 
 async function checkBridge() {
@@ -1504,6 +1816,7 @@ async function checkRestart() {
   await checkCoveringGroupClip();
   await checkVectorPreparation();
   await checkStagedMaskTag();
+  await checkCompoundShapes();
   await checkBridge();
   await checkNativeImport();
   await checkGroupMattes();

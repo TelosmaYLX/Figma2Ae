@@ -118,13 +118,6 @@ var F2AClassicPS = (function () {
         ref.putIdentifier(type('layer'), layer.id);
         return executeActionGet(ref).getObjectValue(type('pathContents')).getList(type('pathComponents'));
     }
-    function compoundPath(layer) {
-        var path = pathParts(layer);
-        for (var i = 0; i < path.count; i++) {
-            if (path.getObjectValue(i).getList(type('subpathListKey')).count > 1) return true;
-        }
-        return false;
-    }
     function coveringRectangle(group) {
         var parts = pathParts(group);
         if (parts.count !== 1) return null;
@@ -192,14 +185,67 @@ var F2AClassicPS = (function () {
             } else setVectorMask(group, true);
         } finally { if (locked) group.allLocked = true; }
     }
-    function prepareLayers(doc, parent, canReadMasks, visible) {
+    function isLayerClipping(layer) {
+        if (layer.typename === 'LayerSet') {
+            var info = layerInfo(layer);
+            return info.hasKey(type('group')) && info.getBoolean(type('group'));
+        }
+        return !layer.isBackgroundLayer && layer.grouped;
+    }
+    function canConvertCompound(layer, info, parts, clippedAbove) {
+        if (layer.kind !== LayerKind.SOLIDFILL || clippedAbove ||
+            (info.hasKey(type('group')) && info.getBoolean(type('group')))) return false;
+        if ((info.hasKey(type('hasUserMask')) && info.getBoolean(type('hasUserMask'))) ||
+            info.hasKey(type('layerEffects')) ||
+            (info.hasKey(type('vectorMaskFeather')) && info.getDouble(type('vectorMaskFeather')) > 0) ||
+            (info.hasKey(type('vectorMaskDensity')) && info.getInteger(type('vectorMaskDensity')) !== 255)) return false;
+        var fillEnabled = true, strokeEnabled = false;
+        if (info.hasKey(type('AGMStrokeStyleInfo'))) {
+            var stroke = info.getObjectValue(type('AGMStrokeStyleInfo'));
+            if (stroke.hasKey(type('fillEnabled'))) fillEnabled = stroke.getBoolean(type('fillEnabled'));
+            if (stroke.hasKey(type('strokeEnabled'))) strokeEnabled = stroke.getBoolean(type('strokeEnabled'));
+            if (strokeEnabled) {
+                if (!stroke.hasKey(type('strokeStyleContent')) ||
+                    stroke.getObjectType(type('strokeStyleContent')) !== type('solidColorLayer')) return false;
+                if (stroke.hasKey(type('strokeStyleLineDashSet')) &&
+                    stroke.getList(type('strokeStyleLineDashSet')).count > 0) return false;
+                if (!stroke.hasKey(type('strokeStyleBlendMode')) ||
+                    stroke.getEnumerationValue(type('strokeStyleBlendMode')) !== type('normal')) return false;
+                if (!stroke.hasKey(type('strokeStyleLineWidth'))) return false;
+                var widthUnit = stroke.getUnitDoubleType(type('strokeStyleLineWidth'));
+                if ((widthUnit !== type('pixelsUnit') && widthUnit !== type('pointsUnit')) ||
+                    !(stroke.getUnitDoubleValue(type('strokeStyleLineWidth')) > 0)) return false;
+            }
+        }
+        if (!fillEnabled && !strokeEnabled) return false;
+        if (!parts || !parts.count) return false;
+        for (var i = 0; i < parts.count; i++) {
+            var part = parts.getObjectValue(i);
+            if (part.hasKey(type('shapeOperation'))) {
+                var op = part.getEnumerationValue(type('shapeOperation'));
+                if (op !== type('add') && op !== type('subtract') &&
+                    op !== type('interfaceIconFrameDimmed') && op !== type('xor')) return false;
+                if (i === 0 && op !== type('add') && op !== type('xor')) return false;
+            }
+            var list = part.getList(type('subpathListKey'));
+            if (!list.count) return false;
+            if (parts.count > 1 && list.count > 1 &&
+                part.hasKey(type('windingFill')) && part.getBoolean(type('windingFill'))) return false;
+            for (var j = 0; j < list.count; j++) {
+                var sub = list.getObjectValue(j);
+                if (!sub.getBoolean(type('closedSubpath')) || sub.getList(type('points')).count < 2) return false;
+            }
+        }
+        return true;
+    }
+    function prepareLayers(doc, parent, canReadMasks, visible, convertShapes) {
         var separateFill = [BlendMode.COLORBURN, BlendMode.LINEARBURN, BlendMode.COLORDODGE, BlendMode.LINEARDODGE,
             BlendMode.VIVIDLIGHT, BlendMode.LINEARLIGHT, BlendMode.HARDMIX, BlendMode.DIFFERENCE];
         for (var i = 0; i < parent.layers.length; i++) {
             var layer = parent.layers[i];
             if (layer.typename === 'LayerSet') {
                 prepareGroup(doc, layer, canReadMasks);
-                prepareLayers(doc, layer, canReadMasks, visible && layer.visible);
+                prepareLayers(doc, layer, canReadMasks, visible && layer.visible, convertShapes);
                 continue;
             }
             if (!visible || !layer.visible) continue;
@@ -207,7 +253,15 @@ var F2AClassicPS = (function () {
             var info = layerInfo(layer);
             if (!info.getBoolean(type('hasVectorMask')) || (info.hasKey(type('vectorMaskEnabled')) && !info.getBoolean(type('vectorMaskEnabled')))) continue;
             var changed = layer.fillOpacity !== 100, blend = layer.blendMode;
-            if (!changed && !compoundPath(layer)) continue;
+            var parts = !changed ? pathParts(layer) : null;
+            var isCompound = false;
+            if (parts) {
+                for (var p = 0; p < parts.count; p++) {
+                    if (parts.getObjectValue(p).getList(type('subpathListKey')).count > 1) { isCompound = true; break; }
+                }
+            }
+            if (!changed && !isCompound) continue;
+            if (!changed && convertShapes && canConvertCompound(layer, info, parts, i > 0 && isLayerClipping(parent.layers[i - 1]))) continue;
             var preserve = false;
             for (var j = 0; changed && j < separateFill.length; j++) if (blend === separateFill[j]) preserve = true;
             if (preserve) continue;
@@ -226,13 +280,13 @@ var F2AClassicPS = (function () {
             if (locked) layer.allLocked = true;
         }
     }
-    function stage(documentId, flags, filename, layered, canReadMasks) {
+    function stage(documentId, flags, filename, layered, canReadMasks, convertShapes) {
         var doc = active(documentId), dialogs = app.displayDialogs, copy;
         try {
             app.displayDialogs = DialogModes.NO;
             copy = doc.duplicate('F2A');
             isolate(copy, flags, null);
-            if (layered) prepareLayers(copy, copy, canReadMasks, true);
+            if (layered) prepareLayers(copy, copy, canReadMasks, true, !!convertShapes);
             var options = new PhotoshopSaveOptions();
             options.layers = true; options.embedColorProfile = true; options.maximizeCompatibility = true;
             copy.saveAs(new File(filename), options, true, Extension.LOWERCASE);

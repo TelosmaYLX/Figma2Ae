@@ -80,9 +80,9 @@
       const tree = await host('tree', [state.documentId, file]);
       return {file, selection: linkedSelection(tree, state.ids)};
     },
-    async stage(state, file, layered, readGroupMasks) {
+    async stage(state, file, layered, readGroupMasks, convertShapes) {
       const tree = await host('tree', [state.documentId, '']);
-      await host('stage', [state.documentId, selectionTree(tree, state.ids), file.nativePath, layered, !!readGroupMasks]);
+      await host('stage', [state.documentId, selectionTree(tree, state.ids), file.nativePath, layered, !!readGroupMasks, !!convertShapes]);
       return '';
     },
     async markBlends(state) {
