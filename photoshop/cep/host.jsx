@@ -192,11 +192,33 @@ var F2AClassicPS = (function () {
         }
         return !layer.isBackgroundLayer && layer.grouped;
     }
+    function canMigrateStyles(info) {
+        var effects = type('layerEffects'), visible = type('layerFXVisible');
+        if (!info.hasKey(effects) || (info.hasKey(visible) && !info.getBoolean(visible))) return true;
+        var fx = info.getObjectValue(effects), enabled = type('enabled'), paint = type('paintType'), seen = {};
+        function canMigrate(style, kind) {
+            if (!style.hasKey(enabled) || !style.getBoolean(enabled)) return true;
+            if (seen[kind] || (kind !== 'dropShadow' && kind !== 'innerShadow' && kind !== 'solidFill' && kind !== 'frameFX')) return false;
+            seen[kind] = true;
+            return kind !== 'frameFX' || (style.hasKey(paint) && style.getEnumerationValue(paint) === type('solidColor'));
+        }
+        for (var i = 0; i < fx.count; i++) {
+            var key = fx.getKey(i), valueType = fx.getType(key);
+            var kind = typeIDToStringID(key).replace(/Multi$/, '');
+            if (valueType === DescValueType.OBJECTTYPE && !canMigrate(fx.getObjectValue(key), kind)) return false;
+            if (valueType === DescValueType.LISTTYPE) {
+                var list = fx.getList(key);
+                for (var j = 0; j < list.count; j++) if (!canMigrate(list.getObjectValue(j), kind)) return false;
+            }
+        }
+        return true;
+    }
+
     function canConvertCompound(layer, info, parts, clippedAbove) {
         if (layer.kind !== LayerKind.SOLIDFILL || clippedAbove ||
             (info.hasKey(type('group')) && info.getBoolean(type('group')))) return false;
         if ((info.hasKey(type('hasUserMask')) && info.getBoolean(type('hasUserMask'))) ||
-            info.hasKey(type('layerEffects')) ||
+            !canMigrateStyles(info) ||
             (info.hasKey(type('vectorMaskFeather')) && info.getDouble(type('vectorMaskFeather')) > 0) ||
             (info.hasKey(type('vectorMaskDensity')) && info.getInteger(type('vectorMaskDensity')) !== 255)) return false;
         var fillEnabled = true, strokeEnabled = false;
@@ -253,7 +275,8 @@ var F2AClassicPS = (function () {
             var info = layerInfo(layer);
             if (!info.getBoolean(type('hasVectorMask')) || (info.hasKey(type('vectorMaskEnabled')) && !info.getBoolean(type('vectorMaskEnabled')))) continue;
             var changed = layer.fillOpacity !== 100, blend = layer.blendMode;
-            var parts = !changed ? pathParts(layer) : null;
+            var hasStyles = info.hasKey(type('layerEffects'));
+            var parts = !changed || (convertShapes && hasStyles) ? pathParts(layer) : null;
             var isCompound = false;
             if (parts) {
                 for (var p = 0; p < parts.count; p++) {
@@ -261,7 +284,8 @@ var F2AClassicPS = (function () {
                 }
             }
             if (!changed && !isCompound) continue;
-            if (!changed && convertShapes && canConvertCompound(layer, info, parts, i > 0 && isLayerClipping(parent.layers[i - 1]))) continue;
+            if (parts && convertShapes &&
+                canConvertCompound(layer, info, parts, i > 0 && isLayerClipping(parent.layers[i - 1]))) continue;
             var preserve = false;
             for (var j = 0; changed && j < separateFill.length; j++) if (blend === separateFill[j]) preserve = true;
             if (preserve) continue;

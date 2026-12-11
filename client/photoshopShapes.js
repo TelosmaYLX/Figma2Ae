@@ -27,6 +27,32 @@ function strokeStyle(stroke) {
 
 const MERGE_MODE = {combine: 2, subtract: 3, intersect: 4, exclude: 5};
 
+function editableStyles(effects) {
+  if (!effects || effects.disabled) return [];
+  const styles = [];
+  for (const [name, value] of Object.entries(effects)) {
+    if (name === 'scale' || name === 'disabled') continue;
+    const active = (Array.isArray(value) ? value : [value]).filter(style => style.enabled);
+    if (!active.length) continue;
+    if (active.length !== 1) return null;
+    const curve = active[0].contour && active[0].contour.curve;
+    // AE has no editable control for Photoshop's custom shadow contours.
+    if (curve && (curve.length !== 2 || curve[0].x !== 0 || curve[0].y !== 0 ||
+        curve[1].x !== 255 || curve[1].y !== 255)) return null;
+    switch (name) {
+      case 'dropShadow': styles.push('dropShadow'); break;
+      case 'innerShadow': styles.push('innerShadow'); break;
+      case 'solidFill': styles.push('solidFill'); break;
+      case 'stroke':
+        if (active[0].fillType !== 'color') return null;
+        styles.push('frameFX');
+        break;
+      default: return null;
+    }
+  }
+  return styles;
+}
+
 function toSubpath(path) {
   if (!path || !path.knots || path.knots.length < 2) return null;
   const subpath = {verts: [], inT: [], outT: [], closed: !path.open};
@@ -57,10 +83,10 @@ function shapeCenter(layer, subpaths) {
   return Number.isFinite(minX) ? [(minX + maxX) / 2, (minY + maxY) / 2] : [0, 0];
 }
 
-function shapeData(layer) {
+function shapeData(layer, styled) {
   const mask = layer.vectorMask;
   if (!mask || mask.disable || mask.invert || mask.fillStartsWithAllPixels || !mask.paths || !mask.paths.length ||
-      layer.mask || layer.realMask || layer.effects || layer.clipping || layer.placedLayer) return null;
+      layer.mask || layer.realMask || layer.clipping || layer.placedLayer) return null;
   const subpaths = [];
   const components = [];
   let hasOpen = false, hasClosed = false;
@@ -119,7 +145,8 @@ function shapeData(layer) {
       pathOps.push({mode: MERGE_MODE[currentOp], items});
     }
   }
-  const opacity = layer.fillOpacity == null ? 1 : layer.fillOpacity;
+  // An active style sees the full path alpha. Its layer Fill is applied in AE's blending options.
+  const opacity = styled || layer.fillOpacity == null ? 1 : layer.fillOpacity;
   if (stroke) stroke.strokeOpacity *= opacity;
   const result = {subpaths, fill, fillOpacity: opacity, fillRule: components[0].fillRule, ...stroke};
   if (pathOps) result.pathOps = pathOps;
@@ -135,8 +162,13 @@ function readShapes(bytes) {
       const node = {name: layer.name};
       if (layer.children) node.children = describe(layer.children);
       else if (!layers[index + 1] || !layers[index + 1].clipping) {
-        const shape = shapeData(layer);
+        const styles = editableStyles(layer.effects);
+        const shape = styles && shapeData(layer, styles.length > 0);
         if (shape) {
+          if (styles.length) {
+            node.styles = styles;
+            node.styleFillOpacity = layer.fillOpacity == null ? 1 : layer.fillOpacity;
+          }
           node.shape = shape;
           node.center = shapeCenter(layer, shape.subpaths);
           count++;

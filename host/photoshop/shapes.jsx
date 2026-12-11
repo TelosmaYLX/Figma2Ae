@@ -1,5 +1,63 @@
 /* Replace eligible native PSD footage layers with editable AE shape layers. */
 var F2APhotoshopShapes = (function () {
+    var scriptFile = typeof __F2A_SCRIPT_FILE !== 'undefined' && __F2A_SCRIPT_FILE ?
+        new File(File.encode(__F2A_SCRIPT_FILE)) : new File($.fileName);
+    var blendOptions = 'ADBE Blend Options Group';
+    var advancedBlend = 'ADBE Adv Blend Group';
+    var fillOpacity = 'ADBE Layer Fill Opacity2';
+
+    function restoreStyles(comp, original, shape, node) {
+        var nativeStyles = original.property('ADBE Layer Styles'), values = [];
+        for (var i = 0; i < node.styles.length; i++) {
+            var kind = node.styles[i], style = nativeStyles.property(kind + '/enabled');
+            if (!nativeStyles.enabled || !style || !style.enabled || !style.canSetEnabled) {
+                throw Error('Missing editable Photoshop layer style: ' + kind);
+            }
+            var controls = {};
+            for (var p = 1; p <= style.numProperties; p++) {
+                var property = style.property(p);
+                controls[property.matchName] = property.value;
+            }
+            if (controls[kind + '/useGlobalAngle']) {
+                // The destination composition can have a different global light angle.
+                controls[kind + '/useGlobalAngle'] = 0;
+                controls[kind + '/localLightingAngle'] = nativeStyles(blendOptions)('ADBE Global Angle2').value;
+            }
+            values.push(controls);
+        }
+        var advanced = nativeStyles(blendOptions)(advancedBlend);
+        var blendPropertyNames = ['ADBE R Channel Blend', 'ADBE G Channel Blend', 'ADBE B Channel Blend', 'ADBE Blend Interior'];
+        var blendValues = [];
+        for (var b = 0; b < blendPropertyNames.length; b++) blendValues.push(advanced(blendPropertyNames[b]).value);
+
+        // AE exposes inactive styles as read-only placeholders. A preset activates the
+        // requested style on the selected layer without changing the visible composition.
+        var selected = comp.selectedLayers;
+        for (var s = 0; s < selected.length; s++) selected[s].selected = false;
+        shape.selected = true;
+        try {
+            var directory = scriptFile.parent.fsName.replace(/\\/g, '/');
+            shape.applyPreset(new File(File.encode(directory + '/blend-options.ffx')));
+            for (var k = 0; k < node.styles.length; k++) {
+                var name = node.styles[k];
+                var file = name === 'innerShadow' ? '../figma/innershadow-template.ffx' : name + '.ffx';
+                var preset = new File(File.encode(directory + '/' + file));
+                shape.applyPreset(preset);
+                var applied = shape.property('ADBE Layer Styles').property(name + '/enabled');
+                if (!applied || !applied.enabled || !applied.canSetEnabled) throw Error('Could not apply layer style: ' + name);
+                for (var matchName in values[k]) if (values[k].hasOwnProperty(matchName)) {
+                    applied.property(matchName).setValue(values[k][matchName]);
+                }
+            }
+            var target = shape.property('ADBE Layer Styles')(blendOptions)(advancedBlend);
+            target(fillOpacity).setValue(node.styleFillOpacity * 100);
+            for (var a = 0; a < blendPropertyNames.length; a++) target(blendPropertyNames[a]).setValue(blendValues[a]);
+        } finally {
+            shape.selected = false;
+            for (var r = 0; r < selected.length; r++) selected[r].selected = true;
+        }
+    }
+
     function replace(comp, index, node, position) {
         var original = comp.layer(index), source = original.source;
         if (!(source instanceof FootageItem) || original.locked || original.parent ||
@@ -17,6 +75,7 @@ var F2APhotoshopShapes = (function () {
             transform.property('ADBE Position').setValue(position);
             transform.property('ADBE Opacity').setValue(originalOpacity);
             AEShapeBuilder.addShapeGroup(shape.property('ADBE Root Vectors Group'), style, node.name);
+            if (node.styles) restoreStyles(comp, original, shape, node);
             shape.startTime = original.startTime;
             shape.inPoint = original.inPoint;
             shape.outPoint = original.outPoint;

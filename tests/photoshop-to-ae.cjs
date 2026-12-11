@@ -1054,11 +1054,23 @@ async function checkVectorPreparation() {
     ...extra,
   });
   const convertible = makeCompound(11, 'Convertible compound');
-  const styled = makeCompound(12, 'Styled compound');
+  const styled = makeCompound(12, 'Styled compound', {fillOpacity: 0});
   const grad = makeCompound(13, 'Gradient compound', {kind: 'gradient'});
   const clipper = {id: 14, name: 'Clipped', kind: 'pixel', visible: true, isClippingMask: true};
   const clipBase = makeCompound(15, 'Clip base');
-  const keepDoc = {layers: [convertible, styled, grad, clipper, clipBase]};
+  const hiddenStyle = makeCompound(16, 'Compound with hidden style');
+  const disabledStyle = makeCompound(17, 'Compound with disabled style');
+  const unsupportedStyle = makeCompound(18, 'Compound with gradient overlay');
+  const duplicateStyle = makeCompound(19, 'Compound with two shadows');
+  const keepDoc = {layers: [convertible, styled, grad, clipper, clipBase, hiddenStyle, disabledStyle, unsupportedStyle, duplicateStyle]};
+  const shadow = {enabled: true};
+  const layerStyles = {
+    12: {layerEffects: {dropShadow: shadow, frameFX: {enabled: true, paintType: {_value: 'solidColor'}}}},
+    16: {layerFXVisible: false, layerEffects: {gradientFillMulti: [{enabled: true}]}},
+    17: {layerEffects: {gradientFillMulti: [{enabled: false}]}},
+    18: {layerEffects: {gradientFillMulti: [{enabled: true}]}},
+    19: {layerEffects: {dropShadowMulti: [shadow, shadow]}},
+  };
   const closedSub = {closedSubpath: true, points: [{}, {}, {}]};
   const keepPs = {
     constants: photoshop.constants,
@@ -1066,7 +1078,7 @@ async function checkVectorPreparation() {
       return batch.map(command => {
         if (command._obj === 'get' && command._target[0]._ref === 'layer') {
           const id = command._target[0]._id;
-          return {hasVectorMask: true, vectorMaskEnabled: true, layerEffects: id === styled.id ? {} : undefined};
+          return {hasVectorMask: true, vectorMaskEnabled: true, ...layerStyles[id]};
         }
         return {pathContents: {pathComponents: [{shapeOperation: {_value: 'add'}, subpathListKey: [closedSub, closedSub]}]}};
       });
@@ -1078,9 +1090,10 @@ async function checkVectorPreparation() {
   });
   await prepareWithShapes(keepDoc, true);
   assert.deepEqual(keepChanges, [
-    ['Styled compound', 'shape'],
     ['Gradient compound', 'shape'],
     ['Clip base', 'shape'],
+    ['Compound with gradient overlay', 'shape'],
+    ['Compound with two shadows', 'shape'],
   ]);
 }
 
@@ -1361,6 +1374,7 @@ async function checkCompoundShapes() {
   for (const l of compLayers) l.remove = () => compLayers.splice(compLayers.indexOf(l), 1);
   const shapeJson = JSON.stringify({width: 200, height: 200, layers: [allOps, donutStroke]});
   const ctx = vm.createContext({
+    $: {fileName: 'host/photoshop/shapes.jsx'},
     Shape, FootageItem, CompItem: class CompItem {},
     app: {project: {rootFolder: {id: 1}}},
     File: class File {
@@ -1422,6 +1436,38 @@ async function checkCompoundShapes() {
   ]);
   assert.equal(donutLayer.root.items[0].inner.items[2].props['ADBE Vector Merge Type'].value, 5);
   assert.equal(donutLayer.root.items[0].inner.items[3].props['ADBE Vector Offset Amount'].value, -2);
+}
+
+function checkStyledShapes() {
+  const knots = [[10, 10], [80, 10], [80, 60], [10, 60]]
+    .map(([x, y]) => ({linked: true, points: [x, y, x, y, x, y]}));
+  const rect = {
+    vectorFill: {type: 'color', color: {r: 60, g: 200, b: 20}},
+    vectorMask: {paths: [{operation: 'combine', fillRule: 'non-zero', knots}]},
+  };
+  const drop = {enabled: true, blendMode: 'multiply', opacity: .64, size: {units: 'Pixels', value: 8}};
+  const color = {enabled: true, blendMode: 'normal', opacity: .55, color: {r: 80, g: 10, b: 170}};
+  const stroke = {...color, position: 'outside', fillType: 'color', size: {units: 'Pixels', value: 3}};
+  const layers = [
+    {...rect, name: 'Enabled styles', effects: {dropShadow: [drop], innerShadow: [drop], solidFill: [color], stroke: [stroke]}, fillOpacity: 0},
+    {...rect, name: 'Hidden styles', effects: {disabled: true, dropShadow: [drop, drop]}, fillOpacity: .5},
+    {...rect, name: 'Disabled styles', effects: {dropShadow: [{...drop, enabled: false}]}},
+    {...rect, name: 'Stacked shadows', effects: {dropShadow: [drop, drop]}},
+    {...rect, name: 'Custom contour', effects: {dropShadow: [{...drop, contour: {
+      name: 'Custom', curve: [{x: 0, y: 0}, {x: 80, y: 140}, {x: 255, y: 255}],
+    }}]}},
+  ];
+  const result = readShapes(Buffer.from(writePsd({width: 100, height: 80, children: layers})));
+  const [custom, stacked, disabled, hidden, enabled] = result.layers;
+  assert.equal(custom.shape, undefined);
+  assert.equal(stacked.shape, undefined);
+  assert.ok(disabled.shape);
+  assert.equal(disabled.styles, undefined);
+  assert.equal(hidden.styles, undefined);
+  assert.ok(Math.abs(hidden.shape.fillOpacity - .5) < 1 / 255);
+  assert.deepEqual(enabled.styles, ['dropShadow', 'innerShadow', 'solidFill', 'frameFX']);
+  assert.equal(enabled.styleFillOpacity, 0);
+  assert.equal(enabled.shape.fillOpacity, 1);
 }
 
 async function checkBridge() {
@@ -1817,6 +1863,7 @@ async function checkRestart() {
   await checkVectorPreparation();
   await checkStagedMaskTag();
   await checkCompoundShapes();
+  checkStyledShapes();
   await checkBridge();
   await checkNativeImport();
   await checkGroupMattes();
@@ -1830,7 +1877,8 @@ async function checkRestart() {
     'photoshop/uxp/layerActions.js', 'photoshop/uxp/vectorLayers.js',
     'client/photoshopShapes.js', 'client/photoshopLayout.js', 'host/photoshop/import.jsx', 'host/photoshop/sourceLinks.jsx',
     'host/photoshop/layerLayout.jsx', 'host/photoshop/smartObjects.jsx', 'client/photoshopSmartObjects.js',
-    'host/photoshop/shapes.jsx', 'host/photoshop/groupMasks.jsx']) {
+    'host/photoshop/shapes.jsx', 'host/photoshop/groupMasks.jsx', 'host/photoshop/dropShadow.ffx',
+    'host/photoshop/solidFill.ffx', 'host/photoshop/frameFX.ffx', 'host/photoshop/blend-options.ffx']) {
     assert.ok(files.includes(entry), entry);
   }
   assert.ok(files.every(entry => !entry.startsWith('photoshop/sdk/')));

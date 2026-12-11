@@ -26,10 +26,26 @@ async function bakeFillOpacity(document, layer) {
 }
 
 const validCompoundOps = new Set(['add', 'subtract', 'interfaceIconFrameDimmed', 'xor']);
+const editableStyleKinds = new Set(['dropShadow', 'innerShadow', 'solidFill', 'frameFX']);
+
+function canMigrateStyles(desc) {
+  if (!desc.layerEffects || desc.layerFXVisible === false) return true;
+  const seen = new Set();
+  for (const [key, value] of Object.entries(desc.layerEffects)) {
+    const kind = key.replace(/Multi$/, '');
+    for (const style of Array.isArray(value) ? value : [value]) {
+      if (!style?.enabled) continue;
+      if (!editableStyleKinds.has(kind) || seen.has(kind) ||
+          (kind === 'frameFX' && style.paintType?._value !== 'solidColor')) return false;
+      seen.add(kind);
+    }
+  }
+  return true;
+}
 
 function canConvertCompound(layer, desc, path, clippedAbove) {
   if (layer.kind !== LayerKind.SOLIDFILL || clippedAbove || desc.group) return false;
-  if (desc.hasUserMask || desc.layerEffects || (desc.vectorMaskFeather > 0) ||
+  if (desc.hasUserMask || !canMigrateStyles(desc) || (desc.vectorMaskFeather > 0) ||
       (desc.vectorMaskDensity != null && desc.vectorMaskDensity !== 255)) return false;
   const stroke = desc.AGMStrokeStyleInfo;
   const fillEnabled = !stroke || stroke.fillEnabled !== false;
@@ -86,12 +102,13 @@ async function prepareVectorLayers(document, convertShapes) {
     _obj: 'get', _target: [{_ref: 'path', _enum: 'path', _value: 'vectorMask'}, layerRef(item.layer)],
   })));
   for (let i = 0; i < shapes.length; i++) {
+    const {desc, clippedAbove} = shapes[i];
     let layer = shapes[i].layer;
     const changedFill = layer.fillOpacity !== 100;
     // After Effects treats the remaining contours in a Photoshop path component as holes.
     const compound = paths[i].pathContents?.pathComponents?.some(component => component.subpathListKey?.length > 1);
     if (!changedFill && !compound) continue;
-    if (!changedFill && convertShapes && canConvertCompound(layer, shapes[i].desc, paths[i], shapes[i].clippedAbove)) continue;
+    if (convertShapes && (!changedFill || desc.layerEffects) && canConvertCompound(layer, desc, paths[i], clippedAbove)) continue;
     if (changedFill && separateFillModes.has(layer.blendMode)) continue;
     const locked = layer.allLocked;
     if (locked) layer.allLocked = false;
