@@ -58,10 +58,14 @@ async function build(output) {
   const scripts = ['start-aep-export.ps1', 'autostart-aep.pyw', 'set-autostart.ps1', 'install-aep-launcher.ps1', 'install-ae-plugins.ps1', 'install-aep-component.ps1', 'aep-server.cjs', 'open-aep-directory.ps1', 'export-aep.cjs', 'export-web.cjs', 'install-mcp.ps1', 'install-mcp-dsh.cjs'];
   await fs.mkdir(path.join(output, 'scripts'));
   for (const file of scripts) await fs.copyFile(path.join(root, 'scripts', file), path.join(output, 'scripts', file));
+  // The service loads its PSD writer at startup, even for an AEP-only request.
+  for (const part of ['scripts/export-psd.cjs', 'scripts/psd/writer.cjs', 'scripts/psd/ag-psd.cjs',
+    'scripts/psd/insert-photoshop.jsx', 'openpencil/png.cjs', 'openpencil/decode-image.cjs'])
+    await fs.cp(path.join(root, part), path.join(output, part));
   await fs.cp(path.join(root, 'scripts/web'), path.join(output, 'scripts/web'), {recursive:true});
   await fs.cp(path.join(root, 'scripts/aep'), path.join(output, 'scripts/aep'), {recursive:true, filter: source => path.basename(source) !== '__pycache__'});
   await fs.mkdir(path.join(output, 'client'), {recursive:true});
-  for (const file of ['figmaImageGrade.js', 'figmaImageGradeEffect.js'])
+  for (const file of ['figmaImageGrade.js', 'figmaImageGradeEffect.js', 'figmaRasterEffects.js', 'cepFiles.js', 'updateRelease.js'])
     await fs.copyFile(path.join(root, 'client', file), path.join(output, 'client', file));
   // The Figma 调色 plug-in ships with the export component so a machine without it in the
   // AE install gets it copied into Plug-ins/F2A on first use.

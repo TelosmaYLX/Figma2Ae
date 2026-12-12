@@ -55,6 +55,11 @@ async function check() {
     assert.equal(rejected.status,400);const issue=await rejected.json();assert.match(issue.error,/Direct AEP smoke.*效果/);
     assert.equal(issue.nodeId,invalid.containers[0].sourceId,'Bundled Python → HTTP preserves the original Figma ID');
     assert.deepEqual(await fs.readdir(parent),['自定义 工程']);
+    const psd=await fetch(base+'/export-psd',{method:'POST',body:JSON.stringify({packet:await fixture()})});
+    assert.equal(psd.status,200,await psd.clone().text());
+    const {file}=await psd.json();
+    assert.equal((await fs.readFile(file)).toString('ascii',0,4),'8BPS');
+    await fs.access(path.join(target,'scripts/psd/insert-photoshop.jsx'));
     const independent=await nativeMasks();
     const nativeResponse=await fetch(base+'/export',{method:'POST',body:JSON.stringify({packet:independent.packet})});
     assert.equal(nativeResponse.status,200,await nativeResponse.clone().text());
