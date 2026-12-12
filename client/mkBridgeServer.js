@@ -76,19 +76,43 @@ function start(opts) {
   var port = opts.port == null ? 7365 : opts.port;
   var onSvg = opts.onSvg || function () { return { ok: true }; };
   var onImages = opts.onImages || function () { return { ok: true }; };
-  var imgBuf = [], imgTimer = null, explicitImageEnd = false, expectedImages = 0;
-  function abortImages(message) {
-    if (imgTimer) { clearTimeout(imgTimer); imgTimer = null; }
-    imgBuf = []; explicitImageEnd = false; expectedImages = 0;
-    if (opts.onAbort) opts.onAbort(message);
+  // A Figma window and an OpenPencil export can stream at the same time.
+  // Older senders have one implicit batch per WebSocket, or one for HTTP.
+  var batches = new Map();
+  function removeBatch(batch) {
+    if (batch.timer) clearTimeout(batch.timer);
+    batches.delete(batch.id);
   }
-  function flushImages(allowEmpty) {
-    if (imgTimer) { clearTimeout(imgTimer); imgTimer = null; }
-    if (!imgBuf.length && !allowEmpty) return;
-    var batch = imgBuf; imgBuf = [];
-    if (batch.length !== expectedImages) { abortImages('图片数据不完整，已取消导入'); return; }
-    expectedImages = 0;
-    try { onImages(batch); } catch (e) { onStatus('image handler: ' + e.message); }
+  function abortImages(batch, message) {
+    removeBatch(batch);
+    if (opts.onAbort) opts.onAbort(message, batch.id);
+    return { ok: false, error: message };
+  }
+  function flushImages(batch) {
+    if (batch.count !== batch.expected) return abortImages(batch, '图片数据不完整，已取消导入');
+    var result;
+    try { result = onImages(batch.images, batch.id); }
+    catch (e) { return abortImages(batch, e.message); }
+    if (result && result.ok === false) return abortImages(batch, result.error || '图片导入失败');
+    removeBatch(batch);
+    return { ok: true, flushed: true };
+  }
+  function receiveImage(batch, msg) {
+    if (!batch) return { ok: false, error: '没有等待图片的导入任务' };
+    if (msg.type === 'export-abort') return abortImages(batch, msg.message || '导出失败，已取消导入');
+    if (msg.type === 'images-complete') return flushImages(batch);
+    var index = msg.index == null ? batch.count : msg.index;
+    if (!msg.image || !Number.isInteger(index) || index < 0 || index >= batch.expected ||
+        batch.images[index] || (msg.total != null && msg.total !== batch.expected))
+      return abortImages(batch, '图片序号或数量错误，已取消导入');
+    batch.images[index] = msg.image;
+    batch.count++;
+    if (!batch.explicit) {
+      if (batch.count === batch.expected) return flushImages(batch);
+      if (batch.timer) clearTimeout(batch.timer);
+      batch.timer = setTimeout(function () { flushImages(batch); }, 2000);
+    }
+    return { ok: true, buffered: batch.count };
   }
   var onStatus = opts.onStatus || function () {};
 
@@ -126,10 +150,10 @@ function start(opts) {
     }
     // simple health check + HTTP file fallback (plugin can POST here if WS is blocked)
     if (req.method === 'POST') {
-      var body = '';
-      req.on('data', function (c) { body += c; });
+      var chunks = [];
+      req.on('data', function (c) { chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)); });
       req.on('end', function () {
-        var ack = safeHandle(body, { via: 'http' });
+        var ack = safeHandle(Buffer.concat(chunks).toString('utf8'), { via: 'http' });
         res.writeHead(200, { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' });
         res.end(JSON.stringify(ack));
       });
@@ -145,7 +169,7 @@ function start(opts) {
     socket.once('close', function () { sockets.delete(socket); });
   });
   server.stop = function (callback) {
-    if (imgTimer) { clearTimeout(imgTimer); imgTimer = null; }
+    batches.forEach(function (batch) { abortImages(batch, '连接已关闭，已取消导入'); });
     server.close(callback);
     // CEP's Node does not close idle HTTP connections or upgraded WebSockets here.
     sockets.forEach(function (socket) { socket.destroy(); });
@@ -162,6 +186,12 @@ function start(opts) {
     );
     onStatus('client connected');
     var state = { partial: null, frags: [] };
+    var client = { via: 'ws', legacyId: Symbol() };
+    socket.once('close', function () {
+      batches.forEach(function (batch) {
+        if (batch.client === client) abortImages(batch, '连接已断开，已取消导入');
+      });
+    });
     socket.on('data', function (chunk) {
       var msgs = decodeFrames(chunk, state);
       for (var i = 0; i < msgs.length; i++) {
@@ -177,7 +207,7 @@ function start(opts) {
         if (m.fin) {
           var text = Buffer.concat(state.frags).toString('utf8');
           state.frags = [];
-          var ack = safeHandle(text, { via: 'ws' });
+          var ack = safeHandle(text, client);
           socket.write(encodeText(JSON.stringify(ack)));
         }
       }
@@ -191,45 +221,31 @@ function start(opts) {
       // NOTE: this is a WHITELIST — a field that is not copied here never reaches the panel.
       // Forgetting to add one is silent: organize mode looked completely dead for exactly that
       // reason, because `containers` was dropped right here.
-      var msg = null, svg, name, texts = null, effects = null, shift = null, nodes = null;
+      var msg = null, svg, name, texts = null, effects = null, shift = null, nodes = null, batchId;
       var containers = null, organize = false, imageCount = 0, vnStats = null, compSize = null, compDuration = null, compFrameRate = null;
       if (text.charAt(0) === '{') {
         msg = JSON.parse(text);
-        if (msg.type === 'export-abort') {
-          if (expectedImages) abortImages(msg.message || '导出失败，已取消导入');
-          return {ok: false, error: msg.message || '导出失败，已取消导入'};
-        }
-        if (msg.type === 'images-complete') {
-          if (explicitImageEnd) { explicitImageEnd = false; flushImages(true); }
-          return { ok: true };
-        }
-        // images arrive one per message (see ui.html) and are buffered until the last one
-        if (msg.type === 'image' && msg.image) {
-          imgBuf.push(msg.image);
-          // Modern exports explicitly finish the batch. Rendering the next PNG can take more
-          // than two seconds; silence must not trigger an early import/precompose of a partial set.
-          if (explicitImageEnd) return { ok: true, buffered: imgBuf.length };
-          // Wait for the whole set, but ALSO flush shortly after the last arrival: if any
-          // picture failed to encode the expected total is never reached and the batch
-          // would hang forever (which is why nothing was imported).
-          if (imgTimer) clearTimeout(imgTimer);
-          if (imgBuf.length >= (msg.total || 1)) { flushImages(); return { ok: true, flushed: true }; }
-          imgTimer = setTimeout(flushImages, 2000);
-          return { ok: true, buffered: imgBuf.length };
-        }
+        batchId = msg.batchId || meta.legacyId;
+        if (msg.type === 'export-abort' || msg.type === 'images-complete' || msg.type === 'image')
+          return receiveImage(batches.get(batchId), msg);
         svg = msg.svg; name = msg.name; texts = msg.texts || null; effects = msg.effects || null; shift = msg.shift || null; nodes = msg.nodes || null;
         containers = msg.containers || null; organize = !!msg.organize; imageCount = msg.imageCount || 0; vnStats = msg.vnStats || null;
         compSize = msg.compSize || null;
         compDuration = msg.compDuration || null;
         compFrameRate = msg.compFrameRate || null;
-        explicitImageEnd = !!msg.imageBatch && imageCount > 0;
-        expectedImages = imageCount;
       }
       else { svg = text; }
       if (!svg || svg.indexOf('<svg') === -1) return { ok: false, error: 'no svg in message' };
-      var result = onSvg(svg, { name: name, via: meta.via, texts: texts, effects: effects, shift: shift, nodes: nodes,
+      if (!Number.isInteger(imageCount) || imageCount < 0) return { ok: false, error: '图片数量错误' };
+      if (imageCount && batches.has(batchId))
+        return abortImages(batches.get(batchId), '导入任务重复，请重新发送');
+      var result = onSvg(svg, { name: name, via: meta.via, batchId: batchId, texts: texts, effects: effects, shift: shift, nodes: nodes,
                                 containers: containers, organize: organize, imageCount: imageCount, vnStats: vnStats,
                                 compSize: compSize, compDuration: compDuration, compFrameRate: compFrameRate });
+      if (imageCount && (!result || result.ok !== false)) {
+        batches.set(batchId, { id: batchId, client: meta, images: [], expected: imageCount,
+                                count: 0, explicit: !!msg.imageBatch });
+      }
       return result || { ok: true };
     } catch (e) {
       onStatus('handle error: ' + e.message);

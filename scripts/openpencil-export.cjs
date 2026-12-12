@@ -2,6 +2,7 @@
 'use strict';
 
 const fs = require('node:fs/promises');
+const { randomUUID } = require('node:crypto');
 const http = require('node:http');
 const path = require('node:path');
 const { createClient } = require('../openpencil/client.cjs');
@@ -141,11 +142,16 @@ function postJson(port, body) {
       },
     }, res => {
       const chunks = [];
+      res.on('error', reject);
       res.on('data', c => chunks.push(c));
       res.on('end', () => {
         const text = Buffer.concat(chunks).toString('utf8');
-        try { resolve(JSON.parse(text)); }
-        catch { resolve({ ok: res.statusCode < 400, raw: text }); }
+        let ack;
+        try { ack = JSON.parse(text); }
+        catch { return reject(new Error('AE 桥接服务响应无效')); }
+        if (res.statusCode !== 200 || ack?.ok !== true)
+          return reject(new Error(ack?.error || 'AE 未确认接收'));
+        resolve(ack);
       });
     });
     req.on('error', err => reject(new Error('无法连接到端口 ' + port + ' 上的 AE 桥接服务：' + err.message)));
@@ -157,44 +163,34 @@ function postJson(port, body) {
 async function shipToAeBridge(packet, opts) {
   const port = opts.aePort || 7365;
   const images = Array.isArray(packet.images) ? packet.images : [];
-  const mainAck = await postJson(port, {
-    type: 'svg',
-    name: packet.name,
-    svg: packet.svg,
-    texts: packet.texts || [],
-    effects: packet.effects || [],
-    shift: packet.shift || { x: 0, y: 0 },
-    nodes: packet.nodes || null,
-    compSize: packet.newComp ? packet.frame : null,
-    compDuration: packet.newComp ? opts.duration : null,
-    compFrameRate: packet.newComp ? opts.fps : null,
-    containers: packet.containers || null,
-    organize: !!packet.organize,
-    imageCount: images.length,
-    imageBatch: true,
-    vnStats: packet.vnStats || null,
-  });
-  if (mainAck && mainAck.ok === false) {
-    throw new Error('AE 导入失败：' + (mainAck.error || '未知错误'));
-  }
-  for (let i = 0; i < images.length; i++) {
-    const imgAck = await postJson(port, {
-      type: 'image',
-      index: i,
-      total: images.length,
-      image: images[i],
+  const batchId = randomUUID();
+  try {
+    const mainAck = await postJson(port, {
+      type: 'svg', batchId,
+      name: packet.name,
+      svg: packet.svg,
+      texts: packet.texts || [],
+      effects: packet.effects || [],
+      shift: packet.shift || { x: 0, y: 0 },
+      nodes: packet.nodes || null,
+      compSize: packet.newComp ? packet.frame : null,
+      compDuration: packet.newComp ? opts.duration : null,
+      compFrameRate: packet.newComp ? opts.fps : null,
+      containers: packet.containers || null,
+      organize: !!packet.organize,
+      imageCount: images.length,
+      imageBatch: true,
+      vnStats: packet.vnStats || null,
     });
-    if (imgAck && imgAck.ok === false) {
-      throw new Error('AE 接收图片失败：' + (imgAck.error || '未知错误'));
+    for (const [index, image] of images.entries()) {
+      await postJson(port, {type: 'image', batchId, index, total: images.length, image});
     }
+    if (images.length) await postJson(port, {type: 'images-complete', batchId});
+    return { format: 'ae', port, name: packet.name, imageCount: images.length, ack: mainAck };
+  } catch (error) {
+    if (images.length) await postJson(port, {type: 'export-abort', batchId, message: error.message}).catch(() => {});
+    throw new Error('AE 发送失败：' + error.message);
   }
-  if (images.length) {
-    const doneAck = await postJson(port, { type: 'images-complete' });
-    if (doneAck && doneAck.ok === false) {
-      throw new Error('AE 完成导入失败：' + (doneAck.error || '未知错误'));
-    }
-  }
-  return { format: 'ae', port, name: packet.name, imageCount: images.length, ack: mainAck };
 }
 
 async function runExport(opts, deps = {}) {

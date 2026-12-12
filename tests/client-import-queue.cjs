@@ -51,7 +51,7 @@ function harness({rememberFolder = true, failImages = false, lockedImageName, sh
   });
   return Object.assign(result,{native, pending, pickers, messages, elements, storage, window, folderCalls, assets, get callbacks(){return callbacks;},
     setActiveComp(id) { activeCompId = id; },
-    start(id, imageCount, compSize) { return callbacks.onSvg('<svg width="10" height="10"></svg>', {name: id, nodes: [{id, fills: [], strokes: []}], texts: [], effects: [], imageCount, compSize}); },
+    start(id, imageCount, compSize, batchId) { return callbacks.onSvg('<svg width="10" height="10"></svg>', {name: id, nodes: [{id, fills: [], strokes: []}], texts: [], effects: [], imageCount, compSize, batchId}); },
     images(id, reference = false, shadow = false, extra = {}) { callbacks.onImages(id ? [{name: id, ext: 'png', data: Buffer.from(id).toString('base64'), z: 3, reference, hidden: reference, external: shadow, shadowBase: shadow ? {data:'clean'} : null, ...extra}] : []); },
     abort(message){callbacks.onAbort(message);},
     finish() { assert.equal(active, 1); active--; pending.shift()('OK'); }
@@ -74,6 +74,24 @@ assert.equal(h.native[0].job.name, 'A', 'The frame name travels to AE so the imp
 assert.equal(JSON.parse(fs.readFileSync(h.native[2].job.imagesPath, 'utf8'))[0].name, 'C');
 assert.equal(JSON.parse(fs.readFileSync(h.native[2].job.imagesPath, 'utf8'))[0].flipY, true, 'The live job passes the signed image orientation to AE');
 h.finish();
+const overlap = harness();
+const pictures = name => [{name, ext:'png', data:Buffer.from(name).toString('base64')}];
+overlap.start('A', 1, null, 'first');
+overlap.setActiveComp(202);
+overlap.start('B', 1, null, 'second');
+assert.equal(overlap.callbacks.onImages(pictures('乙'), 'second').ok, true);
+assert.equal(overlap.native.length, 0, 'B completes first but may not supply pictures to A');
+assert.equal(overlap.callbacks.onImages(pictures('甲'), 'first').ok, true);
+overlap.finish(); overlap.finish();
+assert.deepEqual(overlap.native.map(n => [n.id, n.job.compId, JSON.parse(fs.readFileSync(n.job.imagesPath, 'utf8'))[0].name]),
+  [['A', 101, '甲'], ['B', 202, '乙']]);
+overlap.start('C', 1, null, 'third');
+overlap.start('D', 1, null, 'fourth');
+overlap.callbacks.onAbort('取消 D', 'fourth');
+assert.equal(overlap.callbacks.onImages(pictures('丁'), 'fourth').ok, false);
+assert.equal(overlap.callbacks.onImages(pictures('丙'), 'third').ok, true);
+assert.deepEqual(overlap.native.map(n => n.id), ['A', 'B', 'C']);
+overlap.finish();
 const newFrame = harness({activeCompId: 0});
 const frameSize = {width: 810.25, height: 432};
 const existingFrame = harness({activeCompId: 202});

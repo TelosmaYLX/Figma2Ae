@@ -535,7 +535,7 @@
         var job = { data: {name: meta.name || '', svgPath: arg, textsPath: tp, gradMapPath: gp, effectsPath: ep,
                            shiftX: shx, shiftY: shy, nodesPath: np, containersPath: cp,
                            backgroundBlur: (meta.nodes || []).concat(meta.containers || []).some(function (row) { return !!row.backgroundBlur; })},
-                    ready: !meta.imageCount, expectedImages: meta.imageCount || 0, targetReady: false, images: null };
+                    batchId: meta.batchId, ready: !meta.imageCount, expectedImages: meta.imageCount || 0, targetReady: false, images: null };
         importQueue.push(job);
         // Bind the target before the PNG wait or folder dialog can change the active viewer.
         evalES('mkFigmaTargetCompId()', function (id) {
@@ -554,15 +554,15 @@
       },
       // Pictures arrive after the SVG, one message each. Ask where to keep them (AE links to
       // footage on disk, it never embeds), write the files, then import them with their mattes.
-      onAbort: function (message) {
+      onAbort: function (message, batchId) {
         for (var i = 0; i < importQueue.length; i++) {
-          if (importQueue[i].ready) continue;
+          if (importQueue[i].ready || importQueue[i].batchId !== batchId) continue;
           importQueue.splice(i, 1); flash(message, true); pumpImport(); return;
         }
       },
-      onImages: function (images) {
+      onImages: function (images, batchId) {
         for (var i = 0; i < importQueue.length; i++) {
-          if (importQueue[i].ready) continue;
+          if (importQueue[i].ready || importQueue[i].batchId !== batchId) continue;
           if (images.length !== importQueue[i].expectedImages) {
             importQueue.splice(i, 1); flash('图片数据不完整，已取消导入', true); pumpImport();
             return {ok: false, error: '图片数据不完整'};

@@ -309,7 +309,7 @@
   var aepMode = false, aepBusy = false, aepPacket = null, aepResultId = null, openingFolder = false, openingFile = false, openingPreview = false, exportFormat = 'aep';
   var imageFolder = '', folderBusy = false;
   var errorNodeId = null, locatingLayer = false;
-  var imageTasks = Promise.resolve(), processingImages = false, imageProcessingFailed = false;
+  var bridgePending = null;
   var $ = function (id) { return document.getElementById(id); };
   var toolButtons = { 'detach-instances': 'detach', 'convert-groups': 'group-to-frame', 'expand-groups': 'expand', 'delete-hidden': 'delete-hidden', 'mark-blends': 'mark-blends', 'clear-blends': 'clear-blends' };
   var mcpSocket = null, mcpRetryTimer = null, mcpExecuting = false, mcpAepParts = false;
@@ -424,7 +424,7 @@
   if ($('update-action')) {
     $('update-action').onclick = function () {
       if (updatingApp || !availableUpdate) return;
-      if (exporting || aepBusy || folderBusy || processingImages || mcpExecuting || locatingLayer) {
+      if (exporting || aepBusy || folderBusy || bridgePending || mcpExecuting || locatingLayer) {
         renderUpdateBanner('available', '发现新版 v' + availableUpdate.version, '请等待当前导出完成后再更新', {
           actionText: '立即更新', notes: availableUpdate.notes
         });
@@ -530,7 +530,7 @@
     if (state) readImageFolder().catch(function (error) { say(error.message, 'err'); });
   }
   function updateButton() {
-    var busy = locatingLayer || folderBusy || exporting || aepBusy || processingImages || mcpExecuting || updatingApp;
+    var busy = locatingLayer || folderBusy || exporting || aepBusy || !!bridgePending || mcpExecuting || updatingApp;
     $('ship').disabled = busy || !connected;
     $('image-folder-choose').disabled = busy || !connected;
     $('locate-layer').disabled = busy;
@@ -597,30 +597,62 @@
 
   function connect() {
     try { ws = new WebSocket('ws://127.0.0.1:' + PORT); } catch (e) { setConn(false); return retry(); }
+    ws.replies = [];
     ws.onopen = function () { setConn(true); };
-    ws.onclose = function () { setConn(false); retry(); };
+    ws.onclose = function () {
+      if (bridgePending && bridgePending.socket === this) failBridge(bridgePending, 'AE 连接已断开');
+      setConn(false); retry();
+    };
     ws.onerror = function () { setConn(false); };
     ws.onmessage = function (ev) {
-      try {
-        var ack = JSON.parse(ev.data);
-        if (errorNodeId) return;
-        if (ack.ok) say('完成——' + (ack.shapes != null ? '已在 AE 中创建 ' + ack.shapes + ' 个形状图层。' : '已发送到 AE。') + blendNotice, 'ok');
-        else say('AE 错误：' + (ack.error || '未知错误'), 'err');
-      } catch (e) { say('已发送。', 'ok'); }
+      var reply = this.replies.shift();
+      if (!reply) return;
+      try { bridgeReply(reply.batch, reply.final, JSON.parse(ev.data)); }
+      catch (e) { failBridge(reply.batch, 'AE 响应无效'); }
     };
   }
   var retryTimer = null;
   function retry() { if (retryTimer) return; retryTimer = setTimeout(function () { retryTimer = null; connect(); }, 1500); }
 
-  // HTTP fallback if WS is unavailable (some locked-down setups)
-  function shipHttp(payload) {
-    fetch('http://127.0.0.1:' + PORT, { method: 'POST', body: JSON.stringify(payload) })
-      .then(function (r) { return r.json(); })
-      .then(function (ack) { if (!errorNodeId && payload.type !== 'export-abort') say(ack.ok ? '完成（HTTP）——' + (ack.shapes||'') + ' 个形状。' + blendNotice : 'AE 错误：' + ack.error, ack.ok ? 'ok' : 'err'); })
-      .catch(function () { if (!errorNodeId && payload.type !== 'export-abort') say('无法连接端口 ' + PORT + ' 上的 AE 桥接服务。', 'err'); });
+  function cancelBridge(message) {
+    var batch = bridgePending;
+    bridgePending = null;
+    if (batch && batch.imageCount) sendBridge(batch, {type:'export-abort', message:message});
+    updateButton();
+  }
+  function failBridge(batch, message) {
+    if (batch !== bridgePending) return;
+    cancelBridge(message);
+    say(message, 'err');
+  }
+  function bridgeReply(batch, final, ack) {
+    if (batch !== bridgePending) return;
+    if (!ack || ack.ok !== true) return failBridge(batch, 'AE 错误：' + (ack && ack.error || '未确认接收'));
+    if (!final) return; // Structure and individual images are only buffered.
+    bridgePending = null; updateButton();
+    say('已发送到 AE。' + blendNotice, 'ok');
+  }
+  // Keep one transport per export. WebSocket replies follow send order. HTTP
+  // requests must be sequenced so completion cannot overtake an earlier upload.
+  function sendBridge(batch, payload, final) {
+    payload.batchId = batch.id;
+    var socket = batch.socket;
+    if (socket) {
+      if (socket.readyState !== 1) return failBridge(batch, 'AE 连接已断开');
+      socket.replies.push({batch:batch, final:final});
+      try { socket.send(JSON.stringify(payload)); }
+      catch (e) { socket.replies.pop(); failBridge(batch, '发送到 AE 失败'); }
+      return;
+    }
+    batch.http = batch.http.then(function () {
+      if (batch !== bridgePending && payload.type !== 'export-abort') return;
+      return fetch('http://127.0.0.1:' + PORT, {method:'POST', body:JSON.stringify(payload)})
+        .then(function (r) { if (!r.ok) throw new Error(); return r.json(); })
+        .then(function (ack) { bridgeReply(batch, final, ack); });
+    }).catch(function () { failBridge(batch, '无法连接 AE 桥接服务'); });
   }
 
-  var organize = false, bridgePending = false;
+  var organize = false;
   $('mark-raster').onclick = function () {
     if (!requireSelection()) return;
     parent.postMessage({ pluginMessage: { type: 'mark-raster' } }, '*');
@@ -661,7 +693,7 @@
       rasterAllGroups: $('rasterallgroups').checked, rasterInstances: $('rasterinstances').checked, enableClip: $('enableclip').checked };
   }
   function beginAgentAep(message) {
-    if (exporting || aepBusy || folderBusy || processingImages || mcpExecuting || bridgePending || locatingLayer) {
+    if (exporting || aepBusy || folderBusy || mcpExecuting || bridgePending || locatingLayer) {
       mcpSend({type:'result', id:message.id, error:'F2A 正在处理，请稍后重试。'});
       return false;
     }
@@ -686,7 +718,6 @@
     var settings = exportSettings(direct, exportFormat);
     organize = settings.organize;
     aepMode = direct; aepPacket = null; imgAsm = null;
-    imageTasks = Promise.resolve(); processingImages = imageProcessingFailed = false;
     aepResultId = null; $('open-aep-folder').hidden = true; $('open-export-file').hidden = true; $('open-web-preview').hidden = true;
     exporting = true; updateButton();
     blendNotice = '';
@@ -1003,30 +1034,21 @@
         var failure = new Error(msg.message); failure.nodeId = msg.nodeId;
         endAgentAep(agentAep, failure); return;
       }
-      processingImages = false; imageProcessingFailed = true;
-      if (bridgePending) {
-        var abort = {type: 'export-abort', message: msg.message};
-        if (connected && ws && ws.readyState === 1) ws.send(JSON.stringify(abort));
-        else shipHttp(abort);
-      }
-      bridgePending = false; exporting = aepBusy = aepMode = false; aepPacket = imgAsm = null; updateButton(); say(msg.message, 'err', msg.nodeId);
+      exporting = aepBusy = aepMode = false; aepPacket = imgAsm = null;
+      cancelBridge(msg.message);
+      say(msg.message, 'err', msg.nodeId);
     }
     if (msg.type === 'progress') { say(msg.message); }
+    var batch = bridgePending;
     if (msg.type === 'images-done') {
       if (aepMode) { finishAep(); return; }
-      imageTasks.then(function () {
-        if (imageProcessingFailed) return;
-        bridgePending = processingImages = false; updateButton();
-        var done = { type: 'images-complete' };
-        if (connected && ws && ws.readyState === 1) ws.send(JSON.stringify(done));
-        else shipHttp(done);
-      }).catch(function (error) {
-        processingImages = false;
-        window.onmessage({data:{pluginMessage:{type:'error',message:error.message,nodeId:error.nodeId}}});
+      if (batch) batch.prepared.then(function () {
+        if (batch === bridgePending) sendBridge(batch, {type:'images-complete'}, true);
       });
       return;
     }
     if (msg.type === 'image-chunk') {
+      if (!aepMode && !batch) return;
       // reassemble ~1MB base64 string chunks (strings cross the sandbox cheaply)
       if (msg.seq === 0) { imgAsm = { meta: msg.meta, parts: [] }; }
       if (!imgAsm) return;
@@ -1036,24 +1058,19 @@
         var img = imgAsm.meta; img.data = imgAsm.parts.join(''); imgAsm = null;
         if (aepMode) { if (aepPacket) aepPacket.images.push(img); return; }
         function sendImage() {
-          if (imageProcessingFailed) return;
-          var ip = { type: 'image', index: msg.index, total: msg.total, image: img };
-          if (connected && ws && ws.readyState === 1) ws.send(JSON.stringify(ip));
-          else shipHttp(ip);
+          if (batch === bridgePending) sendBridge(batch, {type:'image', index:msg.index, total:msg.total, image:img});
         }
         if (img.bicubic) {
-          processingImages = true; updateButton();
-          imageTasks = imageTasks.then(function () {
-            if (!imageProcessingFailed) return prepareImage(img).then(sendImage);
+          batch.prepared = batch.prepared.then(function () {
+            if (batch === bridgePending) return prepareImage(img).then(sendImage);
           }).catch(function (error) {
-            window.onmessage({data:{pluginMessage:{type:'error',message:error.message,nodeId:error.nodeId}}});
+            if (batch === bridgePending) window.onmessage({data:{pluginMessage:{type:'error',message:error.message,nodeId:error.nodeId}}});
           });
         } else sendImage();
       }
       return;
     }
     if (msg.type === 'ship') {
-      bridgePending = !aepMode && msg.imageCount > 0;
       blendNotice = msg.blendStats && msg.blendStats.external ? ' 部分叠加依赖选区外的底图，请选择更外层画框。' : '';
       if (!msg.svg || msg.svg.indexOf('<svg') === -1) {
         var empty = '没有可发送的内容——Figma 导出的 SVG 为空。';
@@ -1076,8 +1093,11 @@
                       compFrameRate: msg.newComp ? selectedNumber('aep-fps', 30) : null,
                       containers: msg.containers || null, organize: !!msg.organize, imageCount: msg.imageCount || 0, imageBatch: !!msg.imageBatch, vnStats: msg.vnStats || null };
       var kb = Math.round((msg.bytes || msg.svg.length) / 1024);
-      if (connected && ws && ws.readyState === 1) { ws.send(JSON.stringify(payload)); say('正在向 AE 发送 ' + kb + ' KB 数据…'); }
-      else { shipHttp(payload); }
+      bridgePending = {id:Date.now().toString(36) + '-' + Math.random().toString(36).slice(2),
+        imageCount:payload.imageCount, socket:connected ? ws : null, http:Promise.resolve(), prepared:Promise.resolve()};
+      updateButton();
+      say('正在向 AE 发送 ' + kb + ' KB 数据…');
+      sendBridge(bridgePending, payload, !payload.imageCount);
     }
   };
 
