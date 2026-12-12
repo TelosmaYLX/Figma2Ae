@@ -924,7 +924,8 @@ function buildWebModel(packet) {
       luma = vectorMasks[0].maskType === 'LUMINANCE';
       const parts = [];
       for (const def of vectorMasks) {
-        const op = (def.opacity == null ? 1 : clamp01(def.opacity)) * (luma ? (def.fillOpacity == null ? 1 : clamp01(def.fillOpacity)) : 1);
+        const fillOpacity = def.maskType === 'VECTOR' ? 1 : clamp01(def.fillOpacity ?? 1);
+        const op = clamp01(def.opacity ?? 1) * fillOpacity;
         let fillValue = '#ffffff';
         if (luma) {
           if (def.gradient) {

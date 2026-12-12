@@ -504,6 +504,42 @@ async function testBrowserRendering(entryHtml, screenshotPath) {
   });
 }
 
+async function testSolidMasks() {
+  const cases = [
+    ['ALPHA', [0, 0, 0], 0.5, 0.25],
+    ['ALPHA', [1, 1, 1], 0, 0],
+    ['LUMINANCE', [1, 0, 0], 0.5, 0.25 * 0.2126],
+    ['VECTOR', [0, 0, 0], 0, 0.5],
+  ];
+  const width = cases.length * 40, height = 40;
+  const packet = {svg: `<svg width="${width}" height="${height}"></svg>`, nodes: []};
+  for (const [i, [maskType, color, opacity]] of cases.entries()) {
+    const id = 'mask' + i;
+    const rect = {paths: [{d: 'M0 0H32V32H0Z'}], matrix: [1, 0, 0, 1, 4 + i * 40, 4], strokes: []};
+    packet.nodes.push(
+      {...rect, maskSource: id, maskType, opacity: 0.5, fills: [{kind: 'solid', color, opacity}]},
+      {...rect, name: id, maskId: id, fills: [{kind: 'solid', color: [1, 1, 1]}]},
+    );
+  }
+  const directory = await fsp.mkdtemp(path.join(os.tmpdir(), 'f2a-web-masks-'));
+  try {
+    const {entry} = await exportWeb(packet, directory);
+    const html = await fsp.readFile(entry, 'utf8');
+    assert.match(html, /fill="#ffffff" fill-opacity="0\.25"/);
+    assert.match(html, /fill="#ff0000" fill-opacity="0\.25"/);
+    await withEdgePage(entry, width, height, async (cmd, evalJs) => {
+      await evalJs('window.F2A.ready');
+      const image = decodePng(Buffer.from((await cmd('Page.captureScreenshot', {format: 'png'})).data, 'base64'));
+      const bg = image.at(1, 1);
+      for (const [i, [type, , , coverage]] of cases.entries()) {
+        const actual = image.at(20 + i * 40, 20);
+        const expected = bg[0] + (255 - bg[0]) * coverage;
+        assert.ok(Math.abs(actual[0] - expected) <= 2, type + ' expected ' + expected + ', got ' + actual[0]);
+      }
+    });
+  } finally { await fsp.rm(directory, {recursive: true, force: true}); }
+}
+
 async function testLinearBurn() {
   const variants = ['image', 'singleLayer', 'masked image', 'nested masks', 'precomp', 'isolated', 'merged', 'matrix'];
   const width = 40 * variants.length, height = 40;
@@ -1303,6 +1339,7 @@ async function check() {
   // mixed 4-corner radii, mixed evenodd/nonzero vector paths, and offset reference bounds) in real Edge!
   await testFidelitySuite();
   await testFractionalDpiAlignment();
+  await testSolidMasks();
   await testLinearBurn();
 
   // Long-lived background service must pick up an updated writer without being restarted

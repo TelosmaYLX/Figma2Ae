@@ -700,7 +700,7 @@ function _maskRuns(n) {
 }
 function _nativeMaskGeometrySupported(mask) {
   var fills = mask.fills, fg = _nodeFillGeometry(mask);
-  if (_rasterWhole(mask) || (mask.children && mask.type !== 'BOOLEAN_OPERATION') ||
+  if (_rasterWhole(mask) || (mask.children && mask.children.length && mask.type !== 'BOOLEAN_OPERATION') ||
       !fg || !fg.length || !fills || fills === figma.mixed ||
       (mask.strokes || []).some(function (p) { return p.visible !== false; }) ||
       (mask.effects || []).some(function (e) { return e.visible !== false; })) return false;
@@ -723,9 +723,22 @@ function _nativeMaskSupported(run, organize) {
   return run.members.slice(1).every(supported);
 }
 
+function _mixedImagePaints(n) {
+  var paints = [];
+  var parts = n.type === 'TEXT' ? n.getStyledTextSegments(['fills']) :
+    (n.vectorNetwork && n.vectorNetwork.regions) || [];
+  parts.forEach(function (part) {
+    if (!part.fills || part.fills === figma.mixed) return;
+    part.fills.forEach(function (paint) { if (paint.type === 'IMAGE') paints.push(paint); });
+  });
+  return paints;
+}
 function _containsImage(n) {
   if (_ignoreHidden && _isHidden(n)) return false;
-  if (n.fills && n.fills !== figma.mixed && n.fills.some(function (p) { return p.visible !== false && p.type === 'IMAGE'; })) return true;
+  function image(p) { return p.visible !== false && p.type === 'IMAGE'; }
+  var fills = n.fills === figma.mixed ? _mixedImagePaints(n) : n.fills;
+  if ((fills && fills !== figma.mixed && fills.some(image)) ||
+      (n.strokeWeight !== 0 && n.strokes && n.strokes !== figma.mixed && n.strokes.some(image))) return true;
   return !!(n.children && n.children.some(_containsImage));
 }
 
@@ -914,7 +927,8 @@ function _imagePaintHasDegenerateTransform(n, paint) {
 function _canPlaceOriginalImage(n, paint) {
   var corners = [n.topLeftRadius, n.topRightRadius, n.bottomLeftRadius, n.bottomRightRadius];
   if (['RECTANGLE', 'ROUNDED_RECTANGLE', 'ELLIPSE', 'FRAME', 'COMPONENT', 'INSTANCE'].indexOf(n.type) < 0 ||
-      paint.scaleMode === 'TILE' || paint.rotation || _imagePaintHasDegenerateTransform(n, paint) ||
+      paint.scaleMode === 'TILE' || paint.rotation || (paint.scaleMode !== 'CROP' && !_isIdentityMatrix(paint.imageTransform)) ||
+      _imagePaintHasDegenerateTransform(n, paint) ||
       (!_preserveSkew && _imagePaintHasSkew(n, paint)) ||
       n.cornerRadius === figma.mixed || corners.some(function (r) { return r !== corners[0]; }) ||
       (n.cornerSmoothing && (n.cornerRadius || corners[0])) ||
@@ -1025,19 +1039,23 @@ function _collectRasterCandidates(root, organize, matchSourceRendering, mergedSc
       }
     }
     if (n.type === 'TEXT' && n.hasMissingFont && !_vectorText(n)) throw _layerError(n, '文字「' + n.name + '」缺少字体');
-    var paintLists = [n.fills || [], n.strokes || []], unsupportedPaint = [], adjustedImageFill = false, tiledFill = false, skewedImageFill = false;
+    var paintLists = [n.fills || [], _zeroStroke(n) ? [] : n.strokes || []], unsupportedPaint = [];
+    if (n.fills === figma.mixed) paintLists[0] = _mixedImagePaints(n);
+    var fillCount = 0, imageFill = null, imageStroke = false, adjustedImageFill = false;
     for (var pl = 0; pl < paintLists.length; pl++) if (paintLists[pl] !== figma.mixed) {
       for (var pi = 0; pi < paintLists[pl].length; pi++) {
         var paint = paintLists[pl][pi];
         if (paint.visible === false) continue;
+        if (pl === 0) fillCount++;
         if (paint.type === 'IMAGE') {
           if (!paint.imageHash) throw _layerError(n, '图层「' + n.name + '」的图片素材缺失');
           if (pl === 0 && _imagePaintHasDegenerateTransform(n, paint)) {
             throw _layerError(n, '图层「' + n.name + '」存在无效的零面积变形，无法导出');
           }
-          if (pl === 0 && _hasImageAdjustments(paint)) adjustedImageFill = true;
-          if (pl === 0 && paint.scaleMode === 'TILE') tiledFill = true;
-          if (pl === 0 && _imagePaintHasSkew(n, paint) && !_canPlaceOriginalImage(n, paint)) skewedImageFill = true;
+          if (pl === 0) {
+            imageFill = paint;
+            if (_hasImageAdjustments(paint)) adjustedImageFill = true;
+          } else imageStroke = true;
         } else if (['SOLID', 'GRADIENT_LINEAR', 'GRADIENT_RADIAL'].indexOf(paint.type) === -1) {
           unsupportedPaint.push({ GRADIENT_ANGULAR: '角度渐变', GRADIENT_DIAMOND: '菱形渐变', VIDEO: '视频', PATTERN: '图案', SHADER: '着色器' }[paint.type] || paint.type);
         }
@@ -1091,6 +1109,12 @@ function _collectRasterCandidates(root, organize, matchSourceRendering, mergedSc
       _requireRasterOption(n, 'paints', '的虚线描边需要转为图片以保留外观');
       add(n); return;
     }
+    // An image painted through glyphs or a stroke cannot travel as rectangular footage.
+    // A frame's border can be rendered independently without capturing its children.
+    if (!_maskSourceByNode[n.id] && (imageStroke || (imageFill && (n.type === 'TEXT' || n.fills === figma.mixed)))) {
+      if (!_isContainer(n)) { add(n); return; }
+      out.push({ node: n, strokeOnly: true });
+    }
     // Filters are part of the image paint. Bake a container's fill stack independently so its
     // own stroke, child artwork, effects and masks still go through their usual export paths.
     if (adjustedImageFill && n.type !== 'TEXT' && !_maskSourceByNode[n.id]) {
@@ -1100,12 +1124,10 @@ function _collectRasterCandidates(root, organize, matchSourceRendering, mergedSc
         if (!_isContainer(n)) { add(n); return; }
       }
       out.push({ node: n, fillOnly: true, gradePasses: gradePasses });
-    } else if (tiledFill && !_maskSourceByNode[n.id]) {
-      // Render the original fill stack so tile scale, rotation and paint order reach every target.
-      if (n.type === 'TEXT') { add(n); return; }
-      out.push({ node: n, fillOnly: true });
     } else if (_singleImageNeedsRaster(n, visibleEffects)) { add(n); return; }
-    else if (skewedImageFill && n.type !== 'TEXT' && !_maskSourceByNode[n.id]) {
+    else if (imageFill && !_maskSourceByNode[n.id] && (fillCount > 1 || !_canPlaceOriginalImage(n, imageFill))) {
+      // Only one simple paint fits the original-image channel. Keep the complete
+      // stack and source outline together, below any independently editable stroke.
       out.push({ node: n, fillOnly: true });
     }
     if (backdrop) _editableBackdrops[n.id] = backdrop;
@@ -1362,7 +1384,7 @@ async function _bakeBlendStacks(root, organize) {
   async function visit(ctx) {
     if (_isHidden(ctx) || _blendMerged[ctx.id] || _rasterWhole(ctx)) return;
     if (_webTarget && _webMaskedBlendHasBacking(ctx)) { await whole(ctx); return; }
-    if (!ctx.children || ctx.type === 'BOOLEAN_OPERATION') {
+    if (!ctx.children || !ctx.children.length || ctx.type === 'BOOLEAN_OPERATION') {
       // Normal isolates paint blends inside this one node; no siblings need to be absorbed.
       if (paintBlend(ctx) && mode(ctx) !== 'PASS_THROUGH') await whole(ctx);
       return;
@@ -1532,13 +1554,14 @@ function _rasterMeta(n, root, organize) {
   };
 }
 
-function _rasterFillMeta(n, root, organize) {
+function _rasterFillMeta(n, root, organize, strokeOnly) {
   var im = _rasterMeta(n, root, organize);
   _updateRasterBounds(im, n.absoluteBoundingBox);
   im.fillOnly = true;
-  im.name += '_填充';
+  im.strokeOnly = !!strokeOnly;
+  im.name += strokeOnly ? '_描边' : '_填充';
   im.hidden = _isHidden(n);
-  im.z -= 0.001; // below the frame's stroke, above its separate drop shadow
+  im.z += strokeOnly ? 0.001 : -0.001;
   if (organize && _isContainer(n) && (n !== root || _includeRootContainer)) {
     im.path.push(n.id);
     im.opacity = 1;
@@ -1550,7 +1573,7 @@ function _rasterFillMeta(n, root, organize) {
 
 function _collectFillImages(candidate, root, organize) {
   var n = candidate.node, passes = candidate.gradePasses;
-  if (!passes) return [_rasterFillMeta(n, root, organize)];
+  if (!passes) return [_rasterFillMeta(n, root, organize, candidate.strokeOnly)];
   return passes.map(function (pass, index) {
     var im;
     if (pass.original) {
@@ -1818,6 +1841,18 @@ function _applyAbsoluteTransform(node, m, width, height) {
 
 async function _exportRasterFill(im) {
   var n = im.rasterNode, skewed = _nodeHasSkew(n);
+  if (im.strokeOnly) {
+    var border = _tempRectProxy(n);
+    try {
+      border.fills = [];
+      await _copyVariableModes(n, border);
+      im.rasterNode = border;
+      return await _exportRasterPass(im);
+    } finally {
+      im.rasterNode = n;
+      border.remove();
+    }
+  }
   var useTempRect = (_isContainer(n) || (_isRect(n) && !skewed)) && typeof figma.createRectangle === 'function';
   var paint = useTempRect ? figma.createRectangle() : n.clone();
   try {
@@ -2051,7 +2086,7 @@ function _containerOwnBounds(n) {
   try {
     var strokes = n.strokes;
     if (strokes && strokes !== figma.mixed && strokes.some(function (p) { return p.visible !== false; })) {
-      var w = typeof n.strokeWeight === 'number' ? n.strokeWeight :
+      var w = !_independentStroke(n) && typeof n.strokeWeight === 'number' ? n.strokeWeight :
         Math.max(n.strokeTopWeight || 0, n.strokeRightWeight || 0, n.strokeBottomWeight || 0, n.strokeLeftWeight || 0);
       if (w > 0) {
         var align = n.strokeAlign || 'CENTER';
@@ -2061,6 +2096,34 @@ function _containerOwnBounds(n) {
     }
   } catch (e) {}
   return { x: b.x - pad, y: b.y - pad, w: Math.max(1, b.width + pad * 2), h: Math.max(1, b.height + pad * 2) };
+}
+
+// A frame clips only its children. Keep its own outside image border and opacity
+// on the original frame and move the clip to the child artwork.
+function _clipImageBorderContent(containers, channels, rasterStrokeByNode) {
+  var clips = {};
+  containers.forEach(function (c) {
+    if (!c.clip || !rasterStrokeByNode[c.id]) return;
+    var n = _exportNodesById[c.id];
+    if (n.strokeAlign === 'INSIDE') return;
+    c.clip = false;
+    c.cb = _containerOwnBounds(n);
+    if (!n.children.length) return;
+    clips[c.id] = { id: c.id + '-content', sourceId: c.sourceId, type: 'FRAME', name: c.name + ' 内容',
+      path: c.path.concat([c.id]), z: c.z + .5, x: c.x, y: c.y, w: c.w, h: c.h,
+      clip: true, r: c.r, radii: c.radii, opacity: 1, blend: 'PASS_THROUGH' };
+    containers.push(clips[c.id]);
+  });
+  if (!Object.keys(clips).length) return;
+  channels.concat([containers]).forEach(function (rows) {
+    rows.forEach(function (row) {
+      var path = row.path || [];
+      for (var i = path.length - 1; i >= 0; i--) {
+        var clip = clips[path[i]];
+        if (clip && row.sourceId !== clip.sourceId) path.splice(i + 1, 0, clip.id);
+      }
+    });
+  });
 }
 
 function _unionNodesBounds(nodes) {
@@ -2539,10 +2602,13 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
     var shadowImages = _rasterOptions.effects ? await _bakeEditableShadows(node, !!organize) : [];
     if (shadowImages.length) rasterCandidates = _collectRasterCandidates(node, !!organize, matchSourceRendering, mergedScopes, options.target);
     var maskImages = await _bakeIndependentMasks(node, !!organize);
-    var rasterFillByNode = {};
-    rasterCandidates.forEach(function (candidate) { if (candidate.fillOnly) rasterFillByNode[candidate.node.id] = true; });
+    var rasterFillByNode = {}, rasterStrokeByNode = {};
+    rasterCandidates.forEach(function (candidate) {
+      if (candidate.fillOnly) rasterFillByNode[candidate.node.id] = true;
+      if (candidate.strokeOnly) rasterStrokeByNode[candidate.node.id] = true;
+    });
     var outlineOpenStrokes = options.target === 'ae' || options.target === 'aep' || options.target === 'psd';
-    var nodeShapes = useNodes ? collectShapes(node, !!organize, rasterFillByNode, outlineOpenStrokes) : null;
+    var nodeShapes = useNodes ? collectShapes(node, !!organize, rasterFillByNode, outlineOpenStrokes, rasterStrokeByNode) : null;
     var containers = organize ? collectContainers(node) : (_precompLayers ? [] : null);
     var realContainerIds = {};
     if (organize && containers) {
@@ -2558,7 +2624,7 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
     images = images.concat(blendBake.images, shadowImages, maskImages);
     for (var rci = 0; rci < rasterCandidates.length; rci++) {
       var candidate = rasterCandidates[rci], rn = candidate.node;
-      if (candidate.fillOnly) { images = images.concat(_collectFillImages(candidate, node, !!organize)); continue; }
+      if (candidate.fillOnly || candidate.strokeOnly) { images = images.concat(_collectFillImages(candidate, node, !!organize)); continue; }
       var passes = mergedScopes[rn.id] ? [{}] : _rasterBlendPasses(rn, candidate.members);
       for (var rpi = 0; rpi < passes.length; rpi++) {
         var rim = _rasterMeta(rn, node, !!organize), pass = passes[rpi];
@@ -2599,6 +2665,8 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
     }
 
     if (_precompLayers) _wrapSingleLayers(node, !!organize, realContainerIds, nodeShapes, texts, images, containers);
+    if (organize && Object.keys(rasterStrokeByNode).length)
+      _clipImageBorderContent(containers, [nodeShapes || [], texts, images], rasterStrokeByNode);
     if (containers && containers.length) _markBlendPassThrough(containers, [nodeShapes || [], texts, images]);
     _applyExportBlendSuffixes([containers, nodeShapes, texts, images]);
 
@@ -2689,7 +2757,7 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
     // Works for any node: frame, group, component, or a single shape/vector.
     // Pure-text selections have nothing left to raster after we hide the text -> export throws
     // "no visible layers". Catch that and ship an EMPTY svg of the node's size (text-only import).
-    var svg = '', rasterHiddenFills = [];
+    var svg = '', rasterHiddenPaints = [];
     if (!useNodes) try {
       (function suppressMerged(n) {
         if (_blendMerged[n.id]) { restore.push([n, n.opacity]); n.opacity = 0; return; }
@@ -2698,9 +2766,10 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
       // Raster candidates arrive through the image channel. Keep them out of legacy SVG too.
       for (var rh = 0; rh < rasterCandidates.length; rh++) {
         var rasterCandidate = rasterCandidates[rh];
-        if (rasterCandidate.fillOnly) {
-          rasterHiddenFills.push([rasterCandidate.node, rasterCandidate.node.fills]);
-          rasterCandidate.node.fills = [];
+        if (rasterCandidate.fillOnly || rasterCandidate.strokeOnly) {
+          var paintKey = rasterCandidate.strokeOnly ? 'strokes' : 'fills';
+          rasterHiddenPaints.push([rasterCandidate.node, paintKey, rasterCandidate.node[paintKey]]);
+          rasterCandidate.node[paintKey] = [];
           continue;
         }
         var hiddenMembers = rasterCandidate.members || [rasterCandidate.node];
@@ -2717,7 +2786,10 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
       }
     } catch (exp) { svg = ''; }
     finally {
-      for (var rf0 = 0; rf0 < rasterHiddenFills.length; rf0++) rasterHiddenFills[rf0][0].fills = rasterHiddenFills[rf0][1];
+      for (var rf0 = 0; rf0 < rasterHiddenPaints.length; rf0++) {
+        var savedPaint = rasterHiddenPaints[rf0];
+        savedPaint[0][savedPaint[1]] = savedPaint[2];
+      }
       for (var rv = 0; rv < rasterHidden.length; rv++) rasterHidden[rv][0].visible = rasterHidden[rv][1];
       rasterHidden = [];
     }
@@ -3028,14 +3100,19 @@ function _paints(list, n) {
   return out;
 }
 
+function _independentStroke(n) {
+  // OpenPencil may expose a numeric base weight alongside independent sides.
+  return n.strokeWeight === figma.mixed || (typeof n.strokeTopWeight === 'number' &&
+    (n.strokeTopWeight !== n.strokeRightWeight || n.strokeTopWeight !== n.strokeBottomWeight ||
+     n.strokeTopWeight !== n.strokeLeftWeight));
+}
+function _zeroStroke(n) {
+  return n.strokeWeight === 0 && !_independentStroke(n);
+}
 function _needsStrokeOutline(n) {
-  if (!(n.strokes || []).some(function (p) { return p.visible !== false; }) || n.strokeWeight === 0) return false;
-  if (_webTarget) return typeof n.strokeWeight !== 'number';
-  if (n.dashPattern && n.dashPattern.length) return true;
-  if (typeof n.strokeWeight === 'number') return n.strokeWeight > 0 && n.strokeWeight < 1;
-  return ['strokeTopWeight', 'strokeRightWeight', 'strokeBottomWeight', 'strokeLeftWeight'].some(function (key) {
-    return n[key] > 0 && n[key] < 1;
-  });
+  if (!(n.strokes || []).some(function (p) { return p.visible !== false; }) || _zeroStroke(n)) return false;
+  if (_independentStroke(n)) return true;
+  return !_webTarget && !!((n.dashPattern && n.dashPattern.length) || (n.strokeWeight > 0 && n.strokeWeight < 1));
 }
 
 function _hasOpenContour(geometry) {
@@ -3122,9 +3199,15 @@ function _vectorTextFills(n, root) {
 }
 
 function _outlineExportStroke(n, root, force) {
-  if (force ? !(n.strokes || []).some(function (p) { return p.visible !== false; }) || n.strokeWeight === 0 : !_needsStrokeOutline(n)) return null;
+  if (force ? !(n.strokes || []).some(function (p) { return p.visible !== false; }) || _zeroStroke(n) : !_needsStrokeOutline(n)) return null;
   var copy = null, outline = null;
   try {
+    // The host's stroke geometry already includes the individual widths, alignment and corners.
+    if (_independentStroke(n)) {
+      var band = _nodeStrokeGeometry(n, root);
+      if (band.length) return _vectorPaintParts({fillGeometry: band, fills: n.strokes,
+        absoluteTransform: n.absoluteTransform, width: n.width, height: n.height});
+    }
     // Outline an isolated copy: adding the new vector must not reflow an auto-layout parent.
     copy = (n.type === 'ROUNDED_RECTANGLE' && typeof n.outlineStroke !== 'function' && typeof figma.createRectangle === 'function')
       ? _tempRectProxy(n, root) : _isolatedExportCopy(n, root);
@@ -3150,7 +3233,7 @@ var JOIN = { MITER: 1, ROUND: 2, BEVEL: 3 };
 // Why a multi-region vector did or did not get split, so a black cursor can be diagnosed from
 // the panel instead of guessed at.
 var _vnStats = null;
-function collectShapes(root, organize, rasterFillByNode, outlineOpenStrokes) {
+function collectShapes(root, organize, rasterFillByNode, outlineOpenStrokes, rasterStrokeByNode) {
   var out = [];
   _vnStats = { multi: 0, net: 0, mismatch: 0, split: 0, same: 0 };
   // A blur is usually set on the GROUP, not on the shapes inside it (Figma renders the group
@@ -3184,7 +3267,7 @@ function collectShapes(root, organize, rasterFillByNode, outlineOpenStrokes) {
       if ((n.type !== 'TEXT' || _vectorText(n)) && n.absoluteBoundingBox && (typeof n.fillGeometry !== 'undefined' || n.type === 'ROUNDED_RECTANGLE' || _vectorText(n))) {
         var geo = _nodeFillGeometry(n, root) || [];
         var fills = rasterFillByNode && rasterFillByNode[n.id] ? [] : _paints(n.fills, n);
-        var strokes = _paints(n.strokes, n);
+        var strokes = _zeroStroke(n) || (rasterStrokeByNode && rasterStrokeByNode[n.id]) ? [] : _paints(n.strokes, n);
         var strokeAsFill = false;
         var textVector = _vectorText(n), outlineBase = null;
         // Source fill geometry can contain open contours that still have a sided stroke.
@@ -3193,7 +3276,7 @@ function collectShapes(root, organize, rasterFillByNode, outlineOpenStrokes) {
         var sidedOpenStroke = outlineOpenStrokes && strokes.length &&
           (n.strokeAlign === 'INSIDE' || n.strokeAlign === 'OUTSIDE') && _hasOpenContour(geo) &&
           (!fills.length || strokes.every(function (paint) { return paint.kind === 'solid'; }));
-        var outlines = _outlineExportStroke(n, root, textVector || sidedOpenStroke);
+        var outlines = strokes.length ? _outlineExportStroke(n, root, textVector || sidedOpenStroke) : null;
         if (outlines) strokes = [];
         if (textVector) {
           var glyphs = _vectorTextFills(n, root);
@@ -3272,12 +3355,12 @@ function collectShapes(root, organize, rasterFillByNode, outlineOpenStrokes) {
                 if (!rf.length) continue;
                 pieces.push({ d: [{ d: geo[r0].data, evenOdd: geo[r0].windingRule === 'EVENODD' }], fills: rf });
               }
-              if (pieces.length < 2) pieces = null; else _vnStats.split++;
+              if (!pieces.length) pieces = null; else _vnStats.split++;
             }
           }
         } catch (evn) { pieces = null; }
 
-        if (geo.length && (fills.length || strokes.length)) {
+        if (geo.length && (pieces || fills.length || strokes.length)) {
           var d = [];
           for (var g = 0; g < geo.length; g++) d.push({ d: geo[g].data, evenOdd: geo[g].windingRule === 'EVENODD' });
           var m = outlineBase ? [[outlineBase.matrix[0], outlineBase.matrix[2], outlineBase.matrix[4]], [outlineBase.matrix[1], outlineBase.matrix[3], outlineBase.matrix[5]]] : n.absoluteTransform;
@@ -3519,16 +3602,15 @@ async function collectImages(root, rootId, organize, rasterFillByNode, matchImag
           var f = n.fills[i];
           if (f.type !== 'IMAGE' || f.visible === false || !f.imageHash) continue;
           var im = _imagePaintMeta(n, f, rootId, organize, false);
-          var renderFill = (_imagePaintHasSkew(n, f) || _useOriginalImages) && !_canPlaceOriginalImage(n, f);
-          if (renderFill || (matchImageSampling && !im.preserveSource && (im.scaleMode === 'FILL' || im.scaleMode === 'FIT') &&
-              (!f.blendMode || f.blendMode === 'NORMAL') && await _imageNeedsSourceSampling(im, imageSizes, keepImageCrop))) {
+          if (matchImageSampling && !im.preserveSource && (im.scaleMode === 'FILL' || im.scaleMode === 'FIT') &&
+              (!f.blendMode || f.blendMode === 'NORMAL') && await _imageNeedsSourceSampling(im, imageSizes, keepImageCrop)) {
             im = _rasterFillMeta(n, root, organize);
             im._node = n; // Keep the image placeholder in legacy SVG exports.
             im.paints = [f];
             im.name = _stripStarPrefix(n.name) || 'image';
           }
           out.push(im);
-          break;                                              // one picture per node
+          break; // Multi-paint fills were collected as a single rendered stack.
         }
       }
     } catch (e) { throw _layerError(n, '图片「' + n.name + '」读取失败：' + (e.message || e)); }

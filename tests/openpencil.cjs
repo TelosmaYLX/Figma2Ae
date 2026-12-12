@@ -85,11 +85,8 @@ function createMockOpenPencilScene() {
       parent: null,
       ...props,
     };
-    if (props.children || ['FRAME', 'GROUP', 'PAGE', 'DOCUMENT', 'COMPONENT', 'INSTANCE'].includes(type)) {
-      n.children = props.children ? props.children.slice() : [];
-    } else {
-      delete n.children;
-    }
+    // OpenPencil exposes an empty children array on leaf nodes, too.
+    n.children = props.children ? props.children.slice() : [];
     if (!n.relativeTransform) n.relativeTransform = [[1, 0, n.x], [0, 1, n.y]];
     if (!n.absoluteTransform) n.absoluteTransform = [[1, 0, n.x], [0, 1, n.y]];
     if (!n.absoluteBoundingBox) n.absoluteBoundingBox = { x: n.x, y: n.y, width: n.width, height: n.height };

@@ -1321,7 +1321,9 @@ var AEShapeBuilder = (function () {
       var def = defs[i];
       if (isLuma) {
         // Luminance depends on the ORIGINAL colours, not on a white alpha silhouette.
-        addShapeGroup(contents, def, def.name || "Mask", false);
+        var lumaGroup = addShapeGroup(contents, def, def.name || "Mask", false);
+        if (def.opacity != null && def.opacity < 1)
+          lumaGroup.property("ADBE Vector Transform Group").property("ADBE Vector Group Opacity").setValue(def.opacity * 100);
         continue;
       }
       var grp = contents.addProperty("ADBE Vector Group");
@@ -1432,17 +1434,11 @@ var AEShapeBuilder = (function () {
 
           // A picture's slot: keep an empty layer purely to hold its place in the stack.
           // buildImages() drops the footage here later, so it lands at the right depth instead
-          // of on top of the whole scene. The plugin paints picture nodes with a flat marker
-          // colour (254,0,255) for the export, so they are recognised here.
-          var isSlot = !!sdata.imageSlot;
-          if (!isSlot && sdata.fill) {
-            isSlot = (Math.abs(sdata.fill[0] - 254 / 255) < 0.01 &&
-                      Math.abs(sdata.fill[1]) < 0.01 &&
-                      Math.abs(sdata.fill[2] - 1) < 0.01);
-          }
-          if (isSlot && !sdata.stroke && !sdata.strokeGradient && !sdata.layerStroke &&
-              !sdata.gradient && (!sdata.fill || (Math.abs(sdata.fill[0] - 254 / 255) < 0.01 &&
-              Math.abs(sdata.fill[1]) < 0.01 && Math.abs(sdata.fill[2] - 1) < 0.01))) {
+          // of on top of the whole scene. Only legacy SVG uses magenta as a marker.
+          var isSlot = sdata.fill ? (opts.legacyImageMarkers &&
+              Math.abs(sdata.fill[0] - 254 / 255) < 0.01 && Math.abs(sdata.fill[1]) < 0.01 &&
+              Math.abs(sdata.fill[2] - 1) < 0.01) : sdata.imageSlot;
+          if (isSlot && !sdata.stroke && !sdata.strokeGradient && !sdata.layerStroke && !sdata.gradient) {
             lyr.name = "MK image slot";
             lyr.enabled = false;
             zeroTransform(lyr);

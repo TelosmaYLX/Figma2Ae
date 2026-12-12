@@ -543,7 +543,7 @@ function packetStrokeToPsd(paint, nd, bounds, fillEnabled) {
   return {
     strokeEnabled: true,
     fillEnabled: !!fillEnabled,
-    lineWidth: { value: nd.strokeWeight || 1, units: 'Pixels' },
+    lineWidth: { value: nd.strokeWeight ?? 1, units: 'Pixels' },
     lineDashOffset: { value: 0, units: 'Pixels' },
     miterLimit: typeof nd.miter === 'number' ? nd.miter : 100,
     lineCapType: capMap[nd.cap] || 'butt',
@@ -559,16 +559,27 @@ function packetStrokeToPsd(paint, nd, bounds, fillEnabled) {
   };
 }
 
+function maskLuma(r, g, b) {
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function solidMaskOpacity(node) {
+  const opacity = node.opacity ?? 1;
+  if (node.maskType === 'VECTOR') return opacity;
+  const paint = node.fills?.[0];
+  const luma = node.maskType === 'LUMINANCE' && paint?.color ? maskLuma(...paint.color) : 1;
+  return opacity * (paint?.opacity ?? 1) * luma;
+}
+
 async function buildRasterMaskFromImage(im) {
   const decoded = await decodeImageRgba(Buffer.from(im.data, 'base64'), im.ext);
   const resized = resizeRgba(decoded, im.w || decoded.width, im.h || decoded.height);
   const isLuma = im.maskType === 'LUMINANCE';
+  const opacity = im.opacity ?? 1;
   const buf = resized.data;
   for (let i = 0; i < buf.length; i += 4) {
-    const a = buf[i + 3] / 255;
-    const v = isLuma
-      ? Math.round((0.2126 * buf[i] + 0.7152 * buf[i + 1] + 0.0722 * buf[i + 2]) * a)
-      : buf[i + 3];
+    const luma = isLuma ? maskLuma(buf[i], buf[i + 1], buf[i + 2]) / 255 : 1;
+    const v = Math.round(buf[i + 3] * opacity * luma);
     buf[i] = v; buf[i + 1] = v; buf[i + 2] = v; buf[i + 3] = 255;
   }
   const left = Math.round(im.x || 0), top = Math.round(im.y || 0);
@@ -589,12 +600,20 @@ async function applyPacketMask(layers, name, maskId, vectorMasksById, rasterMask
 
   if (vMaskNode) {
     const vMask = svgPathsToPsdVectorMask(vMaskNode.paths || [], vMaskNode.matrix);
-    if (!vMask || clipCoversLayers(vMask, layers)) return layers;
-    if (layers.length === 1 && !layers[0].vectorMask) {
-      layers[0].vectorMask = vMask;
+    if (!vMask) return layers;
+    // A full-cover rectangle can drop its path, but its coverage still applies
+    // once to the composited artwork, including overlapping fills and strokes.
+    const opacity = solidMaskOpacity(vMaskNode);
+    const covers = clipCoversLayers(vMask, layers);
+    if (covers && opacity === 1) return layers;
+    if (layers.length === 1 && (covers || !layers[0].vectorMask)) {
+      if (!covers) layers[0].vectorMask = vMask;
+      layers[0].opacity = (layers[0].opacity ?? 1) * opacity;
       return layers;
     }
-    return [{ name: name || 'Mask Group', children: layers, blendMode: 'pass through', opacity: 1, vectorMask: vMask }];
+    const group = { name: name || 'Mask Group', children: layers, blendMode: 'pass through', opacity };
+    if (!covers) group.vectorMask = vMask;
+    return [group];
   }
 
   const rMask = await buildRasterMaskFromImage(rMaskImg);
@@ -615,7 +634,7 @@ async function buildPsdShapeLayers(nd, vectorMasksById, rasterMasksById) {
   if (vm) {
     const bounds = vectorMaskBounds(vm);
     let rawFills = (nd.fills || []).filter(visibleShapePaint);
-    let rawStrokes = (nd.strokes || []).filter(visibleShapePaint);
+    let rawStrokes = nd.strokeWeight === 0 ? [] : (nd.strokes || []).filter(visibleShapePaint);
 
     if (nd.strokeAsFill && rawStrokes.length) {
       rawFills = rawStrokes;

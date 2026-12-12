@@ -10,7 +10,97 @@ function picture(name, hash, mode, extra = {}) {
   });
 }
 
+async function checkComplexImagePaints() {
+  const image = (imageHash, extra) => ({type:'IMAGE', imageHash, scaleMode:'FILL', ...extra});
+  const solid = {type:'SOLID', color:{r:1,g:0,b:0}};
+  const geometry = [{data:'M0 0H100V60H0Z', windingRule:'NONZERO'}];
+  const caption = node('TEXT','Editable caption',{fills:[solid]});
+  const frame = node('FRAME','Stacked background',{
+    children:[caption], fillGeometry:geometry, opacity:.6, clipsContent:true,
+    absoluteRenderBounds:{x:16,y:26,width:108,height:68},
+    fills:[image('base'), solid, image('overlay',{opacity:.45})],
+    strokes:[image('border')], strokeWeight:4, strokeAlign:'OUTSIDE'
+  });
+  const rotate = picture('Rotated paint','turn','FIT',{rotation:90,opacity:.7});
+  rotate.opacity = .4;
+  const mixed = picture('Independent corners','corners','FIT');
+  Object.assign(mixed,{topLeftRadius:0,topRightRadius:12,bottomRightRadius:8,bottomLeftRadius:0});
+  const star = node('STAR','Star',{fills:[image('star')],fillGeometry:[{data:'M50 0L100 60H0Z',windingRule:'NONZERO'}],
+    strokes:[solid],strokeWeight:2});
+  const ring = node('ELLIPSE','Ring',{fills:[image('arc')],arcData:{innerRadius:.6,startingAngle:0,endingAngle:Math.PI*2}});
+  const text = node('TEXT','Photo text',{fills:[image('letters')]});
+  const rich = node('TEXT','Mixed photo text',{getStyledTextSegments() {
+    return [{characters:'A',fills:[solid]},{characters:'B',fills:[image('letters')]}];
+  }});
+  const edge = node('RECTANGLE','Photo stroke',{fillGeometry:geometry,fills:[solid],strokes:[image('edge')],strokeWeight:3});
+  const mask = node('RECTANGLE','Mask',{isMask:true,fillGeometry:geometry,fills:[solid]});
+  const h = harness(group('Scene',[frame,rotate,mixed,ring,text,rich,edge,group('Masked star',[mask,star])]));
+  rich.fills = mixed.cornerRadius = h.figma.mixed;
+  const renders = [];
+  h.figma.currentPage.appendChild = n => { n.parent = h.figma.currentPage; };
+  h.figma.getImageByHash = hash => { throw new Error('Unexpected raw image: ' + hash); };
+  h.figma.createRectangle = () => {
+    const rect = node('RECTANGLE','Paint');
+    rect.resizeWithoutConstraints = (width,height) => Object.assign(rect,{width,height});
+    rect.remove = () => { rect.removed = true; };
+    Object.defineProperty(rect,'absoluteRenderBounds',{get() {
+      const pad = rect.strokeAlign === 'OUTSIDE' ? rect.strokeWeight : 0;
+      return {x:20-pad,y:30-pad,width:100+pad*2,height:60+pad*2};
+    }});
+    rect.exportAsync = async ({constraint}) => {
+      renders.push(rect);
+      return png(rect.absoluteRenderBounds.width*constraint.value,rect.absoluteRenderBounds.height*constraint.value);
+    };
+    return rect;
+  };
+  for (const target of ['ae','aep','psd','web']) {
+    for (const rasterScale of [1,2,'original']) {
+      renders.length = 0;
+      const {images,ship} = await h.run(true,true,true,false,{
+        target,rasterScale,outlineTexts:false,nativeImageMasks:true,skipReferences:true,deferHashImages:true
+      });
+      assert.equal(ship.imageCount,9);
+      assert.equal(images.length,9);
+      assert.deepEqual(ship.texts.map(t=>t.sourceId),[caption.id]);
+      assert.deepEqual(ship.nodes.map(s=>s.sourceId),[mask.id,star.id]);
+      assert.equal(ship.nodes[1].fills.length,0);
+      assert.equal(ship.nodes[1].strokes.length,1);
+      for (const layer of [rotate,mixed,star,ring,text,rich,edge]) {
+        const im = images.find(i=>i.sourceId===layer.id);
+        assert.ok(im && !im.matte && im.rotation===0 && im.rasterScale===(rasterScale==='original'?1:rasterScale),layer.name);
+      }
+      assert.equal(images.find(i=>i.sourceId===star.id).maskId,ship.nodes[0].maskSource);
+      const [bg,border] = images.filter(i=>i.sourceId===frame.id).sort((a,b)=>a.z-b.z);
+      assert.deepEqual([bg.x,bg.y,bg.w,bg.h,bg.opacity],[0,0,100,60,1]);
+      assert.deepEqual([border.x,border.y,border.w,border.h,border.opacity],[-4,-4,108,68,1]);
+      assert.ok(bg.z<border.z && border.z<ship.texts[0].z);
+      const outer = ship.containers.find(c=>c.sourceId===frame.id && !c.clip);
+      const content = ship.containers.find(c=>c.sourceId===frame.id && c.clip);
+      assert.equal(outer.opacity,.6);
+      assert.deepEqual(outer.cb,{x:-4,y:-4,w:108,h:68});
+      assert.equal(bg.path.at(-1),outer.id);
+      assert.equal(border.path.at(-1),outer.id);
+      assert.ok(content.path.includes(outer.id) && ship.texts[0].path.includes(content.id));
+      assert.ok(content.z>border.z);
+      assert.equal(images.find(i=>i.sourceId===rotate.id).opacity,.4);
+      assert.equal(renders.length,4);
+      assert.ok(renders.every(r=>r.removed));
+      const borderPaint = renders.find(r=>r.strokes.length);
+      assert.deepEqual(borderPaint.strokes,frame.strokes);
+      assert.equal(borderPaint.fills.length,0);
+      assert.deepEqual(renders.find(r=>r.fills.length===3).fills,frame.fills);
+      assert.ok(renders.some(r=>r.fills[0]?.rotation===90 && r.fills[0].opacity===.7 && r.opacity===1));
+      assert.ok(renders.some(r=>r.topRightRadius===12 && r.bottomRightRadius===8));
+    }
+  }
+  const outlined = await h.run(true,true,true,false,{target:'aep',outlineTexts:true,skipReferences:true});
+  assert.ok(outlined.ship.nodes.some(n=>n.sourceId===caption.id));
+  assert.ok(!outlined.ship.nodes.some(n=>n.sourceId===text.id || n.sourceId===rich.id));
+  assert.equal(outlined.images.filter(im=>im.sourceId===text.id || im.sourceId===rich.id).length,2);
+}
+
 async function check() {
+  await checkComplexImagePaints();
   // The harness places each picture on a 100 x 60 pixel-aligned rectangle.
   const logo = picture('Logo', 'large', 'FIT', {opacity: 0.75});
   logo.opacity = 0.5;
@@ -265,7 +355,7 @@ async function check() {
         'Skewed container keeps its own vector stroke alongside the image fill');
     }
   }
-  console.log('PASS: original image bytes, dimensions and crop across all targets; native 1–4x web and PSD sampling; native skewed images + non-primitive fallback');
+  console.log('PASS: complex image fills, text, clipped image borders, original bytes and crop across all targets; native 1–4x web and PSD sampling; skewed images');
 }
 
 check().catch(error => { console.error(error); process.exitCode = 1; });

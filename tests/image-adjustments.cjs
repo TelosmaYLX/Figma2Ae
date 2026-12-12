@@ -125,10 +125,16 @@ async function checkFrameFills() {
 
   const plain = frameFixture({contrast:0});
   plain.frame.fills.push({type:'IMAGE', imageHash:'photo', visible:false, filters});
+  const layered = await plain.h.run();
+  assert.equal(layered.images[0].rasterScale,1,'The mixed-corner background still needs its source paint stack');
+  assert.deepEqual(plain.renders[0].node.fills,plain.frame.fills);
+  assert.equal(plain.reads(),0);
+  plain.frame.fills.shift();
+  Object.assign(plain.frame,{cornerRadius:0,topLeftRadius:0,topRightRadius:0,bottomLeftRadius:0,bottomRightRadius:0});
   const untouched = await plain.h.run();
   assert.equal(untouched.images[0].rasterScale,null);
   assert.equal(plain.reads(),1);
-  assert.deepEqual(plain.created,[]);
+  assert.equal(plain.created.length,1,'A hidden adjusted paint must not cause another render');
 
   await root.h.context.exportSelectionSVG(true,true,true,false,false,false,{target:'aep'});
   const error = root.h.messages.at(-2);

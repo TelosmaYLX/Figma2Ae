@@ -256,6 +256,8 @@ async function checkInvisiblePaintsAndClips() {
     {...shape, name: 'Invisible guide', opacity: 0.4, fills: [clear], strokes: [clear]},
     {...shape, name: 'Plain fill', fills: [solid], strokes: [clear]},
     {...shape, name: 'Stroke only', fills: [clear], strokes: [solid]},
+    {...shape, name: 'Zero width', fills: [solid], strokes: [solid], strokeWeight: 0},
+    {...shape, name: 'Empty border', fills: [], strokes: [solid], strokeWeight: 0},
     {...shape, name: 'Overflow', fills: [solid], matrix: [1, 0, 0, 1, 2, 0], path: ['outer', 'inner']},
     {...shape, name: 'Source mask', maskSource: 'square'},
     {...shape, name: 'Masked shape', maskId: 'square', fills: [solid]},
@@ -271,6 +273,9 @@ async function checkInvisiblePaintsAndClips() {
   assert.ok(layer('Plain fill').vectorMask);
   assert.equal(layer('Plain fill').vectorStroke, undefined);
   assert.equal(layer('Stroke only').vectorStroke.fillEnabled, false);
+  assert.equal(layer('Stroke only').vectorStroke.lineWidth.value, 1);
+  assert.equal(layer('Zero width').vectorStroke, undefined);
+  assert.equal(layer('Empty border'), undefined);
   assert.equal(layer('Outer').vectorMask, undefined);
   assert.ok(layer('Outer').children[0].vectorMask, 'inner frame still cuts its overflowing child');
   assert.ok(layer('Masked shape').vectorFill && layer('Masked shape').vectorMask, 'editable shape keeps its path');
@@ -278,6 +283,42 @@ async function checkInvisiblePaintsAndClips() {
   assert.equal(layer('Transparent margin').vectorMask, undefined);
   assert.ok(layer('One alpha level').vectorMask);
   assert.ok(layer('Ellipse').vectorMask);
+}
+
+async function checkSolidMaskOpacity() {
+  const solid = {kind: 'solid', color: [1, 1, 1]};
+  const shape = {paths: [{d: 'M0 0H8V8H0Z'}], fills: [solid]};
+  const bytes = encodePngRgba(1, 1, new Uint8ClampedArray([255, 0, 0, 128]));
+  const cases = [
+    ['ALPHA', [0, 0, 0], 0.5, 0.25],
+    ['ALPHA', [1, 1, 1], 0, 0],
+    ['LUMINANCE', [0, 0, 0], 1, 0],
+    ['LUMINANCE', [1, 0, 0], 0.5, 0.25 * 0.2126],
+    ['VECTOR', [0, 0, 0], 0, 0.5],
+  ];
+  for (const [maskType, color, fillOpacity, coverage] of cases) {
+    const {buffer} = await buildPsdBuffer({
+      frame: {width: 16, height: 16},
+      nodes: [
+        {...shape, maskSource: 'm', maskType, opacity: 0.5, fills: [{...solid, color, opacity: fillOpacity}]},
+        {...shape, name: 'Covered', maskId: 'm', opacity: 0.8},
+        {...shape, name: 'Clipped', maskId: 'm', matrix: [1, 0, 0, 1, 2, 2], opacity: 0.8},
+        {...shape, name: 'Overlapping fills', maskId: 'm', fills: [solid, solid]},
+        {...shape, name: 'Bitmap matte', maskId: 'r'},
+      ],
+      images: [{w: 1, h: 1, maskSource: 'r', maskType, opacity: 0.5, data: bytes.toString('base64')}],
+    });
+    const {children: [covered, clipped, multi, bitmap]} = readPsd(buffer, {useImageData: true, skipCompositeImageData: true});
+    const quantized = value => Math.round(value * 255) / 255;
+    assert.equal(covered.opacity, quantized(coverage * 0.8), maskType);
+    assert.ok(covered.vectorFill && covered.vectorMask);
+    assert.ok(clipped.vectorMask && clipped.children[0].vectorMask);
+    assert.equal(clipped.opacity, quantized(coverage));
+    assert.equal(clipped.children[0].opacity, 0.8);
+    assert.equal(multi.opacity, quantized(coverage));
+    assert.deepEqual(multi.children.map(layer => layer.opacity), [1, 1]);
+    assert.equal(bitmap.mask.imageData.data[0], maskType === 'LUMINANCE' ? 14 : 64);
+  }
 }
 
 async function checkRasterScaleSmartObjects() {
@@ -344,6 +385,7 @@ async function checkMaskedBlendsAndMinification() {
   await checkImagePlacement();
   await checkInvisiblePaintsAndClips();
   await checkMaskedBlendsAndMinification();
+  await checkSolidMaskOpacity();
   await checkRasterScaleSmartObjects();
   // The curve peaks at y=75. Its two handles extend to 100.
   const ramp = {kind: 'grad', type: 'linear', p0: [52.5, 30], p1: [67.5, 45],

@@ -404,6 +404,38 @@ function testAeBuilderOrganize() {
   assert.deepEqual(Array.from(wrapLayer.source.layer(1).values['ADBE Position']), [-10, -10, 0]);
   assert.deepEqual(Array.from(wrapLayer.values['ADBE Anchor Point']), [40, 20, 0]);
   assert.deepEqual(Array.from(wrapLayer.values['ADBE Position']), [40, 20, 0]);
+
+  const lumaComp = new CompItem();
+  const mask = {...model.shapes[0], maskType: 'LUMINANCE', fill: [1, 0, 0], opacity: 0.5, fillOpacity: 0.25};
+  builder.build({shapes: [mask, {...model.shapes[1], maskId: 'm1'}]}, {comp: lumaComp});
+  const art = lumaComp.layer(2);
+  assert.equal(art.trackMatteType, 'LUMA');
+  assert.deepEqual(Array.from(art.trackMatte.values['ADBE Vector Fill Color']), [1, 0, 0, 1]);
+  assert.equal(art.trackMatte.values['ADBE Vector Fill Opacity'], 25);
+  assert.equal(art.trackMatte.values['ADBE Vector Group Opacity'], 50);
+
+  const parser = require('../host/figma/svgParser.js');
+  const paints = [[1, 0, 1], [254 / 255, 0, 1], [1, 0, 0]];
+  const nodes = paints.map((color, i) => ({
+    name: 'Color ' + i, paths: [{d: 'M0 0H40V20H0Z'}], matrix: [1, 0, 0, 1, 0, 0],
+    fills: [{kind: 'solid', color, opacity: 1}], strokes: []
+  }));
+  nodes.push({...nodes[0], imageFill: true, fills: [{kind: 'image'}]});
+  const colors = new CompItem();
+  builder.build(parser.fromNodes(nodes, 400, 320), {comp: colors});
+  assert.equal(colors.items.filter(l => !l.enabled).length, 1, 'Only explicit image slots should be hidden');
+  assert.equal(colors.layer(1).name, 'MK image slot');
+  paints.forEach((color, i) => {
+    const layer = colors.items.find(l => l.name === 'Color ' + i);
+    assert.deepEqual(Array.from(layer.values['ADBE Vector Fill Color']), color.concat(1));
+  });
+  ctx.SVGParser = parser;
+  vm.runInContext(fs.readFileSync(path.join(root, 'host/figma/figmaRunner.jsx'), 'utf8'), ctx);
+  const legacy = new CompItem();
+  const svg = '<svg width="40" height="20"><rect width="40" height="20" fill="#fe00ff"/></svg>';
+  assert.match(ctx.runSvgToShapes(svg, null, null, 0, 0, null, null, legacy), /^OK/);
+  assert.equal(legacy.layer(1).name, 'MK image slot');
+  assert.equal(legacy.layer(1).enabled, false);
 }
 
 async function testUiBridgeFlow() {
@@ -469,6 +501,7 @@ async function testUiBridgeFlow() {
 async function check() {
   const scene = buildScene();
   const h = harness(scene);
+  scene.children.find(n => n.name === '光标').fills = h.figma.mixed;
   attachMockRenders(scene, h);
 
   // 1. organize=true, precompLayers=true, ignoreHidden=false, target='aep'

@@ -60,7 +60,7 @@ function runSvgToShapes(pathOrSvg, gradientPresets, effects, shiftX, shiftY, ima
     _mkShiftModel(model, Number(shiftX) || 0, Number(shiftY) || 0);
     if (!model.shapes.length) return "ERROR: 没有支持的形状（路径、矩形、圆形、椭圆、直线或多边形）。";
 
-    var layers = AEShapeBuilder.build(model, { comp: comp, oneLayer: false, name: name, gradientPresets: gradientPresets || null,
+    var layers = AEShapeBuilder.build(model, { comp: comp, oneLayer: false, legacyImageMarkers: true, name: name, gradientPresets: gradientPresets || null,
                                              effects: effects || null, imageMasks: imageMasks, imageFolder: imageFolder });
     return "OK: 已从 " + model.shapes.length + " 个形状创建 " + layers.length + " 个形状图层。";
   } catch (e) {

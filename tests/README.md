@@ -184,6 +184,8 @@ AEP 写入错误通过 Python → Node → HTTP → UI 保留原图层 ID。实�
 
 ## 图片保存位置
 
+桥接回归用独立端口检查 WebSocket 与 HTTP。两批相同图数的任务交错完成时，图片、目标合成和取消请求按批次匹配。测试也检查逐字节拆分的中文、表情和错误回执。
+
 只有 Figma 插件显示“图片保存位置”，右侧文件夹按钮可重新选择；完整地址支持换行和复制。目录仍由 AE 面板记住（`localStorage` 的 `f2a.imageFolder`），Figma 通过 HTTP 路由读取和更换，AE 面板本身不再显示这一行。首次点击“发送到 After Effects”时，如未设置目录或原目录已失效，会先打开目录窗口；取消或选择失败时不开始导出。图片先写入所选目录，再通过该目录交给 AE 导入。
 
 ```powershell
@@ -237,6 +239,19 @@ node scripts/ae-eval.mjs tests/ae-punctuation.jsx artifacts/fidelity/punctuation
 导出检查覆盖已渲染 PNG 不重复旋转、原始位图保留旋转、柔光分层顺序、保留原遮罩、文字描边，以及导出失败后还原 Figma 属性。AE 检查使用真实副标题，验证普通文字和富文本的标点宽度，同时保留其他字符的字偶距，并检查图层样式中的外侧文字描边。
 
 光效对照的历史渲染与对照图位于 `artifacts/fidelity/`，不进入 Git；当时从原 SVG 提取普通纹理和两层柔光的提取、回放脚本依赖样例工程，已随该工程一并移除。当前由 `export-fidelity.cjs` 验证 Figma 端导出状态与分层行为。
+
+## 填充、描边和蒙版
+
+```powershell
+node tests/node-paints.cjs
+node tests/web-image-sampling.cjs
+node tests/precomp-layers.cjs
+node tests/openpencil.cjs
+node tests/psd-export.cjs
+node tests/web-export.cjs
+```
+
+模拟节点覆盖多图填充、图片文字和描边、独立旋转、混合圆角、分区矢量、空子节点、单边和零宽描边。AE 构建器用模拟合成区分普通洋红形状与旧 SVG 占位符。蒙版测试检查 PSD 回读结果和 Edge 实际渲染的透明度与亮度。
 
 ## 图层样式描边
 
