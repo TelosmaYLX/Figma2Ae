@@ -88,6 +88,8 @@ flowchart LR
 
 保存后会得到一个同名文件夹，包含 `.aep`、`Assets/` 素材和 `report.json` 导出报告。在 AE 中打开 `.aep` 即可开始制作。移动或交付时请带上整个文件夹。
 
+AEP 和 HTML 请分别保存到不同文件夹。再次导出同一工程时，F2A 只清理上次报告登记的素材，保留自行添加的文件和 `Assets/Photoshop`。
+
 ### 导出像素级 HTML + CSS + JS 网页（形态 A）
 
 1. 启动本地导出服务（仓库开发模式运行 `node scripts/aep-server.cjs --workspace`，或使用已更新的 F2A 服务）。

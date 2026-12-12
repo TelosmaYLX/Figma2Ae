@@ -66,10 +66,11 @@ node tests/mcp-layer.cjs
 
 ## 导出检查与打开文件夹
 
-AEP 导出先完成 Figma 采集、图片处理和临时工程生成，再弹出原生保存窗口。可在窗口内修改工程文件夹名称，AEP 使用同名文件；同名目录已存在时覆盖其中的同名 AEP、`Assets/` 和 `report.json`，其他文件保留。字体缺失、图片损坏和不支持的效果均在选择位置前报错。取消、出错及保存完成后清理临时文件；成功后显示“打开文件夹”，开始新导出时隐藏旧按钮。
+AEP 导出先完成 Figma 采集、图片处理和临时工程生成，再弹出原生保存窗口。目录回归覆盖 AEP 和 HTML 同名冲突、命令行工程与面板工程冲突、旧版报告、未登记素材、Photoshop 子目录，以及文件占用和中途取消后的逐字节回读。
 
 ```powershell
 node tests/direct-aep.cjs
+node tests/publish-bundle.cjs
 node tests/direct-aep-ui.cjs
 node tests/aep-open-directory.cjs
 powershell -NoProfile -ExecutionPolicy Bypass -File tests/aep-open-directory.ps1

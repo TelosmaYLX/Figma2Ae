@@ -644,6 +644,10 @@ async function testServerAndUi(packet) {
     await fsp.appendFile(exported.entry, '<!-- stale -->');
     await fsp.mkdir(path.join(exported.directory, 'assets'), {recursive: true});
     await fsp.writeFile(path.join(exported.directory, 'assets', '9999.png'), 'stale');
+    const oldReport = path.join(exported.directory, 'report.json');
+    const oldBundle = JSON.parse(await fsp.readFile(oldReport, 'utf8'));
+    oldBundle.bundleAssets.push('9999.png');
+    await fsp.writeFile(oldReport, JSON.stringify(oldBundle));
     await fsp.writeFile(path.join(exported.directory, 'notes.txt'), 'keep');
     const again = await (await fetch(base + '/export-web', {
       method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({packet}),

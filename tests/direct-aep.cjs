@@ -157,6 +157,10 @@ async function check() {
     failOpenFile=true;const fileError=await openFile({exportId:exported.exportId});assert.equal(fileError.status,400);assert.match((await fileError.json()).error,/File open failure/);failOpenFile=false;
     await fs.writeFile(path.join(exported.directory,'notes.txt'),'keep');
     await fs.writeFile(path.join(exported.directory,'Assets','0009.png'),'stale');
+    const oldReport=path.join(exported.directory,'report.json');
+    const oldBundle=JSON.parse(await fs.readFile(oldReport,'utf8'));
+    oldBundle.bundleAssets.push('0009.png');
+    await fs.writeFile(oldReport,JSON.stringify(oldBundle));
     const second=await post({packet:{...named,duration:7}});
     assert.equal(second.status,200,await second.clone().text());
     const duplicate=await second.json();

@@ -44,7 +44,7 @@ const files = [
     'open-aep-directory.ps1', 'start-aep-export.ps1', 'set-autostart.ps1',
     'install-aep-launcher.ps1', 'install-ae-plugins.ps1', 'install-mcp.ps1', 'install-mcp-dsh.cjs',
     'install-f2a.ps1', 'install-photoshop.ps1', 'install-files.cjs', 'update-f2a.ps1'].map(f => 'scripts/' + f),
-  ...['choose-destination.py', 'packet.cjs', 'requirements.txt', 'writer.py', 'image_grade.py',
+  ...['choose-destination.py', 'packet.cjs', 'publish.cjs', 'requirements.txt', 'writer.py', 'image_grade.py',
     'figma_grade.py', 'figma-image-grade-effect.bin', 'figma_blur.py', 'figma-background-blur-effect.bin',
     'render_preview.py', 'image-grade-effects.bin'].map(f => 'scripts/aep/' + f),
   ...['writer.cjs', 'choose-web-destination.ps1'].map(f => 'scripts/web/' + f),
