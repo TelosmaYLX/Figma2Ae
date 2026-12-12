@@ -1248,6 +1248,20 @@ async function testFractionalDpiAlignment() {
 async function check() {
   const scene = buildDemoScene();
   const h = harness(scene);
+  // The plugin evaluates luminance in a transparent frame with a white backing.
+  h.figma.createRectangle = () => ({
+    resizeWithoutConstraints(w, h) { this.width = w; this.height = h; },
+    remove() {},
+  });
+  const luma = scene.children.find(n => n.name === '亮度蒙版组').children[0];
+  luma.exportAsync = async function () {
+    const [mask, backing] = this.children;
+    assert.equal(mask.maskType, 'LUMINANCE');
+    assert.equal(mask.isMask, true);
+    assert.deepEqual({...backing.fills[0].color}, {r: 1, g: 1, b: 1});
+    const alpha = Math.round(255 * mask.fills[0].color.r);
+    return makePng(this.width, this.height, () => [255, 255, 255, alpha]);
+  };
   const midGrayPng = makePng(90, 90, () => [128, 128, 128, 255]);
   const refPng = makePng(640, 420, () => [20, 23, 33, 255]);
   h.figma.getImageByHash = hash => {

@@ -13,6 +13,43 @@ const rect = (name, props) => node('RECTANGLE', name, {
   fillGeometry: [geo('M0 0H100V60H0Z')], fills: [white], children: [], ...props,
 });
 
+async function checkOpenPencilBorders() {
+  const props = {
+    strokes: [black], strokeWeight: 0, strokeTopWeight: 0, strokeRightWeight: 0,
+    strokeBottomWeight: 4, strokeLeftWeight: 0,
+    strokeGeometry: [geo('M0 56 L0 64 L100 64 L100 56 L0 56 Z')],
+  };
+  const edges = ['INSIDE','CENTER','OUTSIDE'].map(strokeAlign => rect(strokeAlign, {...props, strokeAlign}));
+  const narrow = ['INSIDE','CENTER','OUTSIDE'].map(strokeAlign => rect('Thin '+strokeAlign,
+    {...props, strokeAlign, width:15, height:4, strokeBottomWeight:12}));
+  const sides = rect('Sides', {...props, strokeTopWeight: 2, strokeRightWeight: 3, strokeLeftWeight: 5, strokeAlign: 'INSIDE'});
+  const curved = rect('Curved', {...props, strokeAlign: 'INSIDE', cornerRadius: 12});
+  const frame = node('FRAME', 'Frame border', {...props, strokeAlign:'OUTSIDE', clipsContent:true,
+    fills:[white], fillGeometry:[geo('M0 0H100V60H0Z')], children:[rect('Child', {})]});
+  const h = harness(node('FRAME', 'Page', {children:[...edges,...narrow,sides,curved,frame]}));
+  h.figma.__f2aOpenPencil = true;
+  h.figma.createRectangle = () => ({});
+  const proxy = h.context._tempRectProxy({...props, strokeWeight:4, strokeBottomWeight:0});
+  assert.equal(proxy.strokeWeight, 4);
+  assert.equal(Object.hasOwn(proxy, 'strokeBottomWeight'), false, 'Writing 0 would disable the uniform border');
+  assert.equal(h.context._tempRectProxy(props).strokeBottomWeight, 4);
+  for (const target of ['ae','aep','psd','web']) {
+    const {ship} = await h.run(true, true, true, false, {target, skipReferences:true, enableClip:true});
+    const outline = name => ship.nodes.find(n=>n.name===name).outlinedStrokes[0].paths[0];
+    assert.equal(outline('INSIDE').d, 'M0 56H100V60H0Z');
+    assert.equal(outline('CENTER').d, 'M0 58H100V62H0Z');
+    assert.equal(outline('OUTSIDE').d, 'M0 60H100V64H0Z');
+    assert.equal(outline('Thin INSIDE').d, 'M0 0H15V4H0Z');
+    assert.equal(outline('Thin CENTER').d, 'M0 0H15V10H0Z');
+    assert.equal(outline('Thin OUTSIDE').d, 'M0 4H15V16H0Z');
+    assert.equal(outline('Sides').d, 'M0 0L100 0L100 60L0 60ZM5 2L97 2L97 56L5 56Z');
+    assert.equal(outline('Sides').evenOdd, true);
+    assert.match(outline('Curved').d, /C/);
+    assert.equal(ship.containers.find(c=>c.name==='Frame border').clip, false);
+    assert.ok(ship.containers.some(c=>c.sourceId===frame.id && c.clip));
+  }
+}
+
 async function check(target) {
   const run = {target, skipReferences: true, nativeImageMasks: true, mergeBlends: true};
   const cursor = node('VECTOR', 'Cursor', {
@@ -89,6 +126,7 @@ async function check(target) {
 }
 
 (async () => {
+  await checkOpenPencilBorders();
   for (const target of ['ae', 'aep', 'psd', 'web']) await check(target);
   console.log('PASS: mixed regions, empty leaf children, single-side and zero-width strokes on all four targets');
 })().catch(error => { console.error(error); process.exitCode = 1; });

@@ -63,8 +63,11 @@ function _tempRectProxy(n, root) {
   if (typeof rect.resizeWithoutConstraints === 'function') rect.resizeWithoutConstraints(n.width, n.height);
   else if (typeof rect.resize === 'function') rect.resize(n.width, n.height);
   var keys = ['cornerRadius', 'topLeftRadius', 'topRightRadius', 'bottomRightRadius', 'bottomLeftRadius', 'cornerSmoothing',
-    'strokeWeight', 'strokeAlign', 'strokeCap', 'strokeJoin', 'strokeMiterLimit',
-    'strokeTopWeight', 'strokeRightWeight', 'strokeBottomWeight', 'strokeLeftWeight'];
+    'strokeWeight', 'strokeAlign', 'strokeCap', 'strokeJoin', 'strokeMiterLimit'];
+  // OpenPencil returns four zeros for a uniform stroke. Writing those zeros
+  // switches the proxy to independent sides and erases the entire border.
+  if (!figma.__f2aOpenPencil || _independentStroke(n))
+    keys.push('strokeTopWeight', 'strokeRightWeight', 'strokeBottomWeight', 'strokeLeftWeight');
   for (var i = 0; i < keys.length; i++) {
     var key = keys[i];
     if (typeof n[key] === 'number' || typeof n[key] === 'string') {
@@ -710,8 +713,7 @@ function _nativeMaskGeometrySupported(mask) {
   if (mask.maskType === 'VECTOR' && (visible[0].opacity != null && visible[0].opacity !== 1)) return false;
   return true;
 }
-function _nativeMaskSupported(run, organize) {
-  if (!_nativeMaskGeometrySupported(run.mask)) return false;
+function _nativeMaskContentSupported(run, organize) {
   function supported(n) {
     if (_ignoreHidden && _isHidden(n)) return true;
     if (_isContainer(n) && (!organize || (n.effects || []).some(function (e) { return e.visible !== false; }))) return false;
@@ -1137,17 +1139,25 @@ function _collectRasterCandidates(root, organize, matchSourceRendering, mergedSc
         var run = runs[mi];
         // A mask without exported siblings contributes no artwork of its own.
         if (run.members.length < 2) { _markRaster(run.mask); continue; }
-        if (_nativeImageMasks && run.members.slice(1).some(_containsImage)) {
+        var sourceLuma = _rasterOptions.sourceLuma && run.mask.maskType === 'LUMINANCE';
+        var hasImage = run.members.slice(1).some(_containsImage);
+        // Without groups a partial matte must cover the composite once. Applying
+        // it to each flattened child would increase alpha where they overlap.
+        var separateImage = hasImage && _nativeImageMasks;
+        // A frame's own image paint can stay on its editable container even in merged mode.
+        var nativeContent = !separateImage && _nativeMaskContentSupported(run, organize);
+        var separateLuma = sourceLuma && nativeContent && (organize || run.members.length === 2);
+        if (separateImage || separateLuma) {
           _independentMasks[run.mask.id] = run.mask;
-          if (!_nativeMaskGeometrySupported(run.mask)) {
+          if (sourceLuma || !_nativeMaskGeometrySupported(run.mask)) {
             if (!_rasterWhole(run.mask)) _requireRasterOption(run.mask, 'masks', '需要单独渲染为遮罩图片');
             _markRaster(run.mask);
           }
           continue;
         }
-        if (_nativeMaskSupported(run, organize)) continue;
+        if (!sourceLuma && nativeContent && _nativeMaskGeometrySupported(run.mask)) continue;
         // Choosing merged image masks is itself an explicit request to bake that scope.
-        if (!run.members.slice(1).some(_containsImage)) _requireRasterOption(run.mask, 'masks', '无法转换为原生轨道遮罩');
+        if (!hasImage) _requireRasterOption(run.mask, 'masks', '无法转换为原生轨道遮罩');
         out.push({ node: n, mask: run.mask, members: run.members });
         for (var mm = 0; mm < run.members.length; mm++) _markRaster(run.members[mm]);
       }
@@ -1163,21 +1173,28 @@ async function _bakeIndependentMasks(root, organize) {
   var images = [];
   for (var id in _independentMasks) {
     var n = _independentMasks[id];
-    if (_nativeMaskGeometrySupported(n)) continue;
+    if (!_rasterByNode[id]) continue;
     var im = _rasterMeta(n, root, organize), maskType = n.maskType || 'ALPHA';
-    // Disabling a mask in place can enlarge its group and reflow an auto-layout ancestor.
-    var copy = _isolatedExportCopy(n, root);
-    try {
-      copy.isMask = false;
-      await _copyVariableModes(n, copy);
-      if (maskType === 'VECTOR') {
-        copy.fills = [{ type: 'SOLID', color: { r: 1, g: 1, b: 1 } }];
-        copy.strokes = []; copy.effects = []; copy.opacity = 1;
-      }
-      im.rasterNode = copy;
-      _updateRasterBounds(im);
-      im.rasterBytes = await _exportRasterPng(im);
-    } finally { copy.remove(); }
+    if (_rasterOptions.sourceLuma && maskType === 'LUMINANCE') {
+      // Let the source renderer mask opaque white. The resulting alpha already
+      // includes luminance, fill opacity and layer opacity, exactly once.
+      im.rasterBytes = await _exportRasterPng(im, true);
+      maskType = 'ALPHA';
+    } else {
+      // Disabling a mask in place can enlarge its group and reflow an auto-layout ancestor.
+      var copy = _isolatedExportCopy(n, root);
+      try {
+        copy.isMask = false;
+        await _copyVariableModes(n, copy);
+        if (maskType === 'VECTOR') {
+          copy.fills = [{ type: 'SOLID', color: { r: 1, g: 1, b: 1 } }];
+          copy.strokes = []; copy.effects = []; copy.opacity = 1;
+        }
+        im.rasterNode = copy;
+        _updateRasterBounds(im);
+        im.rasterBytes = await _exportRasterPng(im);
+      } finally { copy.remove(); }
+    }
     im.maskSource = id; im.maskType = maskType; im.maskId = null;
     im.opacity = 1; im.blend = 'NORMAL';
     delete im.rasterNode; delete im.rasterBounds;
@@ -1189,7 +1206,7 @@ async function _bakeIndependentMasks(root, organize) {
 // One mask over several siblings must composite their result once. Add a packet-only
 // precomp around that scope; nested Figma groups and their own masks stay inside it.
 function _nestIndependentMasks(root, organize, channels, containers) {
-  if (!_nativeImageMasks) return;
+  if (!Object.keys(_independentMasks).length) return;
   var scopes = [];
   (function walk(n) {
     if ((_ignoreHidden && _isHidden(n)) || _rasterByNode[n.id] || _maskSourceByNode[n.id]) return;
@@ -1732,18 +1749,29 @@ function _referenceRasterSections(n, needsBackdrop) {
   return sections.every(function (section) { return section.bounds && section.independent; }) ? sections : null;
 }
 
-async function _exportRasterPng(im) {
-  if (_rasterScheduler) await _rasterScheduler.checkpoint();
-  var n = im.rasterNode, b = n.absoluteRenderBounds || n.absoluteBoundingBox;
+function _rasterCanvasBounds(b, padInk) {
   var left = _rasterOrigin.x + Math.floor((b.x - _rasterOrigin.x) * _rasterScale + 0.000001) / _rasterScale;
   var top = _rasterOrigin.y + Math.floor((b.y - _rasterOrigin.y) * _rasterScale + 0.000001) / _rasterScale;
   var width = Math.max(1, Math.ceil((b.x + b.width - left) * _rasterScale - 0.000001)) / _rasterScale;
   var height = Math.max(1, Math.ceil((b.y + b.height - top) * _rasterScale - 0.000001)) / _rasterScale;
+  // OpenPencil glyph ink may extend past the reported bounds. The PNG and
+  // its AE precomp need the same extra output pixel on all four edges.
+  var pad = padInk ? 1 / _rasterScale : 0;
+  return { x: left - pad, y: top - pad, w: width + 2 * pad, h: height + 2 * pad };
+}
+async function _exportRasterPng(im, sourceLuma) {
+  if (_rasterScheduler) await _rasterScheduler.checkpoint();
+  var n = im.rasterNode, b = n.absoluteRenderBounds || n.absoluteBoundingBox;
+  var box = _rasterCanvasBounds(b, figma.__f2aOpenPencil && n.type === 'TEXT' && !im.reference);
+  var left = box.x, top = box.y, width = box.w, height = box.h;
   var pixelW = Math.round(width * _rasterRenderScale), pixelH = Math.round(height * _rasterRenderScale);
   var tiled = _rasterScheduler && _rasterScheduler.shouldTile(pixelW, pixelH);
   // An extent just above a whole pixel can round up in exportAsync even though it
   // matches the grid within tolerance. Use the sized canvas to fix its pixel count.
-  if (!tiled && Math.abs(left - b.x) < 0.000001 && Math.abs(top - b.y) < 0.000001 &&
+  // Direct Figma export of a vector with mixed region fills can return a
+  // transparent 1x1 PNG. Its enclosing frame paints the regions correctly.
+  var needsFrame = sourceLuma || (n.type === 'VECTOR' && n.fills === figma.mixed);
+  if (!needsFrame && !tiled && Math.abs(left - b.x) < 0.000001 && Math.abs(top - b.y) < 0.000001 &&
       Math.abs(width - b.width) < 0.000001 && Math.abs(height - b.height) < 0.000001 &&
       Math.ceil(b.width * _rasterRenderScale) === Math.round(width * _rasterRenderScale) &&
       Math.ceil(b.height * _rasterRenderScale) === Math.round(height * _rasterRenderScale))
@@ -1765,7 +1793,7 @@ async function _exportRasterPng(im) {
       if (parent.layoutMode && parent.layoutMode !== 'NONE') frame.layoutPositioning = 'ABSOLUTE';
     }
     await _copyVariableModes(n, frame);
-    var copy = null;
+    var copy = null, white = null;
     var sections = tiled && im.reference ? _referenceRasterSections(n, needsBackdrop) : null;
     var plainImage = im.fillOnly && _isRect(n) && n.fills && n.fills.length === 1 && n.fills[0].type === 'IMAGE';
     function render(x, y, w, h) {
@@ -1776,6 +1804,11 @@ async function _exportRasterPng(im) {
       if (!copy) {
         copy = n.clone();
         frame.appendChild(copy);
+        if (sourceLuma) {
+          white = figma.createRectangle();
+          frame.appendChild(white);
+          white.fills = [{ type: 'SOLID', color: { r: 1, g: 1, b: 1 } }];
+        }
         if (sections) {
           copy.children.forEach(function (child, index) {
             sections[index].node = child;
@@ -1789,6 +1822,10 @@ async function _exportRasterPng(im) {
       if ((copy.width !== size.width || copy.height !== size.height) && typeof copy.resizeWithoutConstraints === 'function')
         copy.resizeWithoutConstraints(size.width, size.height);
       copy.relativeTransform = _matrixProduct(_inverseMatrix(frame.absoluteTransform), transform);
+      if (white) {
+        white.resizeWithoutConstraints(frame.width, frame.height);
+        white.x = white.y = 0;
+      }
       if (parking) {
         var r = l + w / _rasterRenderScale, btm = t + h / _rasterRenderScale, next = 0;
         var visible = sections.map(function (s) {
@@ -2098,14 +2135,16 @@ function _containerOwnBounds(n) {
   return { x: b.x - pad, y: b.y - pad, w: Math.max(1, b.width + pad * 2), h: Math.max(1, b.height + pad * 2) };
 }
 
-// A frame clips only its children. Keep its own outside image border and opacity
+// A frame clips only its children. Keep its own outside border and opacity
 // on the original frame and move the clip to the child artwork.
 function _clipImageBorderContent(containers, channels, rasterStrokeByNode) {
   var clips = {};
   containers.forEach(function (c) {
-    if (!c.clip || !rasterStrokeByNode[c.id]) return;
+    if (!c.clip) return;
     var n = _exportNodesById[c.id];
-    if (n.strokeAlign === 'INSIDE') return;
+    if (!n || n.strokeAlign === 'INSIDE') return;
+    if (!rasterStrokeByNode[c.id] && !(figma.__f2aOpenPencil && _independentStroke(n) &&
+        n.strokes && n.strokes.some(function (p) { return p.visible !== false; }))) return;
     c.clip = false;
     c.cb = _containerOwnBounds(n);
     if (!n.children.length) return;
@@ -2311,6 +2350,8 @@ function _wrapSingleLayers(root, organize, realContainerIds, shapes, texts, imag
       if (entry.kind === 'image') {
         if (row.rasterPass && row.rasterNode === ownerNode) continue; // Masked passes fit their owner's render bounds.
         if (row.rasterPass && row.rasterPass.keep && row.rasterPass.keep.length) includeBox(_unionNodesBounds(row.rasterPass.keep));
+        else if (figma.__f2aOpenPencil && row.rasterNode && row.rasterNode.type === 'TEXT')
+          includeBox(_rasterCanvasBounds(row.rasterNode.absoluteRenderBounds || row.rasterNode.absoluteBoundingBox, true));
         else if (row.rasterNode && !row.fillOnly) includeBox(_freshNodeBounds(row.rasterNode, true));
         else if (typeof row.x === 'number' && typeof row.y === 'number')
           includeBox({ x: row.x, y: row.y, w: Math.max(1, row.w || 0), h: Math.max(1, row.h || 0) });
@@ -2480,6 +2521,8 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
   _rasterOptions = {};
   for (var rasterKey in _rasterOptionNames) _rasterOptions[rasterKey] = rasterOptions[rasterKey] == null ?
     (rasterDefaults || (rasterKey === 'masks' && _nativeImageMasks)) : rasterOptions[rasterKey] === true;
+  // Older callers without the complex-mask option expect native luma mattes.
+  _rasterOptions.sourceLuma = rasterOptions.masks === true;
   _convertMasks = convertMasks === true || rasterDefaults || _nativeImageMasks || _rasterOptions.masks;
   _useOriginalImages = options.rasterScale === 'original';
   _rasterScale = _useOriginalImages || options.rasterScale == null ? 1 : Number(options.rasterScale);
@@ -2665,7 +2708,7 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
     }
 
     if (_precompLayers) _wrapSingleLayers(node, !!organize, realContainerIds, nodeShapes, texts, images, containers);
-    if (organize && Object.keys(rasterStrokeByNode).length)
+    if (organize && (figma.__f2aOpenPencil || Object.keys(rasterStrokeByNode).length))
       _clipImageBorderContent(containers, [nodeShapes || [], texts, images], rasterStrokeByNode);
     if (containers && containers.length) _markBlendPassThrough(containers, [nodeShapes || [], texts, images]);
     _applyExportBlendSuffixes([containers, nodeShapes, texts, images]);
@@ -3104,7 +3147,53 @@ function _independentStroke(n) {
   // OpenPencil may expose a numeric base weight alongside independent sides.
   return n.strokeWeight === figma.mixed || (typeof n.strokeTopWeight === 'number' &&
     (n.strokeTopWeight !== n.strokeRightWeight || n.strokeTopWeight !== n.strokeBottomWeight ||
-     n.strokeTopWeight !== n.strokeLeftWeight));
+     n.strokeTopWeight !== n.strokeLeftWeight ||
+     (figma.__f2aOpenPencil && n.strokeTopWeight > 0 && n.strokeTopWeight !== n.strokeWeight)));
+}
+// OpenPencil draws a double-width band and clips it to the inside or outside
+// of the rectangle. Its strokeGeometry exposes the band before that clip.
+function _openPencilStrokeBand(n) {
+  var t = n.strokeTopWeight, r = n.strokeRightWeight, b = n.strokeBottomWeight, l = n.strokeLeftWeight;
+  var w = n.width, h = n.height, radii = _rectCornerRadii(n);
+  var outside = n.strokeAlign === 'OUTSIDE' ? 1 : n.strokeAlign === 'INSIDE' ? 0 : 0.5;
+  // Keep a single straight edge as one tight editable path, without a coincident hole.
+  if ([t, r, b, l].filter(Boolean).length === 1 && !radii.some(Boolean)) {
+    // Only the inward part is clipped when the stroke is wider than the shape.
+    var inside = 1 - outside;
+    var x = r ? Math.max(0, w - r * inside) : -l * outside;
+    var y = b ? Math.max(0, h - b * inside) : -t * outside;
+    var endX = l ? Math.min(w, l * inside) : w + r * outside;
+    var endY = t ? Math.min(h, t * inside) : h + b * outside;
+    return [{windingRule: 'NONZERO', data: 'M' + x + ' ' + y + 'H' + endX + 'V' + endY + 'H' + x + 'Z'}];
+  }
+  function contour(offset) {
+    var x0 = -l * offset, y0 = -t * offset, x1 = w + r * offset, y1 = h + b * offset;
+    if (x0 >= x1 || y0 >= y1) return '';
+    var path = '';
+    function corner(i, x, y, sx, sy, horizontal, vertical) {
+      var radius = Math.min(radii[i], w / 2, h / 2);
+      var rx = radius, ry = radius;
+      if (offset > 0 && radius > 0) {
+        rx = ry = radius + offset * Math.min(horizontal || vertical, vertical || horizontal);
+      } else if (offset < 0) {
+        rx += offset * horizontal; ry += offset * vertical;
+      }
+      var move = i ? 'L' : 'M';
+      if (rx <= 0 || ry <= 0) { path += move + x + ' ' + y; return; }
+      var dx = sx * rx, dy = sy * ry, k = 1 - 0.5522847498307936;
+      if (i % 2) {
+        path += move + (x + dx) + ' ' + y + 'C' + (x + k * dx) + ' ' + y + ' ' + x + ' ' + (y + k * dy) + ' ' + x + ' ' + (y + dy);
+      } else {
+        path += move + x + ' ' + (y + dy) + 'C' + x + ' ' + (y + k * dy) + ' ' + (x + k * dx) + ' ' + y + ' ' + (x + dx) + ' ' + y;
+      }
+    }
+    corner(0, x0, y0,  1,  1, l, t);
+    corner(1, x1, y0, -1,  1, r, t);
+    corner(2, x1, y1, -1, -1, r, b);
+    corner(3, x0, y1,  1, -1, l, b);
+    return path + 'Z';
+  }
+  return [{windingRule: 'EVENODD', data: contour(outside) + contour(outside - 1)}];
 }
 function _zeroStroke(n) {
   return n.strokeWeight === 0 && !_independentStroke(n);
@@ -3202,9 +3291,10 @@ function _outlineExportStroke(n, root, force) {
   if (force ? !(n.strokes || []).some(function (p) { return p.visible !== false; }) || _zeroStroke(n) : !_needsStrokeOutline(n)) return null;
   var copy = null, outline = null;
   try {
-    // The host's stroke geometry already includes the individual widths, alignment and corners.
     if (_independentStroke(n)) {
-      var band = _nodeStrokeGeometry(n, root);
+      var sidedRect = figma.__f2aOpenPencil && (_isRect(n) || _isContainer(n)) &&
+        !(n.dashPattern && n.dashPattern.length) && !n.cornerSmoothing;
+      var band = sidedRect ? _openPencilStrokeBand(n) : _nodeStrokeGeometry(n, root);
       if (band.length) return _vectorPaintParts({fillGeometry: band, fills: n.strokes,
         absoluteTransform: n.absoluteTransform, width: n.width, height: n.height});
     }
