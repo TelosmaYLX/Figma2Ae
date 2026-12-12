@@ -217,7 +217,8 @@ var F2APhotoshopSmartObjects = (function () {
             var item = project.item(i);
             if (!(item instanceof FootageItem) || !item.file) continue;
             var dir = item.file.parent;
-            if ((/_\u667a\u80fd\u5bf9\u8c61\u7ec4$/.test(dir.displayName) || dir.displayName === 'Smart Objects') && !seen[dir.fsName]) {
+            var masks = /^PSD-[a-zA-Z0-9]{6}$/.test(dir.name) && /^Masks-[0-9a-f]{8}\.psd$/.test(item.file.name);
+            if ((masks || /_\u667a\u80fd\u5bf9\u8c61\u7ec4$/.test(dir.displayName) || dir.displayName === 'Smart Objects') && !seen[dir.fsName]) {
                 paths.push(encodeURIComponent(dir.fsName));
                 seen[dir.fsName] = true;
             }

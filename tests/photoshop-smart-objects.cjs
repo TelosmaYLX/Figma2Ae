@@ -442,6 +442,47 @@ async function run(root) {
     assert.equal((await send('/import-source', linked)).error, 'Test rejection');
     assert.deepEqual(await fs.readdir(sidecar), completed, 'failed retry preserves previous exports');
     assert.deepEqual(await fs.readdir(metadataDir), completedIndexes);
+
+    // The independent mask PSD is live footage too. A PSB update must not
+    // leave its group mask at the version captured by the first import.
+    rejectImport = false;
+    const maskSource = path.join(root, '图层蒙版.psd');
+    const saveMask = async (value, id = 81, color = 52) => {
+      const plane = {...pixels, data: new Uint8ClampedArray(pixels.data.length).fill(value)};
+      const paint = {...pixels, data: new Uint8ClampedArray(pixels.data)};
+      paint.data[0] = color;
+      const inner = Buffer.from(writePsd({width: 12, height: 8, children: [
+        {id, name: 'Folder', children: [{name: 'Paint', imageData: paint}],
+          mask: {top: 0, left: 0, imageData: plane}},
+      ]}, {psb: true, noBackground: true}));
+      await fs.writeFile(maskSource, Buffer.from(writePsd({width: 40, height: 40,
+        children: [placed('画面', 18, documentId)],
+        linkedFiles: [{id: documentId, name: 'Nested.psb', data: inner}]}, {noBackground: true})));
+      await fs.utimes(maskSource, new Date(), new Date(Date.now() + value * 1000));
+    };
+    await saveMask(32);
+    assert.ok((await send('/import-source', {file: maskSource, selection: [{name: '画面', selected: true}]})).ok);
+    const resource = jobSent.smartObjects.resources[0], sheet = resource.layout.maskFile;
+    const first = await fs.readFile(sheet);
+    const seconds = async file => Math.floor((await fs.stat(file)).mtimeMs / 1000);
+    const firstTimes = await Promise.all([resource.file, sheet].map(seconds));
+    const updates = [], masks = linkedSources();
+    const refreshMask = () => masks.refresh('reopened', () => [path.dirname(resource.file)], files => updates.push(...files));
+    await saveMask(220);
+    await refreshMask();
+    assert.deepEqual(updates.sort(), [resource.file, sheet].sort());
+    assert.notEqual(await seconds(resource.file), firstTimes[0], 'AE caches the PSB by whole seconds');
+    assert.notEqual(await seconds(sheet), firstTimes[1], 'the updated mask must invalidate its own cache');
+    const second = await fs.readFile(sheet);
+    assert.notDeepEqual(first, second);
+    await refreshMask();
+    assert.equal(updates.length, 2);
+    await saveMask(220, 81, 115);
+    await refreshMask();
+    assert.deepEqual(updates.slice(2), [resource.file], 'a color edit does not rewrite an unchanged mask');
+    await saveMask(112, 93);
+    await refreshMask();
+    assert.deepEqual(await fs.readFile(sheet), second, 'a new group can reuse the same name and position');
   } finally { server.close(); }
 }
 

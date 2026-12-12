@@ -6,7 +6,7 @@ const crypto = require('crypto');
 const {fromPhotoshopLayer} = require('../host/figma/aeFilename.js');
 const {decodeImageRgba} = require('../openpencil/decode-image.cjs');
 const {registrationPlan, calibrate} = require('./photoshopRegistration.js');
-const {aeMaskFeather, readLayout, planLayout} = require('./photoshopLayout.js');
+const {aeMaskFeather, readLayout, planLayout, maskBytes} = require('./photoshopLayout.js');
 
 function documentData(bytes, deferSmartObjectPixels = false) {
   const psd = require('../scripts/psd/ag-psd.cjs').readPsd(bytes, {
@@ -254,10 +254,49 @@ async function extract(psdFile, candidates, smartDirectory, transfer, documentPa
 
 function stamp(stat) { return stat.size + ':' + stat.mtimeMs; }
 
-async function atomicWrite(file, bytes) {
+async function atomicWrite(file, bytes, previous) {
+  // AE can reuse a cached frame even across reload() and project reopen
+  // if a footage file is replaced twice in the same second.
+  if (previous) {
+    const next = (Math.floor(previous.mtimeMs / 1000) + 1) * 1000;
+    const wait = next - Date.now();
+    if (wait > 0 && wait <= 1000) await new Promise(resolve => setTimeout(resolve, wait));
+  }
   const tmp = file + '.' + crypto.randomBytes(8).toString('hex') + '.tmp';
   try { await fs.writeFile(tmp, bytes, {flag: 'wx'}); await fs.rename(tmp, file); }
   finally { await fs.unlink(tmp).catch(e => { if (e.code !== 'ENOENT') throw e; }); }
+}
+
+function structure(layout) {
+  const tree = nodes => nodes.map(n => [n.index, n.id, n.name, n.clipped, n.children && tree(n.children)]);
+  return digest(JSON.stringify([layout.width, layout.height, layout.depth, tree(layout.roots)]));
+}
+
+function sheetKeys(plan) {
+  return plan.masks.map(m => 'M' + m.node.index).concat(plan.carriers.map(c => c.key)).join(',');
+}
+
+function maskBinding(file, layout, plan, bytes) {
+  return {dir: path.basename(path.dirname(file)), name: path.basename(file),
+    structure: structure(layout), keys: sheetKeys(plan), hash: digest(bytes)};
+}
+
+async function refreshSheet(file, directory, sheet, selection) {
+  if (!/^PSD-[a-zA-Z0-9]{6}$/.test(sheet.dir) || !/^Masks-[0-9a-f]{8}\.psd$/.test(sheet.name)) return;
+  const layout = await readLayout(file, false, true);
+  // A structural edit needs a new import. Never attach an existing AE
+  // layer to another group's mask just because its index was reused.
+  if (!layout || structure(layout) !== sheet.structure) return;
+  const plan = planLayout(layout, selection, false);
+  if (sheetKeys(plan) !== sheet.keys) return;
+  const folder = selection ? directory : path.join(directory, supportName, sheet.dir);
+  const target = path.join(folder, sheet.name);
+  let previous;
+  try { previous = await fs.stat(target); } catch (error) { if (error.code === 'ENOENT') return; throw error; }
+  const content = await maskBytes(file, layout, plan.masks, plan.carriers), hash = digest(content);
+  if (hash === sheet.hash) return;
+  await atomicWrite(target, content, previous);
+  return {file: target, asset: sheet, hash};
 }
 
 async function refreshSource(source, items, reload) {
@@ -276,7 +315,8 @@ async function refreshSource(source, items, reload) {
     if (dirty) changed.push(item);
   }
   if (!changed.length) return;
-  const root = documentData(await fs.readFile(source)), cache = new Map(), updates = [];
+  const cache = new Map(), updates = [];
+  let root;
   async function resolve(doc, chain, parent) {
     const step = chain[0], current = step.layer && doc.records.find(l => l && l.id === step.layer && l.placedLayer);
     const file = (current && doc.files.get(current.placedLayer.id)) || doc.files.get(step.id);
@@ -292,6 +332,12 @@ async function refreshSource(source, items, reload) {
     return resolve(data.doc, chain.slice(1), data.external || parent);
   }
   for (const item of changed) {
+    if (item.data.sheet) {
+      const update = await refreshSheet(source, item.directory, item.data.sheet, item.data.selection);
+      if (update) updates.push(update);
+      continue;
+    }
+    if (!root) root = documentData(await fs.readFile(source));
     for (const asset of item.data.assets) {
       const data = await resolve(root, asset.chain, source);
       if (!data || path.extname(asset.name) !== '.' + format(data.bytes)) continue;
@@ -299,9 +345,12 @@ async function refreshSource(source, items, reload) {
       if (data.hash === asset.hash) continue;
       const file = path.join(item.directory, path.basename(asset.name));
       // AE may have kept the native rendering and discarded this extraction.
-      try { await fs.stat(file); } catch (e) { if (e.code === 'ENOENT') continue; throw e; }
-      await atomicWrite(file, data.bytes);
+      let previous;
+      try { previous = await fs.stat(file); } catch (e) { if (e.code === 'ENOENT') continue; throw e; }
+      await atomicWrite(file, data.bytes, previous);
+      const sheet = asset.sheet && await refreshSheet(file, item.directory, asset.sheet);
       updates.push({file, asset, hash: data.hash});
+      if (sheet) updates.push(sheet);
     }
   }
   if (updates.length) await reload(updates.map(update => update.file));
@@ -315,8 +364,9 @@ async function refreshSource(source, items, reload) {
 
 function linkedSources() {
   let lastProject, entries = [];
+  const maskIndex = '.f2a-masks.json';
   async function register(supportDirectory, data) {
-    const file = path.join(supportDirectory, 'links-' + crypto.randomBytes(12).toString('hex') + '.json');
+    const file = path.join(supportDirectory, data.sheet ? maskIndex : 'links-' + crypto.randomBytes(12).toString('hex') + '.json');
     await atomicWrite(file, JSON.stringify(data));
     lastProject = null;
     return file;
@@ -325,10 +375,18 @@ function linkedSources() {
     if (lastProject !== project) {
       const found = [];
       async function readIndex(file, directory) {
-        try { found.push({file, directory, data: JSON.parse(await fs.readFile(file, 'utf8'))}); }
-        catch (e) { if (e.code !== 'ENOENT') throw e; }
+        try {
+          const data = JSON.parse(await fs.readFile(file, 'utf8'));
+          if (path.basename(file) === maskIndex &&
+              (!data.sheet || data.sheet.dir !== path.basename(directory) || !Array.isArray(data.selection))) return;
+          found.push({file, directory, data});
+        } catch (e) { if (e.code !== 'ENOENT') throw e; }
       }
       for (const dir of await getDirectories()) {
+        if (/^PSD-[a-zA-Z0-9]{6}$/.test(path.basename(dir))) {
+          await readIndex(path.join(dir, maskIndex), dir);
+          continue;
+        }
         if (path.basename(dir) === 'Smart Objects') {
           await readIndex(path.join(dir, manifest), dir); // Projects sent before the named group folder.
           continue;
@@ -358,4 +416,4 @@ function linkedSources() {
   return {register, refresh};
 }
 
-module.exports = {extract, linkedSources, stamp, groupSuffix, supportName};
+module.exports = {extract, linkedSources, stamp, groupSuffix, supportName, maskBinding};

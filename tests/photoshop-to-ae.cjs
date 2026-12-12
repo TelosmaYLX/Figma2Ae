@@ -155,6 +155,21 @@ async function checkLayerLayout() {
       assert.deepEqual(bytes.subarray(out.at, out.at + out.len), original.subarray(src.at, src.at + src.len));
     }
     assert.deepEqual(await fs.readFile(file), original);
+    // When Photoshop's -2 plane already includes the vector mask, AE needs
+    // the real (-3) user channel and its own bounds, density and enabled flag.
+    const dual = plan.masks[0].node;
+    dual.mask[17] |= 8;
+    const dualSheet = path.join(folder, 'real-mask.psd');
+    await psdLayout.writeMasks(file, dualSheet, layout, [plan.masks[0]]);
+    const realMask = (await psdLayout.readLayout(dualSheet)).roots[0];
+    assert.deepEqual(realMask.mask.subarray(0, 16), dual.mask.subarray(20, 36));
+    assert.equal(realMask.mask[16], dual.mask[19]);
+    assert.deepEqual(realMask.mask.subarray(18), dual.mask.subarray(36));
+    const realSource = dual.channels.find(c => c.id === -3), realOutput = realMask.channels.find(c => c.id === -2);
+    assert.deepEqual((await fs.readFile(dualSheet)).subarray(realOutput.at, realOutput.at + realOutput.len),
+      original.subarray(realSource.at, realSource.at + realSource.len));
+    dual.mask[18] |= 2;
+    assert.equal(psdLayout.planLayout(layout).masks.length, 1);
     const mixed = Buffer.from(writePsd({width: 8, height: 7, children: [
       pixel('背景'), pixel('底', {blendingRanges: {compositeGrayBlendSource: [0, 200, 255, 255],
         compositeGraphBlendDestinationRange: [0, 0, 255, 255], ranges: []}}),
@@ -201,6 +216,53 @@ async function checkLayerLayout() {
     ]);
     // The last four bytes can be the only non-default range in the record.
     const blue = {sourceRange: defaultRange, destRange: splitRange};
+    const red = {sourceRange: splitRange, destRange: defaultRange};
+    const both = blendingRanges(splitRange, splitRange, [red, blue]);
+    await fs.writeFile(file, Buffer.from(writePsd({width: 4, height: 3, children: [
+      pixel('背景'), pixel('底', {blendingRanges: both, blendClippendElements: false}),
+      pixel('剪贴', {clipping: true}), group('组', [pixel('叠底', {blendMode: 'multiply'}),
+        pixel('滤色', {blendMode: 'screen'})], {blendingRanges: both}),
+    ]}, {noBackground: true})));
+    const dualRanges = await psdLayout.readLayout(file), prepared = psdLayout.planLayout(dualRanges);
+    const [folderRange, clipsRange] = prepared.ranges;
+    assert.equal(folderRange.destination, true);
+    assert.deepEqual(folderRange.blends.map(l => l.mode), ['scrn', 'mul ']);
+    assert.equal(clipsRange.composite, true);
+    const rangeFile = path.join(folder, 'ranges.psd');
+    await psdLayout.writeMasks(file, rangeFile, dualRanges, [], prepared.carriers);
+    const support = (await psdLayout.readLayout(rangeFile)).roots;
+    const slider = name => support.find(l => l.name === name);
+    assert.equal(support.length, 3);
+    assert.deepEqual(slider(folderRange.key).rangeBytes, dualRanges.roots[0].rangeBytes);
+    const [sourceOnly, belowOnly] = clipsRange.pair.map(slider);
+    assert.ok(sourceOnly.hasSource && !sourceOnly.hasUnder && sourceOnly.channelRanges);
+    assert.ok(belowOnly.hasSource && !belowOnly.hasUnder && belowOnly.channelRanges);
+    assert.deepEqual([...belowOnly.rangeBytes.subarray(8, 12)], defaultRange);
+    assert.deepEqual([...belowOnly.rangeBytes.subarray(16, 20)], splitRange);
+    const subset = psdLayout.planLayout(dualRanges, [
+      {name: '组', selected: true, group: true}, {name: '底'}, {name: '背景'},
+    ]);
+    assert.equal(subset.ranges[0].destination, false);
+    assert.deepEqual(subset.carriers[0].bytes, sourceOnly.rangeBytes);
+    dualRanges.roots[0].children[0].hidden = true;
+    dualRanges.roots[0].children[1].blend = 'norm';
+    assert.ok(!psdLayout.planLayout(dualRanges).ranges[0].pass);
+    dualRanges.roots[0].vectorMask = true;
+    const parent = psdLayout.planLayout(dualRanges, [
+      {name: '组', group: true, children: [{name: '滤色'}, {name: '叠底', selected: true}]},
+      {name: '底'}, {name: '背景'},
+    ]);
+    assert.equal(parent.selection[0].keepGroup, true);
+    const passWrapper = group('穿透', [pixel('滤色', {blendMode: 'screen'})], {opacity: .6, mask});
+    await fs.writeFile(file, Buffer.from(writePsd({width: 4, height: 3, children: [
+      pixel('底图'), group('组', [pixel('底'), passWrapper], {blendingRanges: both}),
+    ]}, {noBackground: true})));
+    const wrapped = await psdLayout.readLayout(file);
+    assert.equal(psdLayout.planLayout(wrapped).ranges[0].blends[0].through, 1);
+    const wrapper = wrapped.roots[0].children[0];
+    wrapper.children.push({...wrapper.children[0]});
+    assert.equal(psdLayout.planLayout(wrapped).ranges[0].blends, undefined,
+      'a multi-layer pass-through wrapper cannot be treated as a single blend');
     const values = [blendingRanges(), blendingRanges(splitRange), blendingRanges(defaultRange, splitRange),
       blendingRanges(defaultRange, defaultRange, [blue])];
     for (const [i, ranges] of values.entries()) {
@@ -437,6 +499,12 @@ async function checkLinkedLayers() {
   assert.deepEqual(root.layers.map(layer => layer.name), ['顶层', '剪贴', '同名']);
   assert.ok(root.layers.every(layer => layer.source === file));
   assert.equal(root.layer(2).preserveTransparency, false);
+  const masked = new Layer('组', group);
+  const parent = new CompItem(5, [masked, new Layer('背景', other)]);
+  vmContext.F2APhotoshopSourceLinks.retain(parent, [{...layout[2], keepGroup: true}]);
+  assert.deepEqual(parent.layers, [masked]);
+  assert.equal(group.numLayers, 1);
+  assert.equal(group.layer(1).source, file);
   const wanted = new Layer('只发送这层', file);
   const skipped = new CompItem(6, [new Layer('未选组的内容', other)]);
   const separate = new CompItem(7, [new Layer('AE 生成的其他名字', skipped), wanted]);
@@ -474,7 +542,8 @@ async function checkDistributedMasks() {
     get numLayers() { return this.stack.length; }
     layer(i) { return this.stack[i - 1]; }
   }
-  const ctx = vm.createContext({CompItem, TrackMatteType: {ALPHA: 'alpha'}, BlendingMode: {NORMAL: 'normal', STENCIL_ALPHA: 'stencil'}});
+  const ctx = vm.createContext({CompItem, isValid: layer => !layer.removed,
+    TrackMatteType: {ALPHA: 'alpha'}, BlendingMode: {NORMAL: 'normal', STENCIL_ALPHA: 'stencil'}});
   vm.runInContext(await fs.readFile(path.resolve(__dirname, '../host/photoshop/layerLayout.jsx'), 'utf8'), ctx);
   const root = new CompItem(), mix = new CompItem(), plain = new CompItem();
   const background = root.layers.add({id: next++});
@@ -554,8 +623,13 @@ async function checkDistributedMasks() {
   assert.equal(from.layer(2).source, stack);
   assert.equal(from.layer(2).enabled, false);
   assert.deepEqual(channels, [[1, 2], [3, 2], [5, 2], [7, 2]]);
+  refs.channelInputs.push({layer: {removed: true}});
   layout.restoreChannelInputs(refs, from, {layer: () => ({property: () => () => effect(destination)})});
   assert.deepEqual(destination, channels);
+  refs.channelInputs[0].alpha = {index: 3};
+  destination.length = 0;
+  layout.restoreChannelInputs(refs, from, {layer: () => ({property: () => () => effect(destination)})});
+  assert.deepEqual(destination, [[1, 2], [3, 2], [5, 2], [7, 3]]);
 }
 
 async function checkPanelSend() {
@@ -1850,6 +1924,10 @@ async function checkBridge() {
     await assert.rejects(fs.access(path.dirname(job.layout.donor)), {code: 'ENOENT'});
     await fs.access(job.layout.maskFile);
     stored.push(job.layout.maskFile);
+    const link = JSON.parse(await fs.readFile(path.join(path.dirname(job.layout.maskFile), '.f2a-masks.json'), 'utf8'));
+    assert.deepEqual(link.selection, requested);
+    assert.equal(link.source, original);
+    assert.equal(link.sheet.name, path.basename(job.layout.maskFile));
     const plainSelection = [
       {name: '组', clipping: [{name: '上'}, {name: '组', group: true}]},
       {name: '普通层', selected: true},
@@ -1870,6 +1948,7 @@ async function checkBridge() {
     await fs.unlink(original);
     for (const file of stored) {
       await fs.unlink(file);
+      if (/^Masks-/.test(path.basename(file))) await fs.unlink(path.join(path.dirname(file), '.f2a-masks.json'));
       await fs.rmdir(path.dirname(file));
     }
     for (const dir of [path.join(scratch, 'Assets', 'Photoshop'), path.join(scratch, 'Assets'), scratch]) {

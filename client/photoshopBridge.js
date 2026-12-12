@@ -77,6 +77,7 @@ async function readSource(req, linked) {
     throw error;
   });
   if (!stat.isFile() || stat.size > MAX_PSD_SIZE) throw new Error('PSD 文件无效或超出支持范围。');
+  if (linked) source.stamp = smartObjects.stamp(stat);
   return source;
 }
 
@@ -156,7 +157,7 @@ function create(options) {
     busy = true;
     var scratch, shapeFile, assetDir, asset, subsetFile, keepMasks, retained = false;
     var donors = [], maskFiles = [];
-    var transfer = {files: []}, keptFiles = [], extracted, sourceStamp;
+    var transfer = {files: []}, keptFiles = [], extracted;
     var groupDir, createdDirectories = [];
     try {
       if (syncing) await syncing;
@@ -214,13 +215,18 @@ function create(options) {
           donors.push(path.join(await scratchDirectory(), name));
           spec.donor = await photoshopLayout.writeDonor(file, scratch, plan.offsets, name);
         }
-        if (plan.masks.length) {
-          if (nested || !groupMaskTag) {
+        if (plan.masks.length || plan.carriers.length) {
+          const masks = nested || !groupMaskTag ? plan.masks : [];
+          if (masks.length || plan.carriers.length) {
             spec.maskFile = path.join(await assetDirectory(), 'Masks-' + crypto.randomBytes(4).toString('hex') + '.psd');
-            maskFiles.push({file: spec.maskFile, resource});
-            await photoshopLayout.writeMasks(file, spec.maskFile, data, plan.masks);
+            const entry = {file: spec.maskFile, resource};
+            maskFiles.push(entry);
+            const bytes = await photoshopLayout.writeMasks(file, spec.maskFile, data, masks, plan.carriers);
+            if (linked && masks.length) entry.sheet = smartObjects.maskBinding(spec.maskFile, data, plan, bytes);
           }
-          spec.masks = plan.masks.map(m => ({key: 'M' + m.node.index, path: m.original, independent: m.independent}));
+          const used = spec.maskFile ? masks : plan.masks;
+          spec.masks = used.map(m => ({key: 'M' + m.node.index, path: m.original, independent: m.independent,
+            composite: m.composite}));
         }
         return spec;
       }
@@ -250,7 +256,6 @@ function create(options) {
         var layout = await photoshopLayout.readLayout(job.file, linked && destination.canRelinkLayers);
         var plan = layout && photoshopLayout.planLayout(layout, job.selection, extractSmart);
         if (plan && plan.smartObjects.length) {
-          sourceStamp = linked && smartObjects.stamp(await fsp.stat(job.file));
           extracted = await smartObjects.extract(job.file, plan.smartObjects, smartDirectory, transfer,
             documentPath || job.file, {expandAll: expandSmart, preserveSkew: preserveSkew, createLayout: createLayout});
           if (extracted.job.instances.length || extracted.job.skipped) job.smartObjects = extracted.job;
@@ -288,12 +293,19 @@ function create(options) {
       if (result[2] === 'footage') return {ok: true, footage: importedName, mode: 'footage'};
       var reply = {ok: true, composition: importedName, mode: 'layers', layers: Number(result[3])};
       if (convertShapes) reply.shapes = Number(result[4]) || 0;
+      for (const mask of maskFiles) {
+        if (!mask.sheet) continue;
+        if (mask.resource !== undefined) extracted.bindings[mask.resource].sheet = mask.sheet;
+        else if (keepMasks) await links.register(path.dirname(mask.file), {
+          source: job.file, stamp: source.stamp, selection: source.selection, sheet: mask.sheet,
+        });
+      }
       if (extracted) {
         reply.expanded = Number(result[6]) || 0;
         reply.preserved = Number(result[7]) || 0;
         keptFiles = result[8] ? result[8].split(',').map(Number) : [];
         if (linked && keptFiles.length) await links.register(await supportDirectory(), {
-          source: job.file, stamp: sourceStamp, dependencies: extracted.dependencies,
+          source: job.file, stamp: source.stamp, dependencies: extracted.dependencies,
           assets: keptFiles.map(index => extracted.bindings[index]),
         });
       }

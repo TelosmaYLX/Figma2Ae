@@ -77,7 +77,13 @@ var F2APhotoshopSourceLinks = (function () {
             }
             if (entry.clipping) collectClipping(layer, entry, comp, selected);
             else if (entry.selected) selected.push({layer: layer, comp: comp});
-            else if (entry.children) selected = selected.concat(collect(layer.source, entry.children));
+            else if (entry.children) {
+                var children = collect(layer.source, entry.children);
+                if (entry.keepGroup && children.length) {
+                    keepOnly(layer.source, children);
+                    selected.push({layer: layer, comp: comp});
+                } else selected = selected.concat(children);
+            }
         }
         return selected;
     }
