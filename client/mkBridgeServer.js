@@ -79,6 +79,7 @@ function start(opts) {
   // A Figma window and an OpenPencil export can stream at the same time.
   // Older senders have one implicit batch per WebSocket, or one for HTTP.
   var batches = new Map();
+  var httpBatchIdleMs = opts.httpBatchIdleMs || 5 * 60 * 1000;
   function removeBatch(batch) {
     if (batch.timer) clearTimeout(batch.timer);
     batches.delete(batch.id);
@@ -87,6 +88,15 @@ function start(opts) {
     removeBatch(batch);
     if (opts.onAbort) opts.onAbort(message, batch.id);
     return { ok: false, error: message };
+  }
+  // HTTP has no persistent client socket. A sender that exits without an abort
+  // must not leave the import queue waiting for its first image or final commit.
+  function resetHttpIdleTimer(batch) {
+    if (batch.client.via !== 'http' || !batch.explicit || !batch.id) return;
+    if (batch.timer) clearTimeout(batch.timer);
+    batch.timer = setTimeout(function () {
+      abortImages(batch, '图片接收超时，已取消导入');
+    }, httpBatchIdleMs);
   }
   function flushImages(batch) {
     if (batch.count !== batch.expected) return abortImages(batch, '图片数据不完整，已取消导入');
@@ -107,7 +117,9 @@ function start(opts) {
       return abortImages(batch, '图片序号或数量错误，已取消导入');
     batch.images[index] = msg.image;
     batch.count++;
-    if (!batch.explicit) {
+    if (batch.explicit) {
+      resetHttpIdleTimer(batch);
+    } else {
       if (batch.count === batch.expected) return flushImages(batch);
       if (batch.timer) clearTimeout(batch.timer);
       batch.timer = setTimeout(function () { flushImages(batch); }, 2000);
@@ -243,8 +255,10 @@ function start(opts) {
                                 containers: containers, organize: organize, imageCount: imageCount, vnStats: vnStats,
                                 compSize: compSize, compDuration: compDuration, compFrameRate: compFrameRate });
       if (imageCount && (!result || result.ok !== false)) {
-        batches.set(batchId, { id: batchId, client: meta, images: [], expected: imageCount,
-                                count: 0, explicit: !!msg.imageBatch });
+        var batch = { id: batchId, client: meta, images: [], expected: imageCount,
+                      count: 0, explicit: !!msg.imageBatch };
+        batches.set(batchId, batch);
+        resetHttpIdleTimer(batch);
       }
       return result || { ok: true };
     } catch (e) {

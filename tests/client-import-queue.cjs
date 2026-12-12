@@ -4,8 +4,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 const root = path.join(__dirname, '..'), output = path.join(root, 'artifacts/undo/client', String(process.pid));
 let testId = 0;
-function harness({rememberFolder = true, failImages = false, lockedImageName, shadowRenderer, nativeFolder, activeCompId = 101, tempSuffix = '', probeResult} = {}) {
-  const dir = path.join(output, String(++testId) + tempSuffix), assets = path.join(dir, 'assets');
+function harness({rememberFolder = true, failImages = false, lockedImageName, shadowRenderer, nativeFolder, activeCompId = 101, tempSuffix = '', probeResult, outputDir = output} = {}) {
+  const dir = path.join(outputDir, String(++testId) + tempSuffix), assets = path.join(dir, 'assets');
   fs.mkdirSync(assets, {recursive: true});
   const native = [], pending = [], pickers = [], messages = [], folderCalls = [], elements = {}, launchCalls=[];
   let callbacks, active = 0, svgId = 0;

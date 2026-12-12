@@ -17,7 +17,7 @@ function bridgeHarness(handlers = {}) {
       if (name !== 'http') return require(name);
       return {createServer(handler) { request = handler; return {on() {}, listen() {}}; }};
     },
-    setTimeout(fn) { timers.set(++nextTimer, fn); return nextTimer; },
+    setTimeout(fn, ms) { timers.set(++nextTimer, {fn, ms}); return nextTimer; },
     clearTimeout(id) { timers.delete(id); }
   });
   vm.runInContext(fs.readFileSync(path.join(root, 'client/mkBridgeServer.js'), 'utf8'), context);
@@ -87,6 +87,24 @@ function uiHarness(bridge, main, httpPost) {
   const start = (batchId, imageCount = 1) => ({type:'svg', svg, batchId, imageCount, imageBatch:true});
   const picture = (batchId,index = 0) => ({type:'image',batchId,index,image:{name:batchId+index}});
   const end = batchId => ({type:'images-complete',batchId});
+  // Explicit HTTP batches can disappear before the first image, between images,
+  // or after the last image but before images-complete. Never flush on expiry.
+  const idle = bridgeHarness();
+  idle.send(start('empty'));
+  const [first] = idle.timers.values();
+  assert.equal(first.ms, 5 * 60 * 1000);
+  idle.send(start('slow',2));
+  idle.send(picture('slow'));
+  assert.deepEqual([...idle.timers.keys()],[1,3], 'Only the active batch refreshes its deadline');
+  first.fn();
+  idle.send(picture('empty'),false);
+  idle.send(picture('slow',1));
+  assert.deepEqual([...idle.timers.keys()],[4]);
+  idle.timers.get(4).fn();
+  idle.send(end('slow'),false);
+  assert.deepEqual(idle.aborts.map(item=>item.id),['empty','slow']);
+  assert.equal(idle.batches.length,0);
+  assert.equal(idle.timers.size,0);
   interleaved.send({...start('A',2),name:'画板🌕',texts:[{characters:'春日活动'}]}, true, true);
   assert.equal(interleaved.imports[0].meta.name,'画板🌕');
   assert.equal(interleaved.imports[0].meta.texts[0].characters,'春日活动');
@@ -106,6 +124,7 @@ function uiHarness(bridge, main, httpPost) {
   interleaved.send(picture('C')); interleaved.send(end('C'));
   assert.deepEqual(interleaved.aborts.map(x=>x.id),['D','E']);
   assert.deepEqual(interleaved.batchIds,['B','A','C']);
+  assert.equal(interleaved.timers.size,0, 'Completion, cancellation and errors must all clear idle timers');
   const refused = bridgeHarness({onImages(){return {ok:false,error:'拒绝导入'};}});
   refused.send(start('F')); refused.send(picture('F'));
   assert.equal(refused.send(end('F'),false).error,'拒绝导入');
