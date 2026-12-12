@@ -253,6 +253,36 @@ async function checkLayerLayout() {
       {name: '底'}, {name: '背景'},
     ]);
     assert.equal(parent.selection[0].keepGroup, true);
+    // A base with both grouping options off applies its own range before
+    // the clips, and the underlying range and user mask to the result.
+    const independent = Buffer.from(writePsd({width: 8, height: 7, children: [
+      pixel('下方'), pixel('基底', {left: 1, top: 2, mask, blendingRanges: both,
+        transparencyShapesLayer: false, blendClippendElements: false, opacity: .65}),
+      pixel('剪贴', {clipping: true, blendMode: 'screen'}),
+    ]}, {noBackground: true}));
+    await fs.writeFile(file, independent);
+    const flatLayout = await psdLayout.readLayout(file), flatPlan = psdLayout.planLayout(flatLayout);
+    const flat = flatPlan.ranges[0], rawBase = flatLayout.roots[1];
+    assert.ok(rawBase.ignoreTransparency && flat.flat && flat.unclipped && flat.combined && flat.masked);
+    assert.deepEqual(rawBase.bounds, [1, 2, 5, 5]);
+    const sheets = await psdLayout.writeMasks(file, rangeFile, flatLayout, [], flatPlan.carriers);
+    const plates = (await psdLayout.readLayout(rangeFile)).roots;
+    const plate = key => plates.find(node => node.name === key);
+    assert.deepEqual(plate(flat.input).rangeBytes, sourceOnly.rangeBytes);
+    assert.deepEqual(plate(flat.gate).rangeBytes, belowOnly.rangeBytes);
+    assert.deepEqual(plate(flat.key).mask, rawBase.mask);
+    const alpha = plate(flat.alpha);
+    assert.deepEqual([0, 4, 8, 12].map(at => alpha.mask.readInt32BE(at)), [2, 1, 5, 5]);
+    const channelBytes = (layer, bytes, id) => {
+      const {at, len} = layer.channels.find(c => c.id === id);
+      return bytes.subarray(at, at + len);
+    };
+    assert.deepEqual(channelBytes(alpha, sheets, -2), channelBytes(rawBase, independent, -1));
+    const stackOnly = [{name: '基底', clipping: [{name: '剪贴', selected: true},
+      {name: '基底', selected: true}]}, {name: '下方'}];
+    assert.equal(psdLayout.planLayout(flatLayout, stackOnly).ranges[0].gate, undefined);
+    stackOnly[0].clipping[0].selected = false;
+    assert.ok(!psdLayout.planLayout(flatLayout, stackOnly).ranges.some(r => r.unclipped));
     const passWrapper = group('穿透', [pixel('滤色', {blendMode: 'screen'})], {opacity: .6, mask});
     await fs.writeFile(file, Buffer.from(writePsd({width: 4, height: 3, children: [
       pixel('底图'), group('组', [pixel('底'), passWrapper], {blendingRanges: both}),

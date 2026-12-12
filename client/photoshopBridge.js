@@ -222,7 +222,8 @@ function create(options) {
             const entry = {file: spec.maskFile, resource};
             maskFiles.push(entry);
             const bytes = await photoshopLayout.writeMasks(file, spec.maskFile, data, masks, plan.carriers);
-            if (linked && masks.length) entry.sheet = smartObjects.maskBinding(spec.maskFile, data, plan, bytes);
+            if (linked && (masks.length || plan.carriers.some(c => c.mask)))
+              entry.sheet = smartObjects.maskBinding(spec.maskFile, data, plan, bytes);
           }
           const used = spec.maskFile ? masks : plan.masks;
           spec.masks = used.map(m => ({key: 'M' + m.node.index, path: m.original, independent: m.independent,

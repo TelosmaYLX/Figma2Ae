@@ -115,7 +115,7 @@ async function readLayout(file, inspectSubset = false, nested = false) {
     const ids = new Map();
     at += 2;
     for (let i = 0; i < count; i++) {
-      const recordAt = at, channels = [], n = (await bytes(at, 18)).readUInt16BE(16);
+      const recordAt = at, channels = [], box = await bytes(at, 18), n = box.readUInt16BE(16);
       at += 18;
       const stride = lengthSize + 2, header = stride * n, info = await bytes(at, header + 16);
       for (let j = 0; j < header; j += stride) {
@@ -124,6 +124,7 @@ async function readLayout(file, inspectSubset = false, nested = false) {
       }
       at += header;
       const layer = {index: i, recordAt, simple: true, clipAt: at + 9, clipped: info[header + 9] === 1, channels,
+        bounds: [box.readInt32BE(4), box.readInt32BE(0), box.readInt32BE(12), box.readInt32BE(8)],
         opacity: info[header + 8], hidden: !!(info[header + 10] & 2),
         blend: info.toString('ascii', header + 4, header + 8), backdrop: false};
       const extraEnd = at + 16 + info.readUInt32BE(header + 12);
@@ -152,7 +153,7 @@ async function readLayout(file, inspectSubset = false, nested = false) {
         const {key, nbytes, start} = await tagAt(at);
         if (blendTags.has(key)) {
           if (!layer.blendTags) layer.blendTags = [];
-          layer.blendTags.push({at, length: start + nbytes + nbytes % 2 - at});
+          layer.blendTags.push({key, at, length: start + nbytes + nbytes % 2 - at});
           if (key === 'brst' && nbytes) layer.restricted = true;
         }
         at = start;
@@ -180,6 +181,8 @@ async function readLayout(file, inspectSubset = false, nested = false) {
           layer.vectorMask = !(await u32(at + 4) & 4);
         } else if (key === 'SoLd' || key === 'SoLE' || key === 'PlLd') {
           layer.placed = true;
+        } else if (key === 'tsly' && nbytes) {
+          layer.ignoreTransparency = (await bytes(at, 1))[0] === 0;
         } else if (key === 'clbl' && nbytes) {
           layer.separateClips = (await bytes(at, 1))[0] === 0;
         } else if (key === 'iOpa' && nbytes) {
@@ -216,8 +219,7 @@ async function readLayout(file, inspectSubset = false, nested = false) {
       parent.children.push(layer);
       if (depth === 8 && parent.blend === 'pass' && parent.hasBlendRanges && !layer.section &&
           !layer.hidden && !layer.mask && !layer.styles && !layer.placed) {
-        const box = await bytes(layer.recordAt, 16);
-        const y = box.readInt32BE(0), x = box.readInt32BE(4), bottom = box.readInt32BE(8), right = box.readInt32BE(12);
+        const [x, y, right, bottom] = layer.bounds;
         if (x <= 0 && y <= 0 && right >= width && bottom >= height) {
           layer.solid = await solidChannels(bytes, layer.channels, right - x, bottom - y, psb);
         }
@@ -284,11 +286,30 @@ function planLayout(layout, selection, expandSmartObjects) {
     carriers.push({key, bytes, tags});
     return key;
   }
+  function destRanges(node, completeBackdrop) {
+    if (!node.hasUnder || !completeBackdrop) return;
+    const bytes = Buffer.from(node.rangeBytes);
+    for (let k = 0; k + 8 <= bytes.length; k += 8) bytes.writeUInt32BE(0x0000ffff, k);
+    return bytes;
+  }
   function groupCarrier(node, completeBackdrop) {
     if (!node.children || !layout.rgb || node.knockout) return;
     if (!(node.hasSource || (node.hasUnder && completeBackdrop) || node.styles || node.restricted || node.fill < 255)) return;
     const bytes = node.hasUnder && !completeBackdrop ? sourceRanges(node.rangeBytes) : node.rangeBytes;
     return carrier('B' + node.index, bytes, node.blendTags);
+  }
+  function styleBounds(nodes, rect = [Infinity, Infinity, -Infinity, -Infinity]) {
+    for (const node of nodes) {
+      if (node.hidden || node.clipped) continue;
+      if (node.children) styleBounds(node.children, rect);
+      else if (node.bounds) {
+        const [left, top, right, bottom] = node.bounds;
+        if (right <= left || bottom <= top) continue;
+        rect[0] = Math.min(rect[0], left); rect[1] = Math.min(rect[1], top);
+        rect[2] = Math.max(rect[2], right); rect[3] = Math.max(rect[3], bottom);
+      }
+    }
+    return rect[0] < rect[2] ? rect : undefined;
   }
   function recordFeather(node, path, donor) {
     const feather = aeMaskFeather(node && node.vectorMaskFeather);
@@ -440,9 +461,45 @@ function planLayout(layout, selection, expandSmartObjects) {
         const key = groupCarrier(base, completeBackdrop);
         if (key) {
           const range = {path: a, key, under, destination: !!base.hasUnder && completeBackdrop};
+          if (base.styles && base.ignoreTransparency && !base.vectorMask) {
+            range.bounds = styleBounds(base.children);
+            if (range.bounds && base.blend === 'norm' && (base.restricted || range.destination)) {
+              const plate = carriers[carriers.length - 1];
+              plate.tags = base.blendTags.filter(t => t.key !== 'brst');
+              if (range.destination) plate.bytes = sourceRanges(base.rangeBytes);
+              range.after = carrier('R' + base.index, destRanges(base, completeBackdrop), base.blendTags.filter(t => t.key === 'brst'));
+            }
+          }
           if (base.blend === 'pass' && !base.children.every(n => n.hidden || independent(n))) {
             range.pass = true;
             if (!children) range.blends = passLayers(base.children);
+          }
+          ranges.push(range);
+        } else if (layout.rgb && !base.children && (base.styles || (clips.length && base.separateClips)) && base.ignoreTransparency &&
+            !base.vectorMask && !base.placed && !base.knockout && (!clips.length || ((!members || members.every(complete)) &&
+              (base.separateClips || !base.hasBlendRanges)))) {
+          const mask = userMask(base), key = 'T' + base.index;
+          const bytes = destRanges(base, completeBackdrop);
+          const hasPlate = base.styles || mask || base.restricted;
+          if (hasPlate) carriers.push({key, tags: base.blendTags, mask, bytes});
+          const unclipped = !!clips.length && base.separateClips;
+          const range = {path: a, key: hasPlate ? key : undefined, flat: true, masked: !!mask, unclipped,
+            normal: base.blend === 'norm' && !base.hasSource && !base.restricted,
+            styles: !!base.styles, restricted: base.restricted, destination: !!bytes, coverage: !!clips.length && !unclipped};
+          if (unclipped && !base.restricted && (mask || bytes || base.opacity < 255)) {
+            range.combined = true;
+            if (bytes) {
+              range.gate = carrier('D' + base.index, sourceRanges(base.rangeBytes, true));
+              if (base.hasSource) range.input = carrier('S' + base.index, sourceRanges(base.rangeBytes));
+            }
+            const channel = mask && base.channels.find(c => c.id === -1);
+            if (channel) {
+              // Store only the base alpha, before Photoshop applied its user mask.
+              const [x, y, right, bottom] = base.bounds;
+              const descriptor = Buffer.concat([long(y), long(x), long(bottom), long(right), long(0)]);
+              range.alpha = 'A' + base.index;
+              carriers.push({key: range.alpha, mask: {channel, descriptor}});
+            }
           }
           ranges.push(range);
         } else if (base.children && base.blend === 'norm' && (base.sourceGray || under)) {
@@ -666,12 +723,15 @@ async function maskBytes(file, layout, masks, carriers = []) {
       ...channelInfo, Buffer.from('8BIMnorm'), Buffer.from([255, 0, 0, 0]), long(extra.length), extra]));
     for (const c of channels) pixels.push(c.data);
   }
+  async function maskChannel({channel, descriptor}) {
+    const data = await readBlock(channel.at, channel.len);
+    const maskData = layout.psb ? psbMaskRows(data, descriptor) : data;
+    return layout.depth === 32 ? floatMask(maskData, descriptor) : maskData;
+  }
   try {
     for (const {node} of masks) {
-      const {channel, descriptor} = userMask(node);
-      const data = await readBlock(channel.at, channel.len);
-      const maskData = layout.psb ? psbMaskRows(data, descriptor) : data;
-      addLayer('M' + node.index, descriptor, layout.depth === 32 ? await floatMask(maskData, descriptor) : maskData);
+      const mask = userMask(node);
+      addLayer('M' + node.index, mask.descriptor, await maskChannel(mask));
     }
     // AE can read Blend If and styles from PSD footage. Reuse the white
     // support sheet and supply its live color and alpha from a precomp in AE.
@@ -683,7 +743,8 @@ async function maskBytes(file, layout, masks, carriers = []) {
         if (data.toString('ascii', 4, 8) === 'lfxs') data.write('lfx2', 4, 'ascii');
         tags.push(data);
       }
-      addLayer(carrier.key, Buffer.alloc(0), null, carrier.bytes, tags);
+      const mask = carrier.mask;
+      addLayer(carrier.key, mask ? mask.descriptor : Buffer.alloc(0), mask && await maskChannel(mask), carrier.bytes, tags);
     }
   } finally { await input.close(); }
   const info = Buffer.concat([word(records.length), ...records, ...pixels]);
