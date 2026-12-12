@@ -234,8 +234,12 @@ function create(options) {
           else extracted = null;
         }
         if (plan && plan.selection) job.selection = plan.selection;
-        if (plan && (plan.stacks.length || plan.masks.length || plan.ranges.length || plan.feathers.length)) {
+        // Silhouette Alpha must never cut into an existing destination comp.
+        var knockouts = plan && !compId && plan.knockouts;
+        if (plan && (plan.stacks.length || plan.masks.length || plan.ranges.length || plan.feathers.length ||
+            (knockouts && knockouts.length))) {
           job.layout = {stacks: plan.stacks, ranges: plan.ranges, feathers: plan.feathers, masks: []};
+          if (knockouts && knockouts.length) job.layout.knockouts = knockouts;
           if (plan.offsets.length) {
             donor = path.join(await scratchDirectory(), 'layers.psd');
             job.layout.donor = await photoshopLayout.writeDonor(job.file, scratch, plan.offsets);

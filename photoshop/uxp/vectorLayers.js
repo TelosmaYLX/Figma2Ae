@@ -25,6 +25,13 @@ async function bakeFillOpacity(document, layer) {
   return baked;
 }
 
+async function needsBackdrop(layer) {
+  // The normal layer descriptor omits Blend If and Knockout. Photoshop's
+  // per-layer JSON includes the non-default blend options.
+  const [info] = await play([{_obj: 'get', _target: [{_ref: 'property', _property: 'json'}, layerRef(layer)]}]);
+  return /"(?:blendRange|channelRestrictions|knockout|blendInterior|blendClipped|transparencyShapesLayer)"\s*:/.test(info.json);
+}
+
 const validCompoundOps = new Set(['add', 'subtract', 'interfaceIconFrameDimmed', 'xor']);
 const editableStyleKinds = new Set(['dropShadow', 'innerShadow', 'solidFill', 'frameFX']);
 
@@ -109,7 +116,7 @@ async function prepareVectorLayers(document, convertShapes) {
     const compound = paths[i].pathContents?.pathComponents?.some(component => component.subpathListKey?.length > 1);
     if (!changedFill && !compound) continue;
     if (convertShapes && (!changedFill || desc.layerEffects) && canConvertCompound(layer, desc, paths[i], clippedAbove)) continue;
-    if (changedFill && separateFillModes.has(layer.blendMode)) continue;
+    if (changedFill && (separateFillModes.has(layer.blendMode) || await needsBackdrop(layer))) continue;
     const locked = layer.allLocked;
     if (locked) layer.allLocked = false;
     if (changedFill) layer = await bakeFillOpacity(document, layer);

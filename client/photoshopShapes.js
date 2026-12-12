@@ -83,7 +83,21 @@ function shapeCenter(layer, subpaths) {
   return Number.isFinite(minX) ? [(minX + maxX) / 2, (minY + maxY) / 2] : [0, 0];
 }
 
+function hasBlendRanges(ranges) {
+  if (!ranges) return false;
+  const active = r => r && (r[0] !== 0 || r[1] !== 0 || r[2] !== 255 || r[3] !== 255);
+  return active(ranges.compositeGrayBlendSource) || active(ranges.compositeGraphBlendDestinationRange) ||
+    ranges.ranges.some(r => active(r.sourceRange) || active(r.destRange));
+}
+
 function shapeData(layer, styled) {
+  // AE reads Blend If from the PSD footage. A new shape has no such source.
+  if (hasBlendRanges(layer.blendingRanges) || layer.knockout || layer.transparencyShapesLayer === false ||
+      layer.layerMaskAsGlobalMask) return null;
+  // Only the style migration path restores native channel switches and Fill.
+  // Baking Fill into the path also changes the math of modes such as Color Burn.
+  if (!styled && (layer.channelBlendingRestrictions || layer.blendInteriorElements ||
+      (layer.fillOpacity < 1 && layer.blendMode !== 'normal'))) return null;
   const mask = layer.vectorMask;
   if (!mask || mask.disable || mask.invert || mask.fillStartsWithAllPixels || !mask.paths || !mask.paths.length ||
       layer.mask || layer.realMask || layer.clipping || layer.placedLayer) return null;

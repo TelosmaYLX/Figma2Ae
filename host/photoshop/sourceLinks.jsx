@@ -36,13 +36,14 @@ var F2APhotoshopSourceLinks = (function () {
         }
     }
 
-    function collectClipping(layer, layout, owner, selected) {
+    function collectClipping(layer, entry, owner, selected) {
         var comp = layer.source;
-        var layers = collect(comp, layout);
+        var layers = collect(comp, entry.clipping);
         var last = layers[layers.length - 1];
         // AE creates a precomp for a Photoshop clipping stack. Keep that precomp
         // when both the base and a clipped layer are selected together.
-        var keepClipping = layers.length > 1 && last.comp.id === comp.id && last.layer.index === comp.numLayers;
+        var keepClipping = (layers.length > 1 || entry.keepBaseOptions) &&
+            last.comp.id === comp.id && last.layer.index === comp.numLayers;
         for (var i = 0; keepClipping && i < layers.length; i++) keepClipping = layers[i].comp.id === comp.id;
         if (keepClipping) {
             keepOnly(comp, layers);
@@ -74,7 +75,7 @@ var F2APhotoshopSourceLinks = (function () {
                 ((layer.source instanceof CompItem) !== !!(entry.group || entry.clipping))) {
                 throw Error('AE 无法匹配图层「' + entry.name + '」。');
             }
-            if (entry.clipping) collectClipping(layer, entry.clipping, comp, selected);
+            if (entry.clipping) collectClipping(layer, entry, comp, selected);
             else if (entry.selected) selected.push({layer: layer, comp: comp});
             else if (entry.children) selected = selected.concat(collect(layer.source, entry.children));
         }

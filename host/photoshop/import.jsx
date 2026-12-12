@@ -186,7 +186,7 @@ var F2APhotoshop = (function () {
                 F2APhotoshopLayout.capture(source, state);
             }
         }
-        if (state) job.masksUsed = F2APhotoshopLayout.apply(source, state);
+        if (state) job.masksUsed = F2APhotoshopLayout.apply(source, state, !!job.compId);
         if (smart) job.smartResult = F2APhotoshopSmartObjects.apply(source, smart, job.smartObjects);
         if (state || job.selection || smart) removeUnusedSourceItems(project, source, previousIds);
         return shapes;
@@ -206,10 +206,21 @@ var F2APhotoshop = (function () {
             fitDuration(source, destination.duration, {});
             // With an AE layer selected, copyToComp can insert above it instead of at the top.
             for (var n = 0; n < selectedIndices.length; n++) destination.layer(selectedIndices[n]).selected = false;
-            for (var i = count; i >= 1; i--) source.layer(i).copyToComp(destination);
+            var parents = {};
+            for (var i = count; i >= 1; i--) {
+                var from = source.layer(i);
+                // AE rejects copying a parented layer inside an undo group.
+                // The temporary source comp is removed after the copy.
+                if (from.parent) {
+                    parents[i] = from.parent.index;
+                    from.setParentWithJump(null);
+                }
+                from.copyToComp(destination);
+            }
+            if (state && state.channelInputs) F2APhotoshopLayout.restoreChannelInputs(state, source, destination);
             for (var j = 1; j <= count; j++) {
                 var original = source.layer(j), layer = destination.layer(j);
-                if (original.parent) layer.setParentWithJump(destination.layer(original.parent.index));
+                if (parents[j]) layer.setParentWithJump(destination.layer(parents[j]));
                 if (original.hasTrackMatte) {
                     if (typeof layer.setTrackMatte === 'function') {
                         var matte = original.trackMatteLayer;

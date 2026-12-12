@@ -119,11 +119,12 @@ async function readLayout(file, inspectSubset = false) {
       at += 4 + maskLen;
       const rangeLength = await u32(at);
       const ranges = await bytes(at + 4, rangeLength);
-      if (ranges.length >= 8 && ranges.readUInt32BE(0) !== 0x0000ffff) {
-        layer.sourceGray = Array.from(ranges.subarray(0, 4));
-      }
       for (let k = 0; k + 4 <= ranges.length; k += 4) {
-        if (ranges.readUInt32BE(k) !== 0x0000ffff) layer.backdrop = true;
+        if (ranges.readUInt32BE(k) === 0x0000ffff) continue;
+        layer.hasBlendRanges = layer.backdrop = true;
+        if (k === 0) layer.sourceGray = Array.from(ranges.subarray(0, 4));
+        else if (k === 4) layer.destinationGray = Array.from(ranges.subarray(4, 8));
+        else layer.channelRanges = true;
       }
       at += 4 + rangeLength;
       const nameLen = (await bytes(at, 1))[0];
@@ -156,10 +157,17 @@ async function readLayout(file, inspectSubset = false) {
           layer.vectorMask = !(await u32(at + 4) & 4);
         } else if (key === 'SoLd' || key === 'SoLE' || key === 'PlLd') {
           layer.placed = true;
+        } else if (key === 'clbl' && nbytes) {
+          layer.separateClips = (await bytes(at, 1))[0] === 0;
+        } else if (key === 'iOpa' && nbytes) {
+          layer.fill = (await bytes(at, 1))[0];
+        } else if (key === 'knko' && nbytes) {
+          layer.knockout = (await bytes(at, 1))[0];
+          if (layer.knockout) layer.backdrop = true;
         } else if (key === 'lrFX' || key === 'lfx2' || key === 'lmfx') {
           layer.styles = true;
-        } else if (adjustmentTags.has(key) || key === 'hue ' || key === 'brst' ||
-            (key === 'knko' && nbytes && (await bytes(at, 1))[0])) {
+        } else if (adjustmentTags.has(key) || key === 'hue ' || key === 'brst') {
+          layer.adjusted = true;
           layer.backdrop = true;
         }
         at += nbytes + nbytes % 2;
@@ -194,7 +202,7 @@ async function readLayout(file, inspectSubset = false) {
 // group from its timeline, but creates their source footage in the project.
 function planLayout(layout, selection, expandSmartObjects) {
   const stacks = [], masks = [], offsets = [], ranges = [], feathers = [];
-  const smartObjects = [];
+  const smartObjects = [], knockouts = [];
   function recordFeather(node, path, donor) {
     const feather = aeMaskFeather(node && node.vectorMaskFeather);
     if (!feather || !path) return;
@@ -208,10 +216,27 @@ function planLayout(layout, selection, expandSmartObjects) {
   function selected(entry) {
     return entry && (entry.selected || entry.children || (entry.clipping && entry.clipping.some(selected)));
   }
+  function recordKnockout(base, path, layers, folder, scope, members) {
+    // Silhouette Alpha affects every lower layer. Only reconstruct shallow
+    // knockout when its entire blending boundary is present in AE.
+    if (base.knockout !== 1 || !(base.fill < 255) || base.blend !== 'norm' || base.children ||
+        base.adjusted || base.styles || base.placed || base.hasBlendRanges ||
+        base.separateClips || (members && !members.every(selected))) return;
+    const isolate = !!folder && folder.blend === 'pass';
+    if (folder) {
+      if (scope || folder.mask || folder.clipped || folder.styles || folder.backdrop) return;
+      if (isolate ? !layers.every(n => n === base || independent(n)) : folder.blend !== 'norm') return;
+    } else {
+      const last = layers[layers.length - 1];
+      // A real PSD Background must remain visible through the hole.
+      if (!last.children && !last.channels.some(c => c.id === -1)) return;
+    }
+    knockouts.push({path, isolate});
+  }
   function indexed(entry, index, children) {
     return children ? {...entry, index, children} : {...entry, index};
   }
-  function visit(layers, original, donor, scope, final) {
+  function visit(layers, original, donor, scope, final, folder) {
     const retained = scope && [];
     let i = 0, originalIndex = 0, donorIndex = 0, finalIndex = 0, selectionIndex = 0;
     function step(parent, index, node) {
@@ -233,7 +258,7 @@ function planLayout(layout, selection, expandSmartObjects) {
         // AE can inspect the actual enabled styles before isolating a masked group.
         masks.push({node, original: a, independent: independent(node, true)});
       }
-      return visit(node.children, a, b, scope, finalPath);
+      return visit(node.children, a, b, scope, finalPath, node);
     }
     while (i < layers.length) {
       const first = i;
@@ -242,6 +267,17 @@ function planLayout(layout, selection, expandSmartObjects) {
       const clips = layers.slice(first, i - 1);
       const entry = scope && scope[selectionIndex++];
       const include = !scope || selected(entry);
+      // A folder has no PSD footage providing its ranges. A single independent
+      // layer can supply the underlying gray directly, without flattening or
+      // changing the blend order of a more complex backdrop.
+      let under;
+      if (include && !folder && base.children && base.blend === 'norm' && base.destinationGray &&
+          !base.channelRanges && !base.mask && !base.styles && i === layers.length - 1 &&
+          (!scope || selected(scope[selectionIndex]))) {
+        const lower = layers[i];
+        if (!lower.children && !lower.clipped && !lower.placed && !lower.vectorMask && !lower.mask &&
+            independent(lower)) under = base.destinationGray;
+      }
       if (!clips.length || (!base.children && !clips.some(node => node.children))) {
         const a = step(original, ++originalIndex, base), b = step(donor, ++donorIndex, base);
         finalIndex++;
@@ -259,8 +295,24 @@ function planLayout(layout, selection, expandSmartObjects) {
           });
         }
         const children = !clips.length || base.children ? child(base, a, b, entry && entry.children, target) : undefined;
-        if (clips.length && base.sourceGray) ranges.push({path: a, gray: base.sourceGray});
-        if (retained) retained.push(indexed(entry, finalIndex, children));
+        if (base.knockout) recordKnockout(base, a, layers, folder, scope, members);
+        const retainedEntry = retained && indexed(entry, finalIndex, children);
+        if (base.children && base.blend === 'norm' && (base.sourceGray || under)) {
+          ranges.push({path: a, gray: base.sourceGray, under});
+        } else if (clips.length && base.hasBlendRanges) {
+          // AE puts the blending options on the clipping precomp, but the
+          // actual gray/RGB and underlying ranges live on the PSD footage.
+          const range = {path: a, gray: base.sourceGray};
+          if (!(expandSmartObjects && base.placed)) {
+            range.native = true;
+            if (base.separateClips) range.separate = true;
+            // A selected base still needs the wrapper's blending options
+            // until AE reconnects it to the original PSD layer.
+            if (members && selected(members[clips.length])) retainedEntry.keepBaseOptions = true;
+          }
+          if (range.native || range.gray) ranges.push(range);
+        }
+        if (retained) retained.push(retainedEntry);
         continue;
       }
       // AE leaves clipped folders at the same level. Only the consecutive
@@ -311,8 +363,13 @@ function planLayout(layout, selection, expandSmartObjects) {
       }
       finalIndex++;
       if (retained) retained.push({...entry, index: finalIndex, clipping: keepMembers});
+      // A source-only gray range on an otherwise independent pass-through
+      // folder can be evaluated on the complete stack without its backdrop.
+      const simpleFolder = base.children && base.blend === 'pass' && base.sourceGray && !base.styles && !base.mask &&
+        !base.adjusted && !base.knockout && !base.destinationGray && !base.channelRanges &&
+        base.children.every(n => independent(n));
       stacks.push({base: a, donorBase: b, top, present, unwrap: clips.length - bottom,
-        independent: independent(base) && clips.every(clip => independent(clip)), gray: base.sourceGray});
+        independent: (independent(base) || !!simpleFolder) && clips.every(clip => independent(clip)), gray: base.sourceGray, under});
     }
     if (scope && selectionIndex !== scope.length) {
       throw Error('PSD 图层结构与选区不一致。');
@@ -320,7 +377,7 @@ function planLayout(layout, selection, expandSmartObjects) {
     return retained;
   }
   const retained = visit(layout.roots, [], [], selection, []);
-  return {stacks, masks, ranges, feathers, offsets, smartObjects, selection: retained};
+  return {stacks, masks, ranges, knockouts, feathers, offsets, smartObjects, selection: retained};
 }
 
 function word(value) { const b = Buffer.alloc(2); b.writeUInt16BE(value & 65535); return b; }

@@ -289,6 +289,9 @@ var F2AClassicPS = (function () {
             var preserve = false;
             for (var j = 0; changed && j < separateFill.length; j++) if (blend === separateFill[j]) preserve = true;
             if (preserve) continue;
+            // Isolating a shape in a Smart Object loses its original backdrop.
+            if (changed && /"(?:blendRange|channelRestrictions|knockout|blendInterior|blendClipped|transparencyShapesLayer)"\s*:/.test(
+                layerProperty(layer.id, 'json').getString(type('json')))) continue;
             var locked = layer.allLocked;
             if (locked) layer.allLocked = false;
             if (changed) {

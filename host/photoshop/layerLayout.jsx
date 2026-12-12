@@ -97,6 +97,8 @@ var F2APhotoshopLayout = (function () {
             old.remove();
         }
         var name = base.name, mode = base.blendingMode, pass = base.collapseTransformation && !task.independent;
+        // A collapsed folder bypasses the coverage and extraction effects.
+        if (task.independent && task.gray && base.collapseTransformation) base.collapseTransformation = false;
         var visible = base.enabled, opacity = base.opacity.value;
         for (var i = 0; i < clips.length; i++) {
             var existing = task.present[i];
@@ -116,7 +118,7 @@ var F2APhotoshopLayout = (function () {
         wrapper.opacity.setValue(opacity);
         for (var k = 1; k < stack.numLayers; k++) stack.layer(k).preserveTransparency = true;
         passStacks[stack.id] = pass;
-        if (task.gray) ranges[stack.id] = task.gray;
+        if (task.gray || task.under) ranges[stack.id] = {gray: task.gray, under: task.under};
     }
 
     function styleCompositing(layer) {
@@ -176,12 +178,17 @@ var F2APhotoshopLayout = (function () {
                 clips.push(donor ? at(donor, s.top[j]) : present[j]);
             }
             tasks.push({base: at(comp, s.base), donorBase: s.unwrap ? at(donor, s.donorBase) : null, clips: clips, present: present,
-                unwrap: s.unwrap, independent: s.independent, gray: s.gray});
+                unwrap: s.unwrap, independent: s.independent, gray: s.gray, under: s.under});
         }
-        var ranges = {};
+        var ranges = {}, knockouts = {};
+        for (var n = 0; spec.knockouts && n < spec.knockouts.length; n++) {
+            var cut = spec.knockouts[n], target = at(comp, cut.path);
+            knockouts[maskKey(target)] = true;
+            if (cut.isolate) at(comp, cut.path.slice(0, -1)).collapseTransformation = false;
+        }
         for (var r = 0; spec.ranges && r < spec.ranges.length; r++) {
             var range = spec.ranges[r], clip = at(comp, range.path);
-            ranges[clip.source.id] = range.gray;
+            ranges[clip.source.id] = range;
         }
         var maskItems = {};
         if (spec.maskFile) {
@@ -206,7 +213,7 @@ var F2APhotoshopLayout = (function () {
             var replacements = donor ? bindSources(tasks, originals, previous) : {};
             for (var k = 0; k < tasks.length; k++) rebuild(tasks[k], replacements, passStacks, ranges);
         }
-        return {groups: groups, independent: independent, passStacks: passStacks, ranges: ranges};
+        return {groups: groups, independent: independent, passStacks: passStacks, ranges: ranges, knockouts: knockouts};
     }
 
     function maskKey(layer) {
@@ -233,7 +240,130 @@ var F2APhotoshopLayout = (function () {
         state.styled = styled;
     }
 
-    function apply(comp, state) {
+    function setChannelInputs(effect, index) {
+        // Set Channels defaults to RGBA in that order.
+        for (var i = 1; i <= 7; i += 2) effect(i).setValue(index);
+    }
+
+    function restoreChannelInputs(state, source, destination) {
+        // copyToComp does not transfer layer references across compositions.
+        for (var i = 0; i < state.channelInputs.length; i++) {
+            var pair = state.channelInputs[i];
+            if (pair.layer.containingComp.id !== source.id) continue;
+            var layer = destination.layer(pair.layer.index);
+            setChannelInputs(layer.property('ADBE Effect Parade')(pair.effect), pair.input.index);
+        }
+    }
+
+    function clippedRange(layer, base, range, state) {
+        var stack = layer.source, owner = layer.containingComp;
+        var p = base.position.value, a = base.anchorPoint.value, anchor = layer.anchorPoint.value;
+        var x = p[0] - a[0], y = p[1] - a[1];
+        // Keep the original wrapper's styles, blend mode and opacity. Blend
+        // Ranges From Source only works with the actual PSD as the AV source.
+        layer.replaceSource(base.source, false);
+        layer.anchorPoint.setValue([anchor[0] - x, anchor[1] - y]);
+        var baseOnly = stack.numLayers === 1;
+        if (baseOnly && !base.property('ADBE Mask Parade').numProperties) return;
+        if (range.separate && !baseOnly) {
+            // With Blend Clipped Layers As Group off only the base is ranged.
+            // The clips are bounded by its original alpha, before Blend If.
+            var clips = owner.layers.add(stack);
+            clips.moveBefore(layer);
+            clips.name = layer.name + ' 剪贴';
+            clips.enabled = layer.enabled;
+            clips.opacity.setValue(layer.opacity.value);
+            clips.parent = layer;
+            if (stack.numLayers === 2) {
+                clips.blendingMode = stack.layer(1).blendingMode;
+                stack.layer(1).blendingMode = BlendingMode.NORMAL;
+            }
+            for (var i = 1; i < stack.numLayers; i++) stack.layer(i).preserveTransparency = false;
+            base.moveToBeginning();
+            base.blendingMode = BlendingMode.STENCIL_ALPHA;
+            return;
+        }
+
+        // PS blends clipped colors first, then applies the base's coverage
+        // once. AE Preserve Transparency alone darkens translucent edges.
+        clipCoverage(base);
+
+        // Set Channels reads source pixels before transforms. A cropped import
+        // needs a same-size window into the live, canvas-sized clipping stack.
+        var input = stack;
+        if (base.width !== stack.width || base.height !== stack.height || x || y) {
+            input = app.project.items.addComp(stack.name, base.width, base.height, stack.pixelAspect,
+                stack.duration, stack.frameRate);
+            input.parentFolder = stack.parentFolder;
+            var content = input.layers.add(stack);
+            content.position.setValue([stack.width / 2 - x, stack.height / 2 - y]);
+        }
+        var feed = owner.layers.add(input);
+        feed.moveToEnd();
+        feed.shy = true;
+        feed.enabled = false;
+        feed.name = layer.name + ' 剪贴';
+        var effect = layer.property('ADBE Effect Parade').addProperty('ADBE Set Channels');
+        setChannelInputs(effect, feed.index);
+        if (!state.channelInputs) state.channelInputs = [];
+        state.channelInputs.push({layer: layer, effect: effect.propertyIndex, input: feed});
+    }
+
+    function clipCoverage(base) {
+        if (base.property('ADBE Mask Parade').numProperties || base.hasTrackMatte) return;
+        var alpha = base.duplicate();
+        alpha.name = base.name + ' 透明度';
+        alpha.parent = base;
+        alpha.moveToBeginning();
+        alpha.blendingMode = BlendingMode.STENCIL_ALPHA;
+        alpha.shy = true;
+        base.property('ADBE Effect Parade').addProperty('ADBE Shift Channels')(1).setValue(9);
+    }
+
+    function shallowKnockout(layer) {
+        var styles = layer.property('ADBE Layer Styles');
+        var fill = styles('ADBE Blend Options Group')('ADBE Adv Blend Group')('ADBE Layer Fill Opacity2').value;
+        if (fill === 100 || !layer.enabled || layer.locked) return;
+        // Cut by coverage * opacity, then add coverage * opacity * Fill.
+        // Normal source-over would attenuate translucent edges a second time.
+        styles.enabled = false;
+        var hole = layer.duplicate();
+        hole.moveAfter(layer);
+        hole.name = layer.name + ' 挖空';
+        hole.parent = layer;
+        hole.opacity.expression = 'parent.active ? parent.transform.opacity : 0';
+        hole.blendingMode = BlendingMode.SILHOUETE_ALPHA;
+        hole.shy = true;
+        layer.property('ADBE Effect Parade').addProperty('ADBE Geometry2')(9).setValue(fill);
+        layer.blendingMode = BlendingMode.ALPHA_ADD;
+    }
+
+    function extractGray(layer, gray) {
+        var fx = layer.property('ADBE Effect Parade').addProperty('ADBE Extract');
+        fx(3).setValue(gray[1]); fx(4).setValue(gray[2]);
+        // Photoshop includes both endpoints in the transition.
+        fx(5).setValue(Math.min(255, gray[1] - gray[0] + 1));
+        fx(6).setValue(Math.min(255, gray[3] - gray[2] + 1));
+        return fx;
+    }
+
+    function underlyingGray(layer, gray) {
+        var owner = layer.containingComp, lower = owner.layer(layer.index + 1);
+        if (!lower.enabled || lower.locked || layer.hasTrackMatte) return;
+        var matte = lower.duplicate();
+        matte.parent = lower;
+        matte.moveBefore(layer);
+        matte.name = layer.name + ' 下一图层';
+        matte.opacity.expression = 'parent.active ? parent.transform.opacity : 0';
+        // Invert twice so transparent backdrop pixels do not hide the folder.
+        extractGray(matte, gray)(7).setValue(1);
+        if (typeof layer.setTrackMatte === 'function') layer.setTrackMatte(matte, TrackMatteType.ALPHA_INVERTED);
+        else layer.trackMatteType = TrackMatteType.ALPHA_INVERTED;
+        matte.shy = true;
+        matte.enabled = false;
+    }
+
+    function apply(comp, state, appending) {
         var combined = {}, seen = {}, used = 0;
         function maskSource(list, owner) {
             if (list.length === 1) return list[0];
@@ -249,10 +379,15 @@ var F2APhotoshopLayout = (function () {
             combined[key] = c;
             return c;
         }
-        function blendRange(comp, base, gray) {
-            // AE moves a clipped base's blending options onto a precomp. That
-            // precomp has no PSD channel ranges. Read the live base footage's
-            // luminance after the clipping stack has finished compositing.
+        function blendRange(layer, base, gray, rebuilt) {
+            // A folder has no PSD footage carrying its ranges. For an isolated
+            // stack, extract from its rendered pixels, including the clips.
+            if (!layer.collapseTransformation) {
+                if (rebuilt) clipCoverage(base);
+                extractGray(layer, gray);
+                return;
+            }
+            var comp = layer.source;
             var matte = comp.layers.add(base.source);
             matte.name = base.name + ' 混合颜色带';
             matte.anchorPoint.setValue(base.anchorPoint.value);
@@ -288,6 +423,7 @@ var F2APhotoshopLayout = (function () {
                 var layer = layers[j], s = layer.source;
                 var list = (state.masks[maskKey(layer)] || []).slice(consumed);
                 if (s instanceof CompItem) {
+                    var range = state.ranges[s.id], bottomLayer = range && s.layer(s.numLayers);
                     var singleMask = list.length && state.independent[s.id] && layer.collapseTransformation;
                     if (singleMask) {
                         // Normal artwork can composite first. Apply a soft mask just once
@@ -304,7 +440,16 @@ var F2APhotoshopLayout = (function () {
                         walk(s, consumed);
                         list = [];
                     } else walk(s, consumed + list.length);
+                    if (range) {
+                        if (range.native && bottomLayer.source instanceof FootageItem && !layer.collapseTransformation) {
+                            clippedRange(layer, bottomLayer, range, state);
+                        } else {
+                            if (range.gray) blendRange(layer, bottomLayer, range.gray, state.passStacks.hasOwnProperty(s.id));
+                            if (range.under && !appending) underlyingGray(layer, range.under);
+                        }
+                    }
                 }
+                if (state.knockouts && state.knockouts[maskKey(layer)] && !list.length) shallowKnockout(layer);
                 if (clipBase && layer !== clipBase) {
                     var visible = clipBase.enabled;
                     layer.preserveTransparency = false;
@@ -337,11 +482,10 @@ var F2APhotoshopLayout = (function () {
                 plate.enabled = false;
                 used++;
             }
-            if (state.ranges[c.id]) blendRange(c, layers[layers.length - 1], state.ranges[c.id]);
         }
         walk(comp, 0);
         return used;
     }
 
-    return {prepare: prepare, capture: capture, apply: apply};
+    return {prepare: prepare, capture: capture, apply: apply, restoreChannelInputs: restoreChannelInputs};
 })();

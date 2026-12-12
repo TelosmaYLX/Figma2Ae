@@ -27,6 +27,12 @@ async function loadUxpModule(file, modules) {
   return module.exports;
 }
 
+const defaultRange = [0, 0, 255, 255];
+const splitRange = [40, 80, 160, 210];
+function blendingRanges(source = defaultRange, destination = defaultRange, channels = []) {
+  return {compositeGrayBlendSource: source, compositeGraphBlendDestinationRange: destination, ranges: channels};
+}
+
 function vectorPsd() {
   const knots = [[10, 20], [40, 20], [40, 50], [10, 50]].map(([x, y]) => ({linked: true, points: [x, y, x, y, x, y]}));
   const layer = {
@@ -193,6 +199,51 @@ async function checkLayerLayout() {
       {name: '底组', group: true, index: 2, children: [{name: '内部', selected: true, index: 1}]},
       {name: '下方', selected: true, index: 3},
     ]);
+    // The last four bytes can be the only non-default range in the record.
+    const blue = {sourceRange: defaultRange, destRange: splitRange};
+    const values = [blendingRanges(), blendingRanges(splitRange), blendingRanges(defaultRange, splitRange),
+      blendingRanges(defaultRange, defaultRange, [blue])];
+    for (const [i, ranges] of values.entries()) {
+      await fs.writeFile(file, Buffer.from(writePsd({width: 4, height: 3, children: [
+        pixel('base', {blendingRanges: ranges, blendClippendElements: i !== 2}), pixel('clip', {clipping: true}),
+      ]}, {noBackground: true})));
+      const data = await psdLayout.readLayout(file);
+      const plan = psdLayout.planLayout(data, [{name: 'base', clipping: [{name: 'clip'}, {name: 'base', selected: true}]}]);
+      assert.equal(plan.ranges.length, Number(i !== 0));
+      assert.equal(!!plan.selection[0].keepBaseOptions, i !== 0);
+      if (i) {
+        assert.equal(plan.ranges[0].native, true);
+        assert.equal(!!plan.ranges[0].separate, i === 2);
+        assert.deepEqual(plan.ranges[0].gray, i === 1 ? splitRange : undefined);
+      }
+    }
+    const rangedFolder = group('folder', [pixel('content')], {
+      blendMode: 'normal', blendingRanges: blendingRanges(defaultRange, splitRange),
+    });
+    const below = pixel('lower');
+    await fs.writeFile(file, Buffer.from(writePsd({width: 4, height: 3, children: [below, rangedFolder]})));
+    const folderLayout = await psdLayout.readLayout(file);
+    assert.deepEqual(psdLayout.planLayout(folderLayout).ranges[0].under, splitRange);
+    assert.equal(psdLayout.planLayout(folderLayout, [
+      {name: 'folder', group: true, selected: true}, {name: 'lower'},
+    ]).ranges.length, 0, 'an unselected backdrop must not become a matte');
+    folderLayout.roots.push({...folderLayout.roots[1]});
+    assert.equal(psdLayout.planLayout(folderLayout).ranges.length, 0, 'do not sample only one layer of a complex backdrop');
+    const cutout = pixel('hole', {knockout: true, fillOpacity: .4});
+    await fs.writeFile(file, Buffer.from(writePsd({width: 4, height: 3, children: [
+      pixel('plain'), cutout, {...cutout, name: 'styled', effects: {dropShadow: [{enabled: true}]}},
+      group('isolated', [pixel('under'), cutout]), group('dependent', [pixel('screen', {blendMode: 'screen'}), cutout]),
+    ]}, {noBackground: true})));
+    const holes = psdLayout.planLayout(await psdLayout.readLayout(file));
+    assert.deepEqual(holes.knockouts, [
+      {path: [[2, 'isolated'], [1, 'hole']], isolate: true},
+      {path: [[4, 'hole']], isolate: false},
+    ]);
+    const background = {...pixels, data: new Uint8ClampedArray(48).fill(255)};
+    await fs.writeFile(file, Buffer.from(writePsd({width: 4, height: 3, children: [
+      {name: 'Background', imageData: background}, cutout,
+    ]})));
+    assert.deepEqual(psdLayout.planLayout(await psdLayout.readLayout(file)).knockouts, []);
     const raw = Buffer.alloc(18), descriptor = Buffer.alloc(20);
     descriptor.writeInt32BE(1, 8);
     descriptor.writeInt32BE(4, 12);
@@ -329,6 +380,14 @@ async function checkLinkedLayers() {
     {name: 'PS 的未选组', group: true}, {name: wanted.name, selected: true},
   ]);
   assert.deepEqual(separate.layers, [wanted]);
+  const innerBase = new Layer('底层', file);
+  const stack = new CompItem(8, [new Layer('剪贴', other, true), innerBase]);
+  const wrapper = new Layer('底层', stack), onlyBase = new CompItem(9, [wrapper]);
+  vmContext.F2APhotoshopSourceLinks.retain(onlyBase, [
+    {name: '底层', keepBaseOptions: true, clipping: [{name: '剪贴'}, {name: '底层', selected: true}]},
+  ]);
+  assert.deepEqual(onlyBase.layers, [wrapper]);
+  assert.deepEqual(stack.layers, [innerBase]);
 }
 
 async function checkDistributedMasks() {
@@ -401,6 +460,37 @@ async function checkDistributedMasks() {
   assert.equal(solo.layer(1).source.layer(1), extracted);
   assert.equal(solo.layer(1).matte.source, mask);
   assert.equal(extracted.matte, undefined);
+
+  // The visible layer must retain the PSD's blend data. All four channels
+  // sample the live clipping precomp, even after copying to another comp.
+  ctx.FootageItem = class FootageItem {};
+  const from = new CompItem(), stack = new CompItem(), psd = new ctx.FootageItem();
+  psd.id = next++;
+  const base = stack.layers.add(psd);
+  base.anchorPoint = base.position = {value: [128, 8]};
+  base.property = () => ({numProperties: 1}); // already masked
+  stack.layers.add({id: next++});
+  const wrapper = from.layers.add(stack);
+  wrapper.name = 'texture';
+  wrapper.collapseTransformation = false;
+  wrapper.anchorPoint = {value: [128, 8], setValue(v) { this.value = v; }};
+  wrapper.replaceSource = src => { wrapper.source = src; };
+  const channels = [], destination = [];
+  const effect = (bound) => i => ({setValue(index) { bound.push([i, index]); }});
+  wrapper.property = () => ({addProperty(name) {
+    assert.equal(name, 'ADBE Set Channels');
+    return Object.assign(effect(channels), {propertyIndex: 1});
+  }});
+  const layout = ctx.F2APhotoshopLayout;
+  const refs = layout.prepare(from, {stacks: [], masks: [], ranges: [{path: [[1, 'texture']], native: true}]});
+  layout.capture(from, refs);
+  layout.apply(from, refs);
+  assert.equal(wrapper.source, psd);
+  assert.equal(from.layer(2).source, stack);
+  assert.equal(from.layer(2).enabled, false);
+  assert.deepEqual(channels, [[1, 2], [3, 2], [5, 2], [7, 2]]);
+  layout.restoreChannelInputs(refs, from, {layer: () => ({property: () => () => effect(destination)})});
+  assert.deepEqual(destination, channels);
 }
 
 async function checkPanelSend() {
@@ -1012,8 +1102,9 @@ async function checkVectorPreparation() {
   const baked = shape(5, 'Smart Object', 100);
   const hidden = shape(6, 'Hidden path', 100, {visible: false});
   const interdependentFill = shape(7, 'Linear Light fill', 40, {blendMode: 'linearLight'});
-  const document = {layers: [{kind: 'group', visible: true, layers: [logo, label, simple, plainFill, hidden, interdependentFill]}]};
-  const pathSizes = {1: [1], 2: [4, 2], 3: [1], 7: [2]};
+  const rangedFill = shape(8, 'Blend If', 60);
+  const document = {layers: [{kind: 'group', visible: true, layers: [logo, label, simple, plainFill, hidden, interdependentFill, rangedFill]}]};
+  const pathSizes = {1: [1], 2: [4, 2], 3: [1], 7: [2], 8: [1]};
   const photoshop = {
     constants: {LayerKind: {SOLIDFILL: 'solid', GRADIENTFILL: 'gradient', PATTERNFILL: 'pattern', GROUP: 'group'},
       RasterizeType: {ENTIRELAYER: 'entire', SHAPE: 'shape'}, BlendMode: {NORMAL: 'normal', LINEARLIGHT: 'linearLight'}},
@@ -1024,6 +1115,10 @@ async function checkVectorPreparation() {
           if (target._ref === 'layer') {
             assert.notEqual(target._id, hidden.id);
             return {hasVectorMask: target._id !== plainFill.id};
+          }
+          if (target._property === 'json') {
+            const blendOptions = command._target[1]._id === 8 ? {blendRange: [{srcBlackMin: 40}]} : {fillOpacity: {value: 0}};
+            return {json: JSON.stringify({layers: [{blendOptions}]})};
           }
           const sizes = pathSizes[command._target[1]._id];
           return {pathContents: {pathComponents: sizes.map(length => ({subpathListKey: Array(length)}))}};
@@ -1468,6 +1563,21 @@ function checkStyledShapes() {
   assert.deepEqual(enabled.styles, ['dropShadow', 'innerShadow', 'solidFill', 'frameFX']);
   assert.equal(enabled.styleFillOpacity, 0);
   assert.equal(enabled.shape.fillOpacity, 1);
+  const cases = [
+    {blendingRanges: blendingRanges(splitRange), effects: {dropShadow: [drop]}},
+    {blendingRanges: blendingRanges(defaultRange, splitRange)},
+    {blendingRanges: blendingRanges(defaultRange, defaultRange, [{sourceRange: splitRange, destRange: defaultRange}])},
+    {channelBlendingRestrictions: [1]}, {knockout: true}, {transparencyShapesLayer: false},
+    {blendMode: 'color burn', fillOpacity: .5}, {blendInteriorElements: true},
+  ];
+  for (const options of cases) {
+    const bytes = Buffer.from(writePsd({width: 100, height: 80, children: [
+      {...rect, name: 'plain', blendingRanges: blendingRanges()}, {...rect, name: 'advanced', ...options},
+    ]}));
+    const data = readShapes(bytes);
+    assert.equal(data.layers[0].shape, undefined, JSON.stringify(options));
+    assert.ok(data.layers[1].shape, 'neutral ranges remain editable');
+  }
 }
 
 async function checkBridge() {
