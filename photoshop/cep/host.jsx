@@ -62,6 +62,10 @@ var F2AClassicPS = (function () {
         return {documentId: activeId(), ids: ids, groupCount: groups, file: localDocumentPath(doc),
             name: ids.length === 1 ? doc.activeLayer.name : doc.name.replace(/\.(psd|psb)$/i, '')};
     }
+    function enabledMask(info, present, enabled) {
+        return info.hasKey(type(present)) && info.getBoolean(type(present)) &&
+            (!info.hasKey(type(enabled)) || info.getBoolean(type(enabled)));
+    }
     function tree(documentId, linkedFile) {
         var doc = active(documentId);
         if (linkedFile && (!doc.saved || localDocumentPath(doc) !== linkedFile)) throw Error('请先保存 PSD。');
@@ -73,6 +77,8 @@ var F2AClassicPS = (function () {
                     item.kind = 'group';
                     var clipping = layerInfo(layer);
                     item.isClippingMask = clipping.hasKey(type('group')) && clipping.getBoolean(type('group'));
+                    if (enabledMask(clipping, 'hasUserMask', 'userMaskEnabled') ||
+                        enabledMask(clipping, 'hasVectorMask', 'vectorMaskEnabled')) item.masked = true;
                     item.layers = layersOf(layer);
                 } else {
                     item.isBackgroundLayer = layer.isBackgroundLayer;
@@ -98,11 +104,12 @@ var F2AClassicPS = (function () {
         if (layers.length !== flags.length) throw Error('Photoshop 图层已变化，请重新发送。');
         for (i = 0; i < layers.length; i++) {
             var layer = layers[i], flag = flags[i];
-            if (flag.selected) {
-                if (ancestor) {
+            if (flag.selected || flag.masked) {
+                if (ancestor || flag.masked) {
                     var locked = layer.allLocked;
                     if (locked) layer.allLocked = false;
-                    layer.move(ancestor, ElementPlacement.PLACEBEFORE);
+                    if (flag.masked) isolate(layer, flag.children, null);
+                    if (ancestor) layer.move(ancestor, ElementPlacement.PLACEBEFORE);
                     if (locked) layer.allLocked = true;
                 }
             } else if (!ancestor || flag.keep) {

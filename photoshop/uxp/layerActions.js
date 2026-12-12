@@ -38,7 +38,8 @@ async function readLayerTree(document) {
   const [result] = await play([{
     _obj: 'multiGet', _target: {_ref: [{_ref: 'document', _id: document.id}]},
     extendedReference: [
-      ['layerID', 'name', 'layerSection', 'group', 'background', 'mode', 'layerLocking'],
+      ['layerID', 'name', 'layerSection', 'group', 'background', 'mode', 'layerLocking',
+        'hasUserMask', 'userMaskEnabled', 'hasVectorMask', 'vectorMaskEnabled'],
       {_obj: 'layer', index: document.backgroundLayer ? 0 : 1, count: -1},
     ],
     options: {failOnMissingProperty: false, failOnMissingElement: false},
@@ -58,6 +59,8 @@ async function readLayerTree(document) {
     parents[parents.length - 1].layers.push(layer);
     if (section === 'layerSectionStart') {
       layer.kind = 'group';
+      if ((record.hasUserMask && record.userMaskEnabled !== false) ||
+          (record.hasVectorMask && record.vectorMaskEnabled !== false)) layer.masked = true;
       layer.layers = [];
       parents.push(layer);
     }

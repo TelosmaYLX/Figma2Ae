@@ -350,6 +350,12 @@ async function checkSelection() {
   assert.deepEqual(await stage([12]), [[12, [13, 14]]]);
   assert.deepEqual(await stage([10, 13]), [[10, [11, [12, [13, 14]], 15]]]);
   assert.deepEqual(await stage([21, 15, 13, 11]), [11, 13, 15, 21]);
+  nested.masked = true;
+  assert.deepEqual(await stage([13, 15]), [[12, [13]], 15]);
+  outer.masked = true;
+  assert.deepEqual(await stage([13, 15, 1]), [1, [10, [[12, [13]], 15]]]);
+  assert.deepEqual(await stage([12]), [[10, [[12, [13, 14]]]]]);
+  assert.deepEqual(await stage([10]), [[10, [11, [12, [13, 14]], 15]]]);
 }
 
 async function checkBulkSelection() {
@@ -359,7 +365,8 @@ async function checkBulkSelection() {
     record(1, 'Background', 'Content', {background: true}),
     record(2, '</Layer group>', 'End'), record(3, '</Layer group>', 'End'),
     record(4, '同名', 'Content'), record(5, '同名', 'Content', {group: true}),
-    record(6, '内组', 'Start'), record(7, '外组', 'Start'), record(8, '顶层', 'Content'),
+    record(6, '内组', 'Start', {hasVectorMask: true}),
+    record(7, '外组', 'Start', {hasUserMask: true, userMaskEnabled: false}), record(8, '顶层', 'Content'),
   ];
   let calls = 0;
   const photoshop = {action: {async batchPlay([command]) {
@@ -374,6 +381,8 @@ async function checkBulkSelection() {
   for (const backgroundLayer of [null, {id: 1}]) {
     const doc = {id: 9, backgroundLayer, get layers() { throw Error('per-layer host access'); }};
     const snapshot = await readLayerTree(doc);
+    assert.equal(snapshot.layers[1].masked, undefined);
+    assert.equal(snapshot.layers[1].layers[0].masked, true);
     assert.deepEqual(linkedSelection(snapshot, [5, 1]), [
       {name: '顶层'}, {name: '外组', group: true, children: [
         {name: '内组', group: true, children: [
