@@ -11,7 +11,7 @@ const {create} = require('../client/photoshopBridge.js');
 const psdLayout = require('../client/photoshopLayout.js');
 const {readShapes} = require('../client/photoshopShapes.js');
 const {start} = require('../client/mkBridgeServer.js');
-const {writePsd} = require('../scripts/psd/ag-psd.cjs');
+const {readPsd, writePsd} = require('../scripts/psd/ag-psd.cjs');
 const {selectionTree, linkedSelection, isolateCopy} = require('../photoshop/uxp/selection.js');
 const blendNames = require('../photoshop/uxp/blendNames.js');
 const photoshopManifest = require('../photoshop/uxp/manifest.json');
@@ -228,7 +228,10 @@ async function checkLayerLayout() {
       {name: 'folder', group: true, selected: true}, {name: 'lower'},
     ]).ranges.length, 0, 'an unselected backdrop must not become a matte');
     folderLayout.roots.push({...folderLayout.roots[1]});
-    assert.equal(psdLayout.planLayout(folderLayout).ranges.length, 0, 'do not sample only one layer of a complex backdrop');
+    assert.deepEqual(psdLayout.planLayout(folderLayout).ranges[0].under, splitRange);
+    assert.equal(psdLayout.planLayout(folderLayout, [
+      {name: 'folder', group: true, selected: true}, {name: 'lower', selected: true}, {name: 'lower'},
+    ]).ranges.length, 0, 'do not sample only one layer of a partially selected backdrop');
     const cutout = pixel('hole', {knockout: true, fillOpacity: .4});
     await fs.writeFile(file, Buffer.from(writePsd({width: 4, height: 3, children: [
       pixel('plain'), cutout, {...cutout, name: 'styled', effects: {dropShadow: [{enabled: true}]}},
@@ -244,6 +247,58 @@ async function checkLayerLayout() {
       {name: 'Background', imageData: background}, cutout,
     ]})));
     assert.deepEqual(psdLayout.planLayout(await psdLayout.readLayout(file)).knockouts, []);
+    const clipping = pixel('clip', {clipping: true, blendMode: 'screen'});
+    const clipped = [pixel('base'), clipping];
+    await fs.writeFile(file, Buffer.from(writePsd({width: 4, height: 3, children: clipped}, {noBackground: true})));
+    const plain = await psdLayout.readLayout(file);
+    assert.deepEqual(psdLayout.planLayout(plain).ranges, [{path: [[1, 'base']], coverage: true}]);
+    for (const pick of [0, 1]) {
+      const clipping = ['clip', 'base'].map((name, i) => ({name, selected: pick === i}));
+      assert.deepEqual(psdLayout.planLayout(plain, [{name: 'base', clipping}]).ranges, []);
+    }
+    for (const opts of [{blendingRanges: blendingRanges(splitRange)}, {blendMode: 'multiply'}, {fillOpacity: .4}]) {
+      await fs.writeFile(file, Buffer.from(writePsd({width: 4, height: 3, children: [
+        pixel('back'), pixel('base', {...opts, blendClippendElements: false}),
+        pixel('first', {clipping: true, blendMode: 'multiply'}), clipping,
+      ]}, {noBackground: true})));
+      const range = psdLayout.planLayout(await psdLayout.readLayout(file)).ranges[0];
+      assert.ok(range.native && range.separate && range.composite);
+    }
+    const nestedHole = Buffer.from(writePsd({width: 4, height: 3, children: [
+      {name: 'Background', imageData: background}, pixel('lower'),
+      group('pass', [pixel('inside'), cutout]),
+    ]}));
+    const knko = nestedHole.indexOf('8BIMknko');
+    assert.ok(knko > 0);
+    nestedHole[knko + 12] = 2;
+    await fs.writeFile(file, nestedHole);
+    const deep = await psdLayout.readLayout(file);
+    assert.deepEqual(psdLayout.planLayout(deep).knockouts, [
+      {path: [[1, 'pass'], [1, 'hole']], isolate: false, pass: true, background: true},
+    ]);
+    deep.roots[0].blend = 'norm';
+    assert.deepEqual(psdLayout.planLayout(deep).knockouts, [
+      {path: [[1, 'pass'], [1, 'hole']], isolate: false},
+    ]);
+    // PSB stores 64-bit channel sizes and 32-bit PackBits row lengths.
+    // Check the pixels in the auxiliary 8-bit PSD, not just its path.
+    const nestedFile = path.join(folder, 'embedded.psb');
+    await fs.writeFile(nestedFile, Buffer.from(writePsd({width: 8, height: 7, children: [
+      pixel('lower'), group('folder', [pixel('inner')], {
+        blendMode: 'normal', mask, blendingRanges: blendingRanges(defaultRange, splitRange),
+      }), ...clipped,
+    ]}, {psb: true, noBackground: true})));
+    const embedded = await psdLayout.readLayout(nestedFile, false, true);
+    const inner = psdLayout.planLayout(embedded);
+    assert.equal(embedded.psb, true);
+    assert.equal(inner.ranges[0].coverage, true);
+    assert.deepEqual(inner.ranges[1].under, splitRange);
+    assert.equal(inner.masks.length, 1);
+    await psdLayout.writeMasks(nestedFile, sheet, embedded, inner.masks);
+    const plane = readPsd(await fs.readFile(sheet), {useImageData: true, skipCompositeImageData: true}).children[0];
+    assert.equal(plane.mask.imageData.width, 4);
+    assert.equal(plane.mask.imageData.height, 3);
+    assert.ok(plane.mask.imageData.data.every((v, i) => i % 4 === 3 || v === 128));
     const raw = Buffer.alloc(18), descriptor = Buffer.alloc(20);
     descriptor.writeInt32BE(1, 8);
     descriptor.writeInt32BE(4, 12);
@@ -401,6 +456,7 @@ async function checkDistributedMasks() {
           get index() { return this.containingComp.stack.indexOf(this) + 1; },
           collapseTransformation: source instanceof CompItem, blendingMode: 'normal',
           setTrackMatte(matte, mode) { this.matte = matte; this.mode = mode; },
+          moveAfter: target => { this.stack.splice(this.stack.indexOf(layer), 1); this.stack.splice(target.index, 0, layer); },
           moveToEnd: () => { this.stack.splice(this.stack.indexOf(layer), 1); this.stack.push(layer); }};
         this.stack.unshift(layer);
         return layer;

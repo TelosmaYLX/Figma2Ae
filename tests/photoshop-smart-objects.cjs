@@ -873,6 +873,38 @@ async function checkSkewedSmartObjects(root) {
       method: 'POST', headers: {...headers, 'Content-Type': 'application/octet-stream'}, body: plainOnlyBytes,
     });
     assert.equal(lastJob.smartObjects, undefined, 'preserveSkew=1 on PSD without skewed smart objects omits job.smartObjects');
+
+    // An expanded smart object can have ranges on the placement and a
+    // separate clipping stack, mask and underlying range inside the PSB.
+    const neutral = [0, 0, 255, 255], split = [40, 80, 160, 210];
+    function ranges(src, dest) {
+      return {compositeGrayBlendSource: src, compositeGraphBlendDestinationRange: dest, ranges: []};
+    }
+    const nested = Buffer.from(writePsd({width: 12, height: 8, children: [
+      {name: 'Bottom', imageData: pixels},
+      {name: 'Folder', children: [{name: 'Content', imageData: pixels}], blendMode: 'normal',
+        mask: {top: 0, left: 0, imageData: pixels}, blendingRanges: ranges(neutral, split)},
+      {name: 'Texture', imageData: pixels, blendingRanges: ranges(split, neutral)},
+      {name: 'Clip', imageData: pixels, clipping: true},
+    ]}, {psb: true, noBackground: true}));
+    const ranged = Buffer.from(writePsd({width: 40, height: 40, children: [
+      {...placed('Placed', 8, documentId), blendingRanges: ranges(split, neutral)},
+    ], linkedFiles: [{id: documentId, name: 'Nested.psb', data: nested}]}, {noBackground: true}));
+    const sent = await fetch(base + '/import?target=' + tgt.token + '&expandSmartObjects=1&compId=1', {
+      method: 'POST', headers: {...headers, 'Content-Type': 'application/octet-stream'}, body: ranged,
+    });
+    assert.ok(sent.ok, await sent.text());
+    const smart = lastJob.smartObjects;
+    assert.equal(smart.instances[0].ranged, true);
+    const spec = smart.resources[0].layout;
+    assert.deepEqual(spec.ranges.map(x => x.path), [[[1, 'Texture']], [[2, 'Folder']]]);
+    assert.equal(spec.ranges[0].native, true);
+    assert.deepEqual(spec.ranges[1].under, split);
+    assert.deepEqual(spec.masks[0].path, [[2, 'Folder']]);
+    assert.ok(lastScript.includes('host/photoshop/layerLayout.jsx'));
+    // The mock AE receiver reports no retained resources.
+    await assert.rejects(fs.access(spec.maskFile), {code: 'ENOENT'});
+    await assert.rejects(fs.access(smart.resources[0].file), {code: 'ENOENT'});
   } finally { srv.close(); }
 }
 

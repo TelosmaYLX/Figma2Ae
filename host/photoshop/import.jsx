@@ -186,8 +186,8 @@ var F2APhotoshop = (function () {
                 F2APhotoshopLayout.capture(source, state);
             }
         }
-        if (state) job.masksUsed = F2APhotoshopLayout.apply(source, state, !!job.compId);
-        if (smart) job.smartResult = F2APhotoshopSmartObjects.apply(source, smart, job.smartObjects);
+        if (state) job.masksUsed = F2APhotoshopLayout.apply(source, state);
+        if (smart) job.smartResult = F2APhotoshopSmartObjects.apply(source, smart, job.smartObjects, state || job, prepareNativeLayers);
         if (state || job.selection || smart) removeUnusedSourceItems(project, source, previousIds);
         return shapes;
     }
@@ -206,6 +206,13 @@ var F2APhotoshop = (function () {
             fitDuration(source, destination.duration, {});
             // With an AE layer selected, copyToComp can insert above it instead of at the top.
             for (var n = 0; n < selectedIndices.length; n++) destination.layer(selectedIndices[n]).selected = false;
+            if (state && state.isolate) {
+                // Silhouette Alpha and Alpha Add must never change existing
+                // destination artwork. Keep this PSD's own blending boundary.
+                var insertedLayer = destination.layers.add(source);
+                insertedLayer.position.setValue([source.width / 2, source.height / 2]);
+                return reply('ok', destination.name, 'layers', 1, shapes, job.masksUsed, job.smartResult);
+            }
             var parents = {};
             for (var i = count; i >= 1; i--) {
                 var from = source.layer(i);
@@ -217,7 +224,7 @@ var F2APhotoshop = (function () {
                 }
                 from.copyToComp(destination);
             }
-            if (state && state.channelInputs) F2APhotoshopLayout.restoreChannelInputs(state, source, destination);
+            if ((state || job).channelInputs) F2APhotoshopLayout.restoreChannelInputs(state || job, source, destination);
             for (var j = 1; j <= count; j++) {
                 var original = source.layer(j), layer = destination.layer(j);
                 if (parents[j]) layer.setParentWithJump(destination.layer(parents[j]));

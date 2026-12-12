@@ -101,7 +101,7 @@ function create(options) {
   function evaluate(call, expected, job) {
     return new Promise(function (resolve, reject) {
       var scripts = job ? (job.shapeFile ? shapes : '') + (job.groupMaskTag ? groupMasks : '') +
-        (job.selection ? sourceLinks : '') + (job.layout || job.groupMaskTag ? layoutScript : '') +
+        (job.selection ? sourceLinks : '') + (job.layout || job.groupMaskTag || job.smartObjects ? layoutScript : '') +
         (job.smartObjects ? smartScript : '') : '';
       options.evaluate(host + scripts + call, function (output) {
         try {
@@ -154,7 +154,8 @@ function create(options) {
     }
     var name = url.searchParams.get('name') || 'Photoshop';
     busy = true;
-    var scratch, shapeFile, assetDir, asset, donor, subsetFile, maskFile, keepMasks, retained = false;
+    var scratch, shapeFile, assetDir, asset, subsetFile, keepMasks, retained = false;
+    var donors = [], maskFiles = [];
     var transfer = {files: []}, keptFiles = [], extracted, sourceStamp;
     var groupDir, createdDirectories = [];
     try {
@@ -201,6 +202,28 @@ function create(options) {
         if (!scratch) scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'f2a-ps-ae-'));
         return scratch;
       }
+      async function createLayout(file, data, plan, resource) {
+        const nested = resource !== undefined;
+        const knockouts = plan.knockouts;
+        if (!plan.stacks.length && !plan.masks.length && !plan.ranges.length && !plan.feathers.length &&
+            !knockouts.length) return;
+        const spec = {stacks: plan.stacks, ranges: plan.ranges, feathers: plan.feathers, masks: []};
+        if (knockouts.length) spec.knockouts = knockouts;
+        if (plan.offsets.length) {
+          const name = nested ? 'layers-' + resource + (data.psb ? '.psb' : '.psd') : 'layers.psd';
+          donors.push(path.join(await scratchDirectory(), name));
+          spec.donor = await photoshopLayout.writeDonor(file, scratch, plan.offsets, name);
+        }
+        if (plan.masks.length) {
+          if (nested || !groupMaskTag) {
+            spec.maskFile = path.join(await assetDirectory(), 'Masks-' + crypto.randomBytes(4).toString('hex') + '.psd');
+            maskFiles.push({file: spec.maskFile, resource});
+            await photoshopLayout.writeMasks(file, spec.maskFile, data, plan.masks);
+          }
+          spec.masks = plan.masks.map(m => ({key: 'M' + m.node.index, path: m.original, independent: m.independent}));
+        }
+        return spec;
+      }
       var job = {projectFile: projectFile, importAs: importAs};
       if (linked) {
         job.file = source.file;
@@ -229,31 +252,14 @@ function create(options) {
         if (plan && plan.smartObjects.length) {
           sourceStamp = linked && smartObjects.stamp(await fsp.stat(job.file));
           extracted = await smartObjects.extract(job.file, plan.smartObjects, smartDirectory, transfer,
-            documentPath || job.file, {expandAll: expandSmart, preserveSkew: preserveSkew});
+            documentPath || job.file, {expandAll: expandSmart, preserveSkew: preserveSkew, createLayout: createLayout});
           if (extracted.job.instances.length || extracted.job.skipped) job.smartObjects = extracted.job;
           else extracted = null;
         }
         if (plan && plan.selection) job.selection = plan.selection;
-        // Silhouette Alpha must never cut into an existing destination comp.
-        var knockouts = plan && !compId && plan.knockouts;
-        if (plan && (plan.stacks.length || plan.masks.length || plan.ranges.length || plan.feathers.length ||
-            (knockouts && knockouts.length))) {
-          job.layout = {stacks: plan.stacks, ranges: plan.ranges, feathers: plan.feathers, masks: []};
-          if (knockouts && knockouts.length) job.layout.knockouts = knockouts;
-          if (plan.offsets.length) {
-            donor = path.join(await scratchDirectory(), 'layers.psd');
-            job.layout.donor = await photoshopLayout.writeDonor(job.file, scratch, plan.offsets);
-          }
-          if (plan.masks.length) {
-            if (!groupMaskTag) {
-              maskFile = path.join(await assetDirectory(), 'Masks-' + crypto.randomBytes(4).toString('hex') + '.psd');
-              await photoshopLayout.writeMasks(job.file, maskFile, layout, plan.masks);
-              job.layout.maskFile = maskFile;
-            }
-            job.layout.masks = plan.masks.map(m => ({key: 'M' + m.node.index, path: m.original,
-              independent: m.independent}));
-          }
-        } else if (linked && layout && destination.canRelinkLayers) {
+        const spec = plan && await createLayout(job.file, layout, plan);
+        if (spec) job.layout = spec;
+        else if (linked && layout && destination.canRelinkLayers) {
           var subset = photoshopLayout.planSubset(layout, source.selection);
           if (subset) {
             try {
@@ -297,7 +303,11 @@ function create(options) {
         if (keptFiles.indexOf(i) === -1) await fsp.unlink(transfer.files[i]).catch(logCleanupError);
       }
       if (asset && !retained) await fsp.unlink(asset).catch(logCleanupError);
-      if (maskFile && !keepMasks) await fsp.unlink(maskFile).catch(logCleanupError);
+      for (const mask of maskFiles) {
+        if (mask.resource === undefined ? !keepMasks : keptFiles.indexOf(mask.resource) === -1) {
+          await fsp.unlink(mask.file).catch(logCleanupError);
+        }
+      }
       for (var d = createdDirectories.length - 1; d >= 0; d--) {
         await fsp.rmdir(createdDirectories[d]).catch(error => {
           if (error.code !== 'ENOTEMPTY' && error.code !== 'EEXIST') logCleanupError(error);
@@ -305,7 +315,7 @@ function create(options) {
       }
       if (scratch) {
         if (subsetFile) await fsp.unlink(subsetFile).catch(logCleanupError);
-        if (donor) await fsp.unlink(donor).catch(logCleanupError);
+        for (const donor of donors) await fsp.unlink(donor).catch(logCleanupError);
         if (shapeFile) await fsp.unlink(shapeFile).catch(logCleanupError);
         await fsp.rmdir(scratch).catch(logCleanupError);
       }

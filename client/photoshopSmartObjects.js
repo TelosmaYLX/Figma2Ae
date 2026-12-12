@@ -6,7 +6,7 @@ const crypto = require('crypto');
 const {fromPhotoshopLayer} = require('../host/figma/aeFilename.js');
 const {decodeImageRgba} = require('../openpencil/decode-image.cjs');
 const {registrationPlan, calibrate} = require('./photoshopRegistration.js');
-const {aeMaskFeather} = require('./photoshopLayout.js');
+const {aeMaskFeather, readLayout, planLayout} = require('./photoshopLayout.js');
 
 function documentData(bytes, deferSmartObjectPixels = false) {
   const psd = require('../scripts/psd/ag-psd.cjs').readPsd(bytes, {
@@ -151,39 +151,6 @@ async function payload(file, original) {
   return b && b.length ? {bytes: Buffer.from(b.buffer, b.byteOffset, b.byteLength)} : null;
 }
 
-// A nested document is imported directly by AE. Its pixel clipping stacks
-// have their own comp. Only match paths which the native importer exposes.
-function nestedPaths(doc) {
-  const candidates = [], feathers = [], indices = new Map(doc.records.map((layer, i) => [layer, i]));
-  function recordFeather(layer, target) {
-    if (!layer || !layer.vectorMask || layer.vectorMask.disable || !layer.mask) return;
-    if (layer.mask.fromVectorData && layer.mask.disabled) return;
-    const feather = aeMaskFeather(layer.mask.vectorMaskFeather);
-    if (feather > 0) feathers.push({path: target, feather});
-  }
-  function walk(layers, parent) {
-    let row = 0;
-    for (let i = layers.length - 1; i >= 0;) {
-      const clips = [];
-      while (i > 0 && layers[i].clipping) clips.push(layers[i--]);
-      const base = layers[i--];
-      if (clips.length && (base.children || clips.some(l => l.children))) {
-        row += 1 + clips.filter(l => l.children).length;
-        continue;
-      }
-      const outer = parent.concat([[++row, base.name]]);
-      clips.concat(base).forEach((layer, j) => {
-        const target = clips.length ? outer.concat([[j + 1, layer.name]]) : outer;
-        recordFeather(layer, target);
-        if (layer.placedLayer) candidates.push({path: target, index: indices.get(layer)});
-        if (layer.children) walk(layer.children, target);
-      });
-    }
-  }
-  walk(doc.psd.children || [], []);
-  return {candidates, feathers};
-}
-
 function digest(bytes) { return crypto.createHash('sha256').update(bytes).digest('hex'); }
 const manifest = 'f2a-smart-links.json';
 const groupSuffix = '_智能对象组';
@@ -244,15 +211,22 @@ async function extract(psdFile, candidates, smartDirectory, transfer, documentPa
           try { inner = documentData(content.bytes, true); } catch (e) { /* AE can still import the document natively. */ }
           if (inner) {
             asset.readPixels = inner.psd.readPixels;
-            const nested = nestedPaths(inner);
-            if (nested.feathers.length) item.feathers = nested.feathers;
-            item.children = await inspect(inner, nested.candidates, next, content.external || source,
+            const layout = await readLayout(item.file, false, true);
+            const nested = layout && planLayout(layout, null, true);
+            const paths = nested ? nested.smartObjects : [];
+            if (nested) {
+              const spec = options.createLayout && await options.createLayout(item.file, layout, nested, asset.resource);
+              if (spec) item.layout = spec;
+              else if (nested.feathers.length) item.feathers = nested.feathers;
+            }
+            item.children = await inspect(inner, paths, next, content.external || source,
               content.external ? ancestry.concat(content.external) : ancestry);
-            if (expandAll) item.children.skipped += inner.records.filter(l => l && l.placedLayer).length - nested.candidates.length;
+            if (expandAll) item.children.skipped += inner.records.filter(l => l && l.placedLayer).length - paths.length;
           }
         } else asset.readPixels = () => decodeImageRgba(content.bytes, ext);
       }
       const instance = Object.assign({path: candidate.path, resource: asset.resource}, spec);
+      if (candidate.ranged) instance.ranged = true;
       instances.push(instance);
       const plan = registrationPlan(layer, data.psd);
       if (plan && layer.readPixels) asset.placements.push({layer, instance, plan});
