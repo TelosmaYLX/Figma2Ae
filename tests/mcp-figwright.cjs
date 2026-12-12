@@ -92,7 +92,8 @@ async function check() {
     });
     const tools = (await client.call('tools/list')).tools;
     const names = new Set(tools.map(t=>t.name));
-    assert.equal(tools.filter(tool => !tool.name.startsWith('ae_')).length,167);
+    assert.equal(tools.filter(tool => !tool.name.startsWith('ae_')).length,169);
+    assert.ok(names.has('mark_blend_modes') && names.has('clear_blend_modes'));
     assert.equal(names.size,tools.length);
     for(const name of plugin.main.F2AMCP.commands) assert.ok(names.has(name),'unadvertised handler '+name);
     for(const name of ['get_design_context','get_vector','get_variable_defs','set_auto_layout','create_paint_style','apply_manual_keyframe_track','export_video','expand_containers']) assert.ok(names.has(name),name);
