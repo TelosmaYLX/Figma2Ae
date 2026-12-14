@@ -137,6 +137,10 @@ async function checkPassThroughClips() {
       {...adjustment, clipping: true}, pixel('disabled pixel', {mask: adjustment.mask}), adjustment]));
     assert.deepEqual(disabled.unmasked, [{path: [[1, 'light']], donor: false}, {path: [[3, 'light']], donor: true}]);
     assert.equal(disabled.stacks[0].coverage, true);
+    assert.equal(disabled.stacks[0].followMask, true);
+    const unlinked = await layout([pixel('back'), pass([pixel('inside')],
+      {mask: {...mask, positionRelativeToLayer: true}}), clip]);
+    assert.equal(psdLayout.planLayout(unlinked).stacks[0].followMask, false);
     const native = psdLayout.planLayout(await layout([pixel('back'), {...adjustment, clipping: true}]));
     assert.deepEqual(native.unmasked, [{path: [[1, 'back'], [1, 'light']], donor: false}]);
     assert.deepEqual(psdLayout.planLayout(await layout([pixel('back'), {...adjustment, mask}])).unmasked, []);
@@ -150,6 +154,7 @@ async function checkPassThroughClips() {
     assert.deepEqual(plan.carriers.map(c => c.mask.channel.id), [-2, -1]);
     assert.deepEqual(plan.ranges[0].gray, splitRange);
     assert.equal(plan.stacks[0].coverage, false);
+    assert.equal(plan.stacks[0].followMask, true);
     assert.equal(psdLayout.planLayout(ranged, [
       {name: 'folder', clipping: [{name: 'clip'}, {name: 'folder', selected: true}]}, {name: 'back'},
     ]).stacks.length, 0);

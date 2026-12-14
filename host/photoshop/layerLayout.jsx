@@ -119,7 +119,7 @@ var F2APhotoshopLayout = (function () {
         var blend = pass && task.blends;
         for (var k = 1; k < stack.numLayers; k++) stack.layer(k).preserveTransparency = !blend && !task.coverage;
         state.passStacks[stack.id] = pass && !blend;
-        if (blend || task.coverage) state.maskBases[stack.id] = sourceId;
+        if (blend || task.coverage) state.maskBases[stack.id] = {id: sourceId, linked: task.followMask};
         if (blend) {
             var group = stack.layer(stack.numLayers).source;
             for (var p = 0; p < blend.length; p++) {
@@ -197,7 +197,8 @@ var F2APhotoshopLayout = (function () {
                 clips.push(donor ? at(donor, s.top[j]) : present[j]);
             }
             tasks.push({base: at(comp, s.base), donorBase: s.unwrap ? at(donor, s.donorBase) : null, clips: clips, present: present,
-                unwrap: s.unwrap, independent: s.independent, coverage: s.coverage, blends: s.blends, gray: s.gray, under: s.under,
+                unwrap: s.unwrap, independent: s.independent, coverage: s.coverage, blends: s.blends, followMask: s.followMask,
+                gray: s.gray, under: s.under,
                 key: s.key, destination: s.destination});
         }
         var ranges = {}, knockouts = {}, passCuts = {}, protectBackground = false;
@@ -287,7 +288,7 @@ var F2APhotoshopLayout = (function () {
         // Collect both PSD and panel-supplied masks after reconstructing the
         // stacks. A group's mask applies to the completed clips only once.
         for (var id in state.maskBases) {
-            var base = state.maskBases[id];
+            var base = state.maskBases[id].id;
             if (!state.groups[base]) continue;
             state.groups[id] = state.groups[base];
             delete state.groups[base];
@@ -1503,11 +1504,16 @@ var F2APhotoshopLayout = (function () {
                     c.layers.precompose([index], layer.name, true);
                     layer = c.layer(index);
                 }
-                var source = maskSource(list, c), plate = modern && plates[source.id];
+                // A moving group needs a private plate. An inherited parent
+                // mask stays in the parent's coordinate system.
+                var group = s && state.maskBases[s.id];
+                var follow = group && group.linked && list.length === 1 && list[0] === state.groups[s.id];
+                var source = maskSource(list, c), plate = modern && !follow && plates[source.id];
                 if (!plate) {
                     plate = c.layers.add(source); plate.name = source.name;
                     auxiliary(plate);
-                    if (modern && !separateMasks) { plate.moveToEnd(); plates[source.id] = plate; }
+                    if (follow) plate.parent = layer;
+                    if (modern && !separateMasks && !follow) { plate.moveToEnd(); plates[source.id] = plate; }
                     else plate.moveBefore(layer);
                 }
                 if (modern) layer.setTrackMatte(plate, TrackMatteType.ALPHA);

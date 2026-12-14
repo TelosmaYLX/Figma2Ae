@@ -663,7 +663,11 @@ function planLayout(layout, selection, expandSmartObjects) {
         !base.vectorMask && !base.knockout && (!members || members.every(complete)) &&
         !base.children.some(n => !n.clipped && (n.adjusted || n.hasUnder || n.restricted || n.knockout));
       const coverage = grouped && !base.children.some(blendedPaint);
+      // A set position flag on a Photoshop user mask means the mask was
+      // unlinked. Only the linked matte travels with a rebuilt clipping group.
+      const groupMask = grouped && userMask(base);
       stacks.push({base: a, donorBase: b, top, present, unwrap: clips.length - bottom,
+        followMask: !!groupMask && !(groupMask.descriptor[17] & 1),
         coverage, blends: grouped && !coverage ? clippedBlends(base) : undefined,
         independent: (independent(base) || !!simpleFolder) && clips.every(clip => independent(clip)),
         gray: base.sourceGray, under, key, destination: !!base.hasUnder && completeBackdrop});
