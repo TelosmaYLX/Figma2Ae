@@ -283,6 +283,21 @@ async function checkLayerLayout() {
     assert.equal(psdLayout.planLayout(flatLayout, stackOnly).ranges[0].gate, undefined);
     stackOnly[0].clipping[0].selected = false;
     assert.ok(!psdLayout.planLayout(flatLayout, stackOnly).ranges.some(r => r.unclipped));
+    // A masked styled layer must evaluate source RGB before the style plate,
+    // then read destination RGB only from a complete Photoshop backdrop.
+    const shadow = {dropShadow: [{enabled: true, blendMode: 'multiply', color: {r: 0, g: 0, b: 0}}]};
+    const styled = {mask, effects: shadow, transparencyShapesLayer: false};
+    await fs.writeFile(file, Buffer.from(writePsd({width: 8, height: 7, children: [
+      pixel('under'), pixel('single', {...styled, blendingRanges: both}),
+      group('outer', [pixel('content')], {...styled, blendMode: 'normal'}),
+    ]}, {noBackground: true})));
+    const styledLayout = await psdLayout.readLayout(file);
+    const styledPlan = psdLayout.planLayout(styledLayout);
+    assert.ok(styledPlan.ranges[0].outer && styledPlan.ranges[0].bounds);
+    assert.ok(styledPlan.ranges[1].dual && styledPlan.ranges[1].destination);
+    assert.equal(psdLayout.planLayout(styledLayout, [
+      {name: 'outer', group: true}, {name: 'single', selected: true}, {name: 'under'},
+    ]).ranges[0].dual, undefined);
     const passWrapper = group('穿透', [pixel('滤色', {blendMode: 'screen'})], {opacity: .6, mask});
     await fs.writeFile(file, Buffer.from(writePsd({width: 4, height: 3, children: [
       pixel('底图'), group('组', [pixel('底'), passWrapper], {blendingRanges: both}),
@@ -343,10 +358,21 @@ async function checkLayerLayout() {
     const clipped = [pixel('base'), clipping];
     await fs.writeFile(file, Buffer.from(writePsd({width: 4, height: 3, children: clipped}, {noBackground: true})));
     const plain = await psdLayout.readLayout(file);
-    assert.deepEqual(psdLayout.planLayout(plain).ranges, [{path: [[1, 'base']], coverage: true}]);
+    assert.deepEqual(psdLayout.planLayout(plain).ranges, [{path: [[1, 'base']], coverage: true, isolate: false}]);
     for (const pick of [0, 1]) {
       const clipping = ['clip', 'base'].map((name, i) => ({name, selected: pick === i}));
       assert.deepEqual(psdLayout.planLayout(plain, [{name: 'base', clipping}]).ranges, []);
+    }
+    for (const opts of [{blendMode: 'multiply'}, {channelBlendingRestrictions: [1]}]) {
+      await fs.writeFile(file, Buffer.from(writePsd({width: 4, height: 3, children: [
+        pixel('back'), pixel('base', opts), clipping,
+      ]}, {noBackground: true})));
+      const grouped = await psdLayout.readLayout(file);
+      const range = psdLayout.planLayout(grouped).ranges[0];
+      assert.ok(range.coverage && range.isolate);
+      assert.deepEqual(psdLayout.planLayout(grouped, [
+        {name: 'base', clipping: [{name: 'clip'}, {name: 'base', selected: true}]}, {name: 'back'},
+      ]).ranges, []);
     }
     for (const opts of [{blendingRanges: blendingRanges(splitRange)}, {blendMode: 'multiply'}, {fillOpacity: .4}]) {
       await fs.writeFile(file, Buffer.from(writePsd({width: 4, height: 3, children: [

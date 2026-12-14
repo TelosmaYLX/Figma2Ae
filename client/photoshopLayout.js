@@ -154,7 +154,7 @@ async function readLayout(file, inspectSubset = false, nested = false) {
         if (blendTags.has(key)) {
           if (!layer.blendTags) layer.blendTags = [];
           layer.blendTags.push({key, at, length: start + nbytes + nbytes % 2 - at});
-          if (key === 'brst' && nbytes) layer.restricted = true;
+          if (key === 'brst' && nbytes) layer.restricted = layer.backdrop = true;
         }
         at = start;
         if (subset && !pixelTags.has(key)) layer.simple = false;
@@ -192,7 +192,7 @@ async function readLayout(file, inspectSubset = false, nested = false) {
           if (layer.knockout) layer.backdrop = true;
         } else if (key === 'lrFX' || key === 'lfx2' || key === 'lmfx' || key === 'lfxs') {
           layer.styles = true;
-        } else if (adjustmentTags.has(key) || key === 'hue ' || key === 'brst') {
+        } else if (adjustmentTags.has(key) || key === 'hue ') {
           layer.adjusted = true;
           layer.backdrop = true;
         }
@@ -366,7 +366,7 @@ function planLayout(layout, selection, expandSmartObjects) {
     // pass-through folders until it reaches an isolated group or the root.
     const deep = base.knockout === 2;
     if ((!deep && base.knockout !== 1) || !(base.fill < 255) || base.blend !== 'norm' || base.children ||
-        base.adjusted || base.styles || base.placed || base.hasBlendRanges ||
+        base.adjusted || base.restricted || base.styles || base.placed || base.hasBlendRanges ||
         base.separateClips || (members && !members.every(selected))) return;
     const pass = folder && folder.blend === 'pass';
     const restore = pass && !deep && layers.some(n => n.knockout === 2);
@@ -458,11 +458,18 @@ function planLayout(layout, selection, expandSmartObjects) {
         const children = !clips.length || base.children ? child(base, a, b, entry && entry.children, target) : undefined;
         if (base.knockout) recordKnockout(base, a, layers, folder, scope, members, throughRoot);
         const retainedEntry = retained && indexed(entry, finalIndex, children, base);
+        const hasStack = clips.length && (!members ||
+          (selected(members[clips.length]) && members.slice(0, -1).some(selected)));
+        // A grouped stack blends as a unit against the PSD, including when
+        // Photoshop excludes an RGB channel without setting any Blend If sliders.
+        const isolate = !!(hasStack && !base.separateClips &&
+          (base.blend !== 'norm' || base.restricted || base.hasUnder));
         const key = groupCarrier(base, completeBackdrop);
         if (key) {
           const range = {path: a, key, under, destination: !!base.hasUnder && completeBackdrop};
           if (base.styles && base.ignoreTransparency && !base.vectorMask) {
             range.bounds = styleBounds(base.children);
+            if (base.blend === 'norm' && !base.hasBlendRanges && !base.restricted && !(base.fill < 255)) range.outer = true;
             if (range.bounds && base.blend === 'norm' && (base.restricted || range.destination)) {
               const plate = carriers[carriers.length - 1];
               plate.tags = base.blendTags.filter(t => t.key !== 'brst');
@@ -483,9 +490,12 @@ function planLayout(layout, selection, expandSmartObjects) {
           const hasPlate = base.styles || mask || base.restricted;
           if (hasPlate) carriers.push({key, tags: base.blendTags, mask, bytes});
           const unclipped = !!clips.length && base.separateClips;
-          const range = {path: a, key: hasPlate ? key : undefined, flat: true, masked: !!mask, unclipped,
+          const range = {path: a, isolate, key: hasPlate ? key : undefined, flat: true, masked: !!mask, unclipped,
             normal: base.blend === 'norm' && !base.hasSource && !base.restricted,
             styles: !!base.styles, restricted: base.restricted, destination: !!bytes, coverage: !!clips.length && !unclipped};
+          if (mask && !clips.length && base.blend === 'norm' && !base.restricted && bytes && base.hasSource) {
+            range.dual = true;
+          }
           if (unclipped && !base.restricted && (mask || bytes || base.opacity < 255)) {
             range.combined = true;
             if (bytes) {
@@ -508,7 +518,7 @@ function planLayout(layout, selection, expandSmartObjects) {
             (base.blend !== 'norm' || base.fill < 255)))) {
           // AE puts the blending options on the clipping precomp, but the
           // actual gray/RGB and underlying ranges live on the PSD footage.
-          const range = {path: a, gray: base.sourceGray, native: true};
+          const range = {path: a, gray: base.sourceGray, native: true, isolate};
           if (base.separateClips) {
             range.separate = true;
             // A destination-only range on a normal base filters the finished
@@ -528,9 +538,8 @@ function planLayout(layout, selection, expandSmartObjects) {
           // until AE reconnects it to the original PSD layer.
           if (members && selected(members[clips.length])) retainedEntry.keepBaseOptions = true;
           ranges.push(range);
-        } else if (clips.length && !base.adjusted && !base.placed && !base.vectorMask &&
-            (!members || (selected(members[clips.length]) && members.slice(0, -1).some(selected)))) {
-          ranges.push({path: a, coverage: true});
+        } else if (hasStack && !base.adjusted && !base.placed && !base.vectorMask) {
+          ranges.push({path: a, coverage: true, isolate});
         }
         if (retained) retained.push(retainedEntry);
         continue;
@@ -587,7 +596,7 @@ function planLayout(layout, selection, expandSmartObjects) {
       // folder can be evaluated on the complete stack without its backdrop.
       const key = groupCarrier(base, completeBackdrop);
       const simpleFolder = base.children && base.blend === 'pass' && base.sourceGray && !base.styles && !base.mask &&
-        !base.adjusted && !base.knockout && !base.destinationGray && !base.channelRanges &&
+        !base.adjusted && !base.restricted && !base.knockout && !base.destinationGray && !base.channelRanges &&
         base.children.every(n => independent(n));
       stacks.push({base: a, donorBase: b, top, present, unwrap: clips.length - bottom,
         independent: (independent(base) || !!simpleFolder) && clips.every(clip => independent(clip)),

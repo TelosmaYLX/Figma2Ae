@@ -712,6 +712,51 @@ var F2APhotoshopLayout = (function () {
         return bevel ? draw(draw(ref, 'shadow', 1), 'highlight', 2) : draw(ref, '', 2);
     }
 
+    // Older AE versions always take the immediately preceding layer as matte.
+    function adjacentMatte(layer, matte, type) {
+        matte.moveBefore(layer);
+        if (typeof layer.setTrackMatte === 'function') layer.setTrackMatte(matte, type);
+        else layer.trackMatteType = type;
+        matte.enabled = false;
+    }
+
+    function outerStyles(layer, input, groupMask) {
+        var owner = layer.containingComp, name = layer.name, first = layer.index;
+        var opacity = layer.opacity.value, enabled = layer.enabled, styles = layer.property('ADBE Layer Styles');
+        owner.layer(first + 1).replaceSource(input, false);
+        layer.opacity.setValue(100);
+        layer.enabled = true;
+        styles('ADBE Blend Options Group')('ADBE Adv Blend Group')('ADBE Layer Fill Opacity2').setValue(0);
+        owner.layers.precompose([first, first + 1], name + ' 外部样式', true);
+        var shadow = owner.layer(first);
+        var content = owner.layers.add(input);
+        content.moveAfter(shadow);
+        // AE cuts the glow/shadow by the masked artwork alpha A. With
+        // Transparency Shapes Layer off Photoshop cuts it by the group mask M.
+        // Scale the style by (1 - M) / (1 - A) before adding back the artwork.
+        var weight = owner.layers.add(groupMask);
+        weight.name = name + ' 外部范围';
+        var effects = weight.property('ADBE Effect Parade');
+        var channels = effects.addProperty('ADBE Shift Channels');
+        channels(1).setValue(9);
+        for (var i = 2; i <= 4; i++) channels(i).setValue(1);
+        effects.addProperty('ADBE Invert');
+        var divisor = effects.addProperty('ADBE Set Matte3');
+        divisor(1).setValue(content.index);
+        divisor(3).setValue(1);
+        divisor(5).setValue(0);
+        divisor(6).setValue(0);
+        effects.addProperty('ADBE Remove Color Matting');
+        opaque(weight);
+        adjacentMatte(shadow, weight, TrackMatteType.LUMA);
+        shadow.blendingMode = BlendingMode.ALPHA_ADD;
+        owner.layers.precompose([first, first + 1, first + 2], name, true);
+        layer = owner.layer(first);
+        layer.enabled = enabled;
+        layer.opacity.setValue(opacity);
+        return layer;
+    }
+
     function groupStyles(layer, range, source, groupMask, state) {
         var owner = layer.containingComp, name = layer.name, first = layer.index;
         var styles = layer.property('ADBE Layer Styles'), frame = styles('frameFX/enabled');
@@ -720,15 +765,20 @@ var F2APhotoshopLayout = (function () {
         var inner = styles('innerShadow/enabled').enabled || styles('innerGlow/enabled').enabled || position === 2 ||
             (bevel.enabled && bevel('bevelEmboss/bevelStyle').value === 2);
         if (position === 3 && !inner) return layer;
-        if (groupMask && !inner && position !== 1 && !styles('solidFill/enabled').enabled &&
-            !styles('gradientFill/enabled').enabled) return layer;
         var opacity = layer.opacity.value, enabled = layer.enabled;
         var input = source;
         var outside = position === 1 && groupMask;
-        if ((inner || outside) && groupMask) {
+        var exterior = groupMask && !inner && !outside && !styles('solidFill/enabled').enabled &&
+            !styles('gradientFill/enabled').enabled;
+        if (exterior && (!range.outer || (!styles('outerGlow/enabled').enabled && !styles('dropShadow/enabled').enabled))) return layer;
+        if ((inner || outside || exterior) && groupMask) {
             input = matchingComp(owner, name + ' 样式范围');
             input.layers.add(source);
             input.layers.add(groupMask).blendingMode = BlendingMode.STENCIL_ALPHA;
+        }
+        if (exterior) {
+            range.consumedMask = true;
+            return outerStyles(layer, input, groupMask);
         }
         var top = layer;
         if (outside) {
@@ -757,8 +807,8 @@ var F2APhotoshopLayout = (function () {
             for (var i = first; i <= layer.index + 1; i++) indices.push(i);
             owner.layers.precompose(indices, name, true);
             layer = owner.layer(first);
-            layer.enabled = enabled;
-            layer.opacity.setValue(opacity);
+            // With an outside stroke only the final wrapper owns visibility.
+            // Its artwork must stay on when the user later reveals the group.
             if (outside) {
                 var matte = owner.layers.add(groupMask);
                 matte.moveBefore(layer);
@@ -768,13 +818,13 @@ var F2APhotoshopLayout = (function () {
                 fx(1).setValue(matte.index); fx(3).setValue(1);
                 layer.property('ADBE Effect Parade').addProperty('ADBE Set Matte3')(1).setValue(matte.index);
                 layer.blendingMode = BlendingMode.ALPHA_ADD;
-                layer.opacity.setValue(100);
                 matte.enabled = false;
                 owner.layers.precompose([matte.index, layer.index, outer.index], name, true);
                 layer = owner.layer(first);
-                layer.opacity.setValue(opacity);
                 range.consumedMask = true;
             }
+            layer.enabled = enabled;
+            layer.opacity.setValue(opacity);
             if (range.after) layer = folderBlend(layer, {carrier: range.after}, state);
         }
         return layer;
@@ -799,11 +849,8 @@ var F2APhotoshopLayout = (function () {
             fx(key + '/color').setValue([0, 0, 0, 1]);
         }
         var ref = owner.layers.add(matte);
-        ref.moveBefore(before);
         opaque(ref);
-        if (typeof before.setTrackMatte === 'function') before.setTrackMatte(ref, TrackMatteType.LUMA);
-        else before.trackMatteType = TrackMatteType.LUMA;
-        ref.enabled = false;
+        adjacentMatte(before, ref, TrackMatteType.LUMA);
         auxiliary(ref);
         return ref;
     }
@@ -815,7 +862,7 @@ var F2APhotoshopLayout = (function () {
         opaque(empty);
         // Restore uncovered pixels from the original input. Inverting the
         // filtered output instead would also restore the rejected colors.
-        empty.setTrackMatte(gate.layer(gate.numLayers), TrackMatteType.ALPHA_INVERTED);
+        adjacentMatte(empty, gate.layer(gate.numLayers), TrackMatteType.ALPHA_INVERTED);
         empty.blendingMode = BlendingMode.ALPHA_ADD;
         return gate;
     }
@@ -824,6 +871,8 @@ var F2APhotoshopLayout = (function () {
     // user mask and opacity once, after all clips have blended.
     function finishClips(layer, clips, range, overlay, fill) {
         var owner = layer.containingComp, name = layer.name, opacity = layer.opacity.value;
+        var enabled = layer.enabled;
+        layer.enabled = true;
         var lower = backdrop(layer), indices = [clips.index, layer.index];
         layer.opacity.setValue(100);
         if (range.masked) {
@@ -881,19 +930,18 @@ var F2APhotoshopLayout = (function () {
             result = owner.layer(first);
         }
         result.name = name;
+        result.enabled = enabled;
         result.opacity.setValue(opacity);
         if (!lower) return;
         var coverage, gate;
         if (range.gate) {
             gate = rangeGate(lower, range.gate);
             var control = owner.layers.add(gate);
-            control.moveBefore(result);
-            result.setTrackMatte(control, TrackMatteType.ALPHA);
-            control.enabled = false;
+            adjacentMatte(result, control, TrackMatteType.ALPHA);
             auxiliary(control);
         }
         if (range.masked) {
-            coverage = copyBefore(range.carrier, result);
+            coverage = copyBefore(range.carrier, lower);
             if (range.styles) {
                 var adv = coverage.property('ADBE Layer Styles')('ADBE Blend Options Group')('ADBE Adv Blend Group');
                 adv('ADBE Layer Fill Opacity2').setValue(100);
@@ -907,12 +955,10 @@ var F2APhotoshopLayout = (function () {
             }
         } else if (gate) coverage = owner.layers.add(gate);
         else coverage = owner.layers.addSolid([1, 1, 1], name + ' 透明度', owner.width, owner.height, owner.pixelAspect, owner.duration);
-        coverage.moveBefore(result);
         coverage.name = name + ' 透明度';
         coverage.parent = result;
         coverage.opacity.expression = 'parent.active ? parent.transform.opacity : 0';
-        lower.setTrackMatte(coverage, TrackMatteType.ALPHA_INVERTED);
-        coverage.enabled = false;
+        adjacentMatte(lower, coverage, TrackMatteType.ALPHA_INVERTED);
         auxiliary(coverage);
         result.blendingMode = BlendingMode.ALPHA_ADD;
     }
@@ -978,16 +1024,16 @@ var F2APhotoshopLayout = (function () {
         var styles = output.property('ADBE Layer Styles');
         var blend = styles('ADBE Blend Options Group')('ADBE Adv Blend Group');
         blend('ADBE Layer Fill Opacity2').setValue(0);
-        var finalRange = range.destination && range.normal && !range.unclipped && !locked && layer.enabled;
+        var finalRange = range.destination && (range.normal || range.dual) && !range.unclipped && !locked;
         blend('ADBE Blend Ranges').setValue(range.destination && !group && !finalRange && !combine ? 1 : 0);
-        if (finalRange)
+        if (finalRange && !range.dual)
             layer.property('ADBE Layer Styles')('ADBE Blend Options Group')('ADBE Adv Blend Group')('ADBE Blend Ranges').setValue(0);
         if (group) {
             var gradient = styles('gradientFill/enabled');
             if (gradient && gradient.enabled) gradient('gradientFill/align').setValue(0);
             boundTo(output, group, 0);
         }
-        if (!range.masked || range.normal || combine) {
+        if (!range.masked || range.normal || range.dual || combine) {
             var fill = 1;
             for (var i = 1; i <= styles.numProperties; i++) {
                 var fx = styles(i);
@@ -997,20 +1043,29 @@ var F2APhotoshopLayout = (function () {
                 finishClips(layer, clips, range, output, fill);
                 return true;
             }
-            if (finalRange || (range.masked && !range.unclipped && !locked && layer.enabled)) {
+            if (finalRange || (range.masked && !range.unclipped && !locked)) {
                 var owner = layer.containingComp, index = output.index, opacity = layer.opacity.value;
-                var name = layer.name, mask = null;
+                var name = layer.name, mask = null, enabled = layer.enabled;
+                layer.enabled = true;
                 if (range.masked) {
                     output.moveAfter(layer);
                     var lstyles = layer.property('ADBE Layer Styles');
                     var amount = lstyles('ADBE Blend Options Group')('ADBE Adv Blend Group')('ADBE Layer Fill Opacity2').value;
-                    lstyles.enabled = false;
+                    // Evaluate the source sliders on the artwork alone. Otherwise
+                    // the underlying sliders also sample the style plate below it.
+                    if (range.dual) {
+                        layer.opacity.setValue(100);
+                        lstyles('ADBE Blend Options Group')('ADBE Adv Blend Group')('ADBE Layer Fill Opacity2').setValue(100);
+                        owner.layers.precompose([index], name, true);
+                        layer = owner.layer(index);
+                    } else lstyles.enabled = false;
                     layer.opacity.setValue(fill * amount);
                     layer.blendingMode = BlendingMode.ALPHA_ADD;
                     mask = fill && styleCutout(plate, owner, layer);
                 } else layer.opacity.setValue(100);
                 owner.layers.precompose(mask ? [index, index + 1, index + 2] : [index, index + 1], name, true);
                 range.output = owner.layer(index);
+                range.output.enabled = enabled;
                 range.output.opacity.setValue(opacity);
                 return true;
             }
@@ -1275,6 +1330,7 @@ var F2APhotoshopLayout = (function () {
                         list = [];
                     } else walk(s, consumed + list.length);
                     if (range) {
+                        if (c.id === comp.id && range.isolate) state.isolate = true;
                         if (range.carrier && !range.flat) {
                             if (c.id === comp.id && (range.destination || range.pass)) state.isolate = true;
                             if (state.passStacks.hasOwnProperty(s.id) && s.numLayers > 1 && !bottomLayer.locked) {
@@ -1310,10 +1366,10 @@ var F2APhotoshopLayout = (function () {
                 }
                 if (s && state.ranges[s.id] && state.ranges[s.id].flat && !list.length) {
                     var flat = state.ranges[s.id];
-                    // Collapsed clips must sample the PSD backdrop only, even
+                    // Ranges and collapsed clips must sample the PSD backdrop only, even
                     // when appended over artwork in an existing composition.
-                    if (c.id === comp.id && (flat.unclipped || (flat.coverage && flat.masked))) state.isolate = true;
-                    if (flat.combined && modern && layer.enabled && !layer.locked && !clipBase) {
+                    if (c.id === comp.id && (flat.destination || flat.unclipped || (flat.coverage && flat.masked))) state.isolate = true;
+                    if (flat.combined && !layer.locked && !clipBase) {
                         backdrops.push({layer: layer, flat: flat});
                         continue;
                     }
@@ -1321,7 +1377,6 @@ var F2APhotoshopLayout = (function () {
                     if (flat.output) {
                         layer = flat.output;
                         if (flat.destination) {
-                            if (c.id === comp.id) state.isolate = true;
                             filterStyles(flat.carrier, null);
                             flat.carrier.property('ADBE Layer Styles')('ADBE Blend Options Group')('ADBE Adv Blend Group')('ADBE Layer Fill Opacity2').setValue(100);
                             layer = folderBlend(layer, {carrier: flat.carrier}, state);
