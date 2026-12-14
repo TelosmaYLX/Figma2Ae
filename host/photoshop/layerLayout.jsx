@@ -86,7 +86,7 @@ var F2APhotoshopLayout = (function () {
         return copy;
     }
 
-    function rebuild(task, replacements, passStacks, ranges) {
+    function rebuild(task, replacements, state, maskItems) {
         var base = task.base, owner = base.containingComp, clips = task.clips;
         var selected = owner.selectedLayers;
         for (var s = 0; s < selected.length; s++) selected[s].selected = false;
@@ -96,9 +96,9 @@ var F2APhotoshopLayout = (function () {
             old.locked = false;
             old.remove();
         }
-        var name = base.name, mode = base.blendingMode, pass = base.collapseTransformation && !task.independent;
+        var name = base.name, mode = base.blendingMode, pass = base.collapseTransformation && !task.independent && !task.coverage;
         // A collapsed folder bypasses the coverage and extraction effects.
-        if (task.independent && base.collapseTransformation) base.collapseTransformation = false;
+        if (!pass && base.collapseTransformation) base.collapseTransformation = false;
         var visible = base.enabled, opacity = base.opacity.value;
         for (var i = 0; i < clips.length; i++) {
             var existing = task.present[i];
@@ -109,17 +109,33 @@ var F2APhotoshopLayout = (function () {
                 if (locked) existing.locked = true;
             } else copyLinked(clips[i], existing ? existing.source : replacements[clips[i].source.id], owner, base);
         }
-        var indices = [], first = base.index - clips.length;
+        var indices = [], first = base.index - clips.length, sourceId = base.source.id;
         for (var j = first; j <= base.index; j++) indices.push(j);
         var stack = owner.layers.precompose(indices, name, true), wrapper = owner.layer(first);
         wrapper.blendingMode = mode;
         wrapper.collapseTransformation = pass;
         wrapper.enabled = visible;
         wrapper.opacity.setValue(opacity);
-        for (var k = 1; k < stack.numLayers; k++) stack.layer(k).preserveTransparency = true;
-        passStacks[stack.id] = pass;
-        if (task.independent || task.gray || task.under || task.key) {
-            ranges[stack.id] = {gray: task.gray, under: task.under, coverage: task.independent,
+        var blend = pass && task.blends;
+        for (var k = 1; k < stack.numLayers; k++) stack.layer(k).preserveTransparency = !blend && !task.coverage;
+        state.passStacks[stack.id] = pass && !blend;
+        if (blend || task.coverage) state.maskBases[stack.id] = sourceId;
+        if (blend) {
+            var group = stack.layer(stack.numLayers).source;
+            for (var p = 0; p < blend.length; p++) {
+                var info = blend[p];
+                info.layer = group.layer(info.index);
+                info.range = state.ranges[info.layer.source.id];
+                if (info.mask) info.mask = maskItems[info.mask];
+                if (info.alpha) info.alpha = maskItems[info.alpha];
+            }
+            state.mixed[stack.id] = blend;
+            state.hasMixed = true;
+        }
+        // An isolated group can have translucent pixels even when its own
+        // mode is Screen. Apply the base coverage once, after clipping.
+        if (!pass || task.gray || task.under || task.key) {
+            state.ranges[stack.id] = {gray: task.gray, under: task.under, coverage: !pass,
                 key: task.key, destination: task.destination};
         }
     }
@@ -164,7 +180,7 @@ var F2APhotoshopLayout = (function () {
     }
 
     function prepare(comp, spec, mode, previous) {
-        var groups = {}, independent = {}, passStacks = {}, tasks = [], originals, donor;
+        var groups = {}, independent = {}, tasks = [], originals, donor;
         if (spec.donor) {
             originals = originalSources(app.project, previous);
             donor = importComp(spec.donor, mode);
@@ -181,7 +197,7 @@ var F2APhotoshopLayout = (function () {
                 clips.push(donor ? at(donor, s.top[j]) : present[j]);
             }
             tasks.push({base: at(comp, s.base), donorBase: s.unwrap ? at(donor, s.donorBase) : null, clips: clips, present: present,
-                unwrap: s.unwrap, independent: s.independent, gray: s.gray, under: s.under,
+                unwrap: s.unwrap, independent: s.independent, coverage: s.coverage, blends: s.blends, gray: s.gray, under: s.under,
                 key: s.key, destination: s.destination});
         }
         var ranges = {}, knockouts = {}, passCuts = {}, protectBackground = false;
@@ -231,10 +247,22 @@ var F2APhotoshopLayout = (function () {
                 asset.name = group.name + ' 蒙版';
             }
         }
-        if (tasks.length) {
-            var replacements = donor ? bindSources(tasks, originals, previous) : {};
-            for (var k = 0; k < tasks.length; k++) rebuild(tasks[k], replacements, passStacks, ranges);
+        var replacements = donor ? bindSources(tasks, originals, previous) : {}, unmasked = {};
+        for (var i = 0; i < tasks.length; i++) {
+            if (!tasks[i].unwrap) continue;
+            var nativeStack = tasks[i].base.source;
+            replacements[tasks[i].donorBase.source.id] = nativeStack.layer(nativeStack.numLayers).source;
         }
+        for (var a = 0; spec.unmasked && a < spec.unmasked.length; a++) {
+            var ref = spec.unmasked[a], adjustment = at(ref.donor ? donor : comp, ref.path);
+            if (!adjustment.adjustmentLayer) continue;
+            var footage = adjustment.source;
+            if (ref.donor) footage = replacements[footage.id];
+            unmasked[footage.id] = true;
+        }
+        var state = {groups: groups, independent: independent, passStacks: {}, ranges: ranges, mixed: {}, maskBases: {},
+            unmasked: unmasked, knockouts: knockouts, passCuts: passCuts, protectBackground: protectBackground};
+        for (var k = 0; k < tasks.length; k++) rebuild(tasks[k], replacements, state, maskItems);
         if (spec.maskFile) {
             for (var key in ranges) {
                 var value = ranges[key];
@@ -246,8 +274,7 @@ var F2APhotoshopLayout = (function () {
                 if (value.pair) value.pair = [maskComp.layer(value.pair[0]), maskComp.layer(value.pair[1])];
             }
         }
-        return {groups: groups, independent: independent, passStacks: passStacks, ranges: ranges,
-            knockouts: knockouts, passCuts: passCuts, protectBackground: protectBackground};
+        return state;
     }
 
     function maskKey(layer) {
@@ -257,6 +284,14 @@ var F2APhotoshopLayout = (function () {
 
     function capture(comp, state) {
         var masks = {}, styled = {};
+        // Collect both PSD and panel-supplied masks after reconstructing the
+        // stacks. A group's mask applies to the completed clips only once.
+        for (var id in state.maskBases) {
+            var base = state.maskBases[id];
+            if (!state.groups[base]) continue;
+            state.groups[id] = state.groups[base];
+            delete state.groups[base];
+        }
         function walk(c, inherited, isolated) {
             for (var i = 1; i <= c.numLayers; i++) {
                 var layer = c.layer(i), s = layer.source;
@@ -346,7 +381,7 @@ var F2APhotoshopLayout = (function () {
             var content = input.layers.add(stack);
             content.position.setValue([stack.width / 2 - x, stack.height / 2 - y]);
         }
-        connect(layer, input, state, ' 剪贴');
+        range.feed = connect(layer, input, state, ' 剪贴');
     }
 
     // These layers are created in the imported PSD or a new precomp.
@@ -372,6 +407,7 @@ var F2APhotoshopLayout = (function () {
         setChannelInputs(effect, feed.index, alpha);
         if (!state.channelInputs) state.channelInputs = [];
         state.channelInputs.push({layer: layer, effect: effect.propertyIndex, input: feed, alpha: alpha});
+        return feed;
     }
 
     function isolateMatte(layer) {
@@ -432,16 +468,16 @@ var F2APhotoshopLayout = (function () {
     }
 
     function crossfade(result, lower, matte) {
-        result.setTrackMatte(matte, TrackMatteType.ALPHA);
+        adjacentMatte(result, matte, TrackMatteType.ALPHA);
+        auxiliary(matte);
         if (lower) {
-            lower.setTrackMatte(matte, TrackMatteType.ALPHA_INVERTED);
             result.blendingMode = BlendingMode.ALPHA_ADD;
             // Hiding the result must also remove the inverse cut in the backdrop.
             matte.parent = result;
             matte.opacity.expression = 'parent.active ? value : 0';
+            if (typeof lower.setTrackMatte === 'function') lower.setTrackMatte(matte, TrackMatteType.ALPHA_INVERTED);
+            else adjacentMatte(lower, matte.duplicate(), TrackMatteType.ALPHA_INVERTED);
         }
-        matte.enabled = false;
-        auxiliary(matte);
     }
 
     function matchingComp(owner, name, folder) {
@@ -498,7 +534,6 @@ var F2APhotoshopLayout = (function () {
 
     function passLayers(base, under, plan, index, outer, folder) {
         var owner = base, name = base.name, spec = plan[index], first = base.layer(1);
-        function helper(suffix) { return matchingComp(owner, name + ' ' + suffix, folder); }
         var paint = first;
         for (var i = 0; i < spec.through; i++) paint = paint.source.layer(paint.source.numLayers);
         var mode = paint.blendingMode, locked = paint.locked, top = base;
@@ -528,6 +563,11 @@ var F2APhotoshopLayout = (function () {
             base.layer(1).remove();
             if (index + 1 < plan.length) base = passLayers(base, under, plan, index + 1, false, folder).color;
         } else base = null;
+        return blendPassLayer(owner, name, top, base, under, spec, mode, outer, folder, fade, stencil);
+    }
+
+    function blendPassLayer(owner, name, top, base, under, spec, mode, outer, folder, fade, stencil) {
+        function helper(suffix) { return matchingComp(owner, name + ' ' + suffix, folder); }
         function finish(color, coverage) {
             if (fade === undefined && (outer || color === coverage)) return {color: color, coverage: coverage};
             var view = helper('内容');
@@ -543,7 +583,7 @@ var F2APhotoshopLayout = (function () {
             return {color: view, coverage: view};
         }
         if (mode === BlendingMode.NORMAL && !base) return finish(top, top);
-        var direct = (spec.direct && !base) || /^(lbrn|lddg|vLit|lLit|hMix)$/.test(spec.mode);
+        var direct = spec.shape || (spec.direct && !base) || /^(lbrn|lddg|vLit|lLit|hMix)$/.test(spec.mode);
         // The color input uses the intersection with the backdrop. The
         // output alpha uses the union of the group's own layers only.
         var overlap = under;
@@ -718,6 +758,45 @@ var F2APhotoshopLayout = (function () {
         if (typeof layer.setTrackMatte === 'function') layer.setTrackMatte(matte, type);
         else layer.trackMatteType = type;
         matte.enabled = false;
+    }
+
+    // A clip on a pass-through folder evaluates its inner blend modes against
+    // the PSD backdrop, then clips the outer paints to the group's own alpha.
+    function blendClippedFolder(layer, under, blends) {
+        var stack = layer.source, base = stack.layer(stack.numLayers), owner = base.source;
+        var masksUsed = 0;
+        if (under) {
+            var folder = owner.parentFolder.items.addFolder(layer.name + ' 混合辅助');
+            for (var j = blends.length - 1; j >= 0; j--) {
+                var spec = blends[j], paint = spec.layer, mode = paint.blendingMode, name = paint.name;
+                var at = paint.index, indices = [at];
+                if (spec.range && spec.range.feed) indices.push(spec.range.feed.index);
+                paint.blendingMode = BlendingMode.NORMAL;
+                var top = owner.layers.precompose(indices, name, true);
+                top.parentFolder = folder;
+                var part = owner.layer(at), lower = backdrop(part);
+                if (spec.mask) {
+                    // Dodge uses intrinsic transparency in the blend, but a
+                    // user mask fades the result back to the original colors.
+                    masksUsed++;
+                    opaque(top.layer(1));
+                    if (spec.alpha) {
+                        var source = top.layer(1), plate = top.layers.add(spec.alpha);
+                        adjacentMatte(source, plate, TrackMatteType.ALPHA);
+                        auxiliary(plate);
+                    }
+                }
+                var mix = blendPassLayer(owner, name, top, lower && lower.source, under, spec, mode,
+                    false, folder, spec.mask ? 100 : undefined, spec.mask);
+                part.replaceSource(mix.color, false);
+                part.name = name;
+                if (lower) lower.remove();
+            }
+        }
+        base.collapseTransformation = false;
+        layer.collapseTransformation = false;
+        clipCoverage(base);
+        return masksUsed;
     }
 
     function outerStyles(layer, input, groupMask) {
@@ -1241,6 +1320,19 @@ var F2APhotoshopLayout = (function () {
 
     function apply(comp, state) {
         var combined = {}, seen = {}, used = 0;
+        // Replace only the adjustment's coverage. Its native effects, mode
+        // and position in the clipping stack stay on the original AVLayer.
+        function unmaskAdjustment(layer) {
+            var owner = layer.containingComp, name = layer.name, locked = layer.locked;
+            var solid = owner.layers.addSolid([1, 1, 1], name, layer.width, layer.height, owner.pixelAspect);
+            var source = solid.source;
+            source.parentFolder = layer.source.parentFolder;
+            solid.remove();
+            if (locked) layer.locked = false;
+            layer.replaceSource(source, false);
+            layer.name = name;
+            if (locked) layer.locked = true;
+        }
         function maskSource(list, owner) {
             if (list.length === 1) return list[0];
             var key = '';
@@ -1294,7 +1386,7 @@ var F2APhotoshopLayout = (function () {
                 bottom.opacity.setValue(100);
                 if (locked) bottom.locked = true;
             }
-            var backdrops = [], separateMasks = false;
+            var backdrops = [], separateMasks = state.hasMixed;
             for (var b = 0; b < layers.length; b++) {
                 var src = layers[b].source, blend = src && state.ranges[src.id];
                 if (src && (state.passCuts[src.id] || (blend && (blend.under || blend.composite || blend.pass)))) separateMasks = true;
@@ -1302,11 +1394,14 @@ var F2APhotoshopLayout = (function () {
             for (var j = 0; j < layers.length; j++) {
                 var layer = layers[j], s = layer.source;
                 var list = (state.masks[maskKey(layer)] || []).slice(consumed);
+                if (s && state.unmasked && state.unmasked[s.id]) unmaskAdjustment(layer);
                 if (s instanceof CompItem) {
                     var range = state.ranges[s.id], bottomLayer = range && s.layer(s.numLayers);
                     var singleMask = list.length && state.independent[s.id] && layer.collapseTransformation;
                     var pass = state.passCuts[s.id];
-                    if (pass && modern && layer.enabled && (pass.length || list.length || layer.opacity.value < 100)) {
+                    if (state.mixed[s.id] && s.numLayers > 1) {
+                        walk(s, consumed + list.length);
+                    } else if (pass && (modern || !pass.length) && layer.enabled && (pass.length || list.length || layer.opacity.value < 100)) {
                         if (c.id === comp.id) state.isolate = true;
                         walk(s, consumed + list.length);
                         backdrops.push({layer: layer, pass: pass, mask: list.length ? maskSource(list, c) : null});
@@ -1443,12 +1538,47 @@ var F2APhotoshopLayout = (function () {
                 underlyingGray(isolateMatte(task.layer), task.gray);
             }
         }
+        // Resolve from the bottom up after masks and selection. A collapsed
+        // ancestor supplies its own backdrop, an isolated one starts afresh.
+        // Both views reference the same lower precomp so source edits stay live.
+        var paths = {};
+        function collect(c) {
+            if (paths[c.id]) return paths[c.id].length;
+            var path = paths[c.id] = [];
+            for (var i = c.numLayers; i >= 1; i--) {
+                var layer = c.layer(i), s = layer.source;
+                if (!(s instanceof CompItem)) continue;
+                var nested = collect(s);
+                if (nested && !layer.collapseTransformation) resolve(s, null);
+                if ((state.mixed[s.id] && s.numLayers > 1) || (nested && layer.collapseTransformation)) path.push(layer);
+            }
+            return path.length;
+        }
+        function resolve(c, parent) {
+            var path = paths[c.id];
+            for (var i = 0; i < path.length; i++) {
+                var layer = path[i], s = layer.source, lower = backdrop(layer), under = parent;
+                if (lower && parent) {
+                    lower.collapseTransformation = true;
+                    under = matchingComp(c, layer.name + ' 底色');
+                    under.layers.add(parent);
+                    under.layers.add(lower.source).collapseTransformation = true;
+                } else if (lower) under = lower.source;
+                if (paths[s.id].length) resolve(s, under);
+                if (state.mixed[s.id]) used += blendClippedFolder(layer, under, state.mixed[s.id]);
+            }
+            paths[c.id] = [];
+        }
         if (state.protectBackground) {
             var foreground = [];
             for (var i = 1; i < comp.numLayers; i++) foreground.push(i);
             comp.layers.precompose(foreground, comp.name, true);
         }
         walk(comp, 0);
+        if (state.hasMixed && collect(comp)) {
+            state.isolate = true;
+            resolve(comp, null);
+        }
         return used;
     }
 

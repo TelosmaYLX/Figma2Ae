@@ -111,6 +111,54 @@ async function checkLinkedSubset() {
   } finally { await fs.rm(folder, {recursive: true, force: true}); }
 }
 
+async function checkPassThroughClips() {
+  const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'f2a-psd-pass-'));
+  try {
+    const file = path.join(folder, 'layers.psd');
+    const imageData = {width: 4, height: 3, data: new Uint8ClampedArray(48).fill(128)};
+    const pixel = (name, options) => ({name, imageData, ...options});
+    const pass = (children, options) => ({name: 'folder', children, blendMode: 'pass through', ...options});
+    const mask = {top: 1, left: 2, imageData, defaultColor: 0};
+    const adjustment = {name: 'light', adjustment: {type: 'brightness/contrast', brightness: 10, contrast: 5},
+      mask: {...mask, disabled: true}};
+    const clip = pixel('clip', {clipping: true});
+    async function layout(children) {
+      await fs.writeFile(file, Buffer.from(writePsd({width: 8, height: 7, children}, {noBackground: true})));
+      return psdLayout.readLayout(file);
+    }
+    const styles = await layout([{}, {disabled: true, dropShadow: [{enabled: true}]},
+      {dropShadow: [{enabled: false}, {enabled: false}]}, {dropShadow: [{enabled: true}]}]
+      .map(effects => pass([pixel('inside')], {effects})));
+    assert.deepEqual(styles.roots.map(n => n.styles), [true, false, false, false]);
+    assert.ok(styles.roots.every(n => n.blendTags.some(tag => tag.key === 'lrFX')));
+    assert.equal(psdLayout.planLayout(styles).carriers.length, 1);
+
+    const disabled = psdLayout.planLayout(await layout([pixel('back'), pass([pixel('inside')], {mask}),
+      {...adjustment, clipping: true}, pixel('disabled pixel', {mask: adjustment.mask}), adjustment]));
+    assert.deepEqual(disabled.unmasked, [{path: [[1, 'light']], donor: false}, {path: [[3, 'light']], donor: true}]);
+    assert.equal(disabled.stacks[0].coverage, true);
+    const native = psdLayout.planLayout(await layout([pixel('back'), {...adjustment, clipping: true}]));
+    assert.deepEqual(native.unmasked, [{path: [[1, 'back'], [1, 'light']], donor: false}]);
+    assert.deepEqual(psdLayout.planLayout(await layout([pixel('back'), {...adjustment, mask}])).unmasked, []);
+
+    const paint = {blendMode: 'color dodge', transparencyShapesLayer: true, mask};
+    const ranged = await layout([pixel('back'), pass([pixel('body'), pixel('glow',
+      {...paint, blendingRanges: blendingRanges(splitRange)}), clip, pixel('cap')], {mask}), clip]);
+    const plan = psdLayout.planLayout(ranged);
+    const glow = ranged.roots[1].children[2];
+    assert.deepEqual(plan.stacks[0].blends, [{index: 2, mode: 'div ', mask: 'M' + glow.index, alpha: 'A' + glow.index}]);
+    assert.deepEqual(plan.carriers.map(c => c.mask.channel.id), [-2, -1]);
+    assert.deepEqual(plan.ranges[0].gray, splitRange);
+    assert.equal(plan.stacks[0].coverage, false);
+    assert.equal(psdLayout.planLayout(ranged, [
+      {name: 'folder', clipping: [{name: 'clip'}, {name: 'folder', selected: true}]}, {name: 'back'},
+    ]).stacks.length, 0);
+    const shape = psdLayout.planLayout(await layout([pixel('back'), pass([pixel('body'), pixel('glow', paint)]), clip]));
+    assert.deepEqual(shape.stacks[0].blends, [{index: 1, mode: 'div ', shape: true}]);
+    assert.equal(shape.carriers.length, 0);
+  } finally { await fs.rm(folder, {recursive: true, force: true}); }
+}
+
 async function checkLayerLayout() {
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'f2a-psd-layout-'));
   try {
@@ -2163,6 +2211,7 @@ async function checkRestart() {
   await checkBulkSelection();
   await checkLinkedSubset();
   await checkLayerLayout();
+  await checkPassThroughClips();
   await checkDistributedMasks();
   await checkLinkedLayers();
   await checkPanelSend();

@@ -14,6 +14,12 @@ const largeTags = new Set('LMsk Lr16 Lr32 Layr Mt16 Mt32 Mtrn Alph FMsk lnk2 FEi
 // Photoshop's mask feather is Gaussian sigma in px; AE's Mask Feather matches at ~2.6x sigma.
 const AE_FEATHER_SCALE = 2.6;
 
+// Photoshop writes both a descriptor and an lrFX compatibility copy even
+// when no style is enabled. The descriptor's master switch and final effect
+// count are authoritative. Leave older descriptors without a count intact.
+const disabledEffects = Buffer.from('\0\0\0\x0emasterFXSwitchbool\0');
+const emptyEffects = Buffer.from('\0\0\0\x0enumModifyingFXlong\0\0\0\0');
+
 function aeMaskFeather(psFeather) {
   if (!(typeof psFeather === 'number' && Number.isFinite(psFeather) && psFeather > 0)) return 0;
   return Math.round(psFeather * AE_FEATHER_SCALE * 100) / 100;
@@ -149,6 +155,7 @@ async function readLayout(file, inspectSubset = false, nested = false) {
       const nameLen = (await bytes(at, 1))[0];
       layer.name = (await bytes(at + 1, nameLen)).toString('latin1');
       at += Math.ceil((nameLen + 1) / 4) * 4;
+      let descriptorStyles;
       while (at + 12 <= extraEnd) {
         const {key, nbytes, start} = await tagAt(at);
         if (blendTags.has(key)) {
@@ -190,8 +197,13 @@ async function readLayout(file, inspectSubset = false, nested = false) {
         } else if (key === 'knko' && nbytes) {
           layer.knockout = (await bytes(at, 1))[0];
           if (layer.knockout) layer.backdrop = true;
-        } else if (key === 'lrFX' || key === 'lfx2' || key === 'lmfx' || key === 'lfxs') {
+        } else if (key === 'lrFX') {
           layer.styles = true;
+        } else if (key === 'lfx2' || key === 'lmfx' || key === 'lfxs') {
+          const head = await bytes(at, Math.min(nbytes, 128));
+          const tail = Math.min(nbytes, emptyEffects.length + 3);
+          descriptorStyles = descriptorStyles || (!head.includes(disabledEffects) &&
+            !(await bytes(at + nbytes - tail, tail)).includes(emptyEffects));
         } else if (adjustmentTags.has(key) || key === 'hue ') {
           layer.adjusted = true;
           layer.backdrop = true;
@@ -199,6 +211,7 @@ async function readLayout(file, inspectSubset = false, nested = false) {
         at += nbytes + nbytes % 2;
       }
       at = extraEnd;
+      if (descriptorStyles !== undefined) layer.styles = descriptorStyles;
       if (layer.vectorMask && layer.mask && !((layer.mask[17] & 8) && (layer.mask[17] & 2))) {
         const params = readMaskParams(layer.mask, layer.channels);
         if (params && params.vectorMaskFeather > 0 && Number.isFinite(params.vectorMaskFeather)) {
@@ -280,10 +293,20 @@ function sourceRanges(ranges, backdrop = false) {
 // A pixel clipping base becomes a precomp. AE omits the layers clipped to a
 // group from its timeline, but creates their source footage in the project.
 function planLayout(layout, selection, expandSmartObjects) {
-  const stacks = [], masks = [], offsets = [], ranges = [], feathers = [];
+  const stacks = [], masks = [], offsets = [], ranges = [], feathers = [], unmasked = [];
   const smartObjects = [], knockouts = [], carriers = [];
   function carrier(key, bytes, tags) {
     carriers.push({key, bytes, tags});
+    return key;
+  }
+  function alphaCarrier(node) {
+    // Keep the layer's own transparency separate from its user mask.
+    const channel = node.channels.find(c => c.id === -1);
+    if (!channel) return;
+    const [x, y, right, bottom] = node.bounds;
+    const descriptor = Buffer.concat([long(y), long(x), long(bottom), long(right), long(0)]);
+    const key = 'A' + node.index;
+    carriers.push({key, mask: {channel, descriptor}});
     return key;
   }
   function destRanges(node, completeBackdrop) {
@@ -311,9 +334,14 @@ function planLayout(layout, selection, expandSmartObjects) {
     }
     return rect[0] < rect[2] ? rect : undefined;
   }
-  function recordFeather(node, path, donor) {
-    const feather = aeMaskFeather(node && node.vectorMaskFeather);
-    if (!feather || !path) return;
+  function recordMaskOptions(node, path, donor) {
+    if (!path) return;
+    // AE keeps using the PSD adjustment's alpha even if its mask is disabled.
+    if (node.adjusted && !node.vectorMask && node.mask && (node.mask[17] & 2)) {
+      unmasked.push({path, donor});
+    }
+    const feather = aeMaskFeather(node.vectorMaskFeather);
+    if (!feather) return;
     feathers.push(donor ? {path, feather, donor: true} : {path, feather});
   }
   function independent(node, inspectStyles = false) {
@@ -397,6 +425,33 @@ function planLayout(layout, selection, expandSmartObjects) {
         node.fill < 255 || (node.blend !== 'norm' && node.blend !== 'pass')))) retained.keepGroup = true;
     return retained;
   }
+  function blendedPaint(node) {
+    return !node.clipped && node.blend !== 'pass' && node.blend !== 'norm';
+  }
+  function clippedBlends(node) {
+    // An AE pixel clipping stack contributes one layer to its parent.
+    const paints = node.children.filter(n => !n.clipped);
+    if (paints.some(n => blendedPaint(n) &&
+        (n.children || n.hasUnder || n.placed || n.styles || n.adjusted || n.separateClips || n.vectorMask || n.restricted || n.fill < 255))) return;
+    const blends = [];
+    paints.forEach((paint, i) => {
+      if (!blendedPaint(paint)) return;
+      const info = {index: i + 1, mode: paint.blend};
+      if (/^(div |idiv|diff)$/.test(paint.blend)) {
+        // Transparency Shapes Layer normally gates the result. A split
+        // source range changes the color going into the blend instead.
+        const mask = userMask(paint);
+        if (!paint.ignoreTransparency && !paint.hasSource) info.shape = true;
+        else if (mask) {
+          info.mask = 'M' + paint.index;
+          carriers.push({key: info.mask, mask});
+          info.alpha = alphaCarrier(paint);
+        }
+      }
+      blends.push(info);
+    });
+    return blends;
+  }
   function visit(layers, original, donor, scope, final, folder, throughRoot = true) {
     const retained = scope && [];
     let i = 0, originalIndex = 0, donorIndex = 0, finalIndex = 0, selectionIndex = 0;
@@ -409,9 +464,9 @@ function planLayout(layout, selection, expandSmartObjects) {
     function smartPath(parent, index, node) {
       return expandSmartObjects && step(parent, index, node);
     }
-    function child(node, a, b, scope, finalPath) {
-      if (a) recordFeather(node, a, false);
-      else if (b) recordFeather(node, b, true);
+    function child(node, a, b, scope, finalPath, standalone) {
+      if (a) recordMaskOptions(node, a, false);
+      else if (b) recordMaskOptions(node, b, true);
       if (expandSmartObjects && node.placed) {
         const instance = {index: node.index, path: finalPath};
         if (node.hasBlendRanges) instance.ranged = true;
@@ -420,8 +475,11 @@ function planLayout(layout, selection, expandSmartObjects) {
       if (!node.children) return;
       if (userMask(node)) {
         // AE can inspect the actual enabled styles before isolating a masked group.
-        masks.push({node, original: a, independent: independent(node, true),
-          composite: node.blend === 'pass' && node.opacity < 255});
+        const overlap = standalone && node.blend === 'pass' && !node.backdrop && !node.styles &&
+          !node.vectorMask && node.children.filter(n => !n.clipped).length > 1;
+        const mixed = overlap && node.children.some(blendedPaint);
+        masks.push({node, original: a, independent: independent(node, true) || !!(overlap && !mixed && node.opacity === 255),
+          composite: node.blend === 'pass' && (node.opacity < 255 || !!mixed)});
       }
       return visit(node.children, a, b, scope, finalPath, node, throughRoot && node.blend === 'pass');
     }
@@ -445,7 +503,7 @@ function planLayout(layout, selection, expandSmartObjects) {
         if (clips.length) {
           clips.concat(base).forEach((node, j) => {
             if (!members || selected(members[j])) {
-              recordFeather(node, step(a, j + 1, node), false);
+              recordMaskOptions(node, step(a, j + 1, node), false);
               if (expandSmartObjects && node.placed) {
                 const instance = {index: node.index, path: step(target, j + 1, node)};
                 const baseOnly = members && !members.slice(0, -1).some(selected);
@@ -455,7 +513,7 @@ function planLayout(layout, selection, expandSmartObjects) {
             }
           });
         }
-        const children = !clips.length || base.children ? child(base, a, b, entry && entry.children, target) : undefined;
+        const children = !clips.length || base.children ? child(base, a, b, entry && entry.children, target, !clips.length) : undefined;
         if (base.knockout) recordKnockout(base, a, layers, folder, scope, members, throughRoot);
         const retainedEntry = retained && indexed(entry, finalIndex, children, base);
         const hasStack = clips.length && (!members ||
@@ -502,14 +560,7 @@ function planLayout(layout, selection, expandSmartObjects) {
               range.gate = carrier('D' + base.index, sourceRanges(base.rangeBytes, true));
               if (base.hasSource) range.input = carrier('S' + base.index, sourceRanges(base.rangeBytes));
             }
-            const channel = mask && base.channels.find(c => c.id === -1);
-            if (channel) {
-              // Store only the base alpha, before Photoshop applied its user mask.
-              const [x, y, right, bottom] = base.bounds;
-              const descriptor = Buffer.concat([long(y), long(x), long(bottom), long(right), long(0)]);
-              range.alpha = 'A' + base.index;
-              carriers.push({key: range.alpha, mask: {channel, descriptor}});
-            }
+            if (mask) range.alpha = alphaCarrier(base);
           }
           ranges.push(range);
         } else if (base.children && base.blend === 'norm' && (base.sourceGray || under)) {
@@ -587,7 +638,7 @@ function planLayout(layout, selection, expandSmartObjects) {
       const last = members && members[clips.length];
       if (!members || selected(last)) {
         const children = child(base, a, b, last && last.children, smartPath(wrapper, clips.length + 1, base));
-        if (clips.length - bottom > 0) recordFeather(base, b, true);
+        if (clips.length - bottom > 0) recordMaskOptions(base, b, true);
         if (keepMembers) keepMembers.push(indexed(last, clips.length + 1, children, base));
       }
       finalIndex++;
@@ -598,7 +649,12 @@ function planLayout(layout, selection, expandSmartObjects) {
       const simpleFolder = base.children && base.blend === 'pass' && base.sourceGray && !base.styles && !base.mask &&
         !base.adjusted && !base.restricted && !base.knockout && !base.destinationGray && !base.channelRanges &&
         base.children.every(n => independent(n));
+      const grouped = layout.rgb && base.children && base.blend === 'pass' && !base.separateClips && !key &&
+        !base.vectorMask && !base.knockout && (!members || members.every(complete)) &&
+        !base.children.some(n => !n.clipped && (n.adjusted || n.hasUnder || n.restricted || n.knockout));
+      const coverage = grouped && !base.children.some(blendedPaint);
       stacks.push({base: a, donorBase: b, top, present, unwrap: clips.length - bottom,
+        coverage, blends: grouped && !coverage ? clippedBlends(base) : undefined,
         independent: (independent(base) || !!simpleFolder) && clips.every(clip => independent(clip)),
         gray: base.sourceGray, under, key, destination: !!base.hasUnder && completeBackdrop});
     }
@@ -608,7 +664,7 @@ function planLayout(layout, selection, expandSmartObjects) {
     return retained;
   }
   const retained = visit(layout.roots, [], [], selection, []);
-  return {stacks, masks, carriers, ranges, knockouts, feathers, offsets, smartObjects, selection: retained};
+  return {stacks, masks, carriers, ranges, knockouts, feathers, unmasked, offsets, smartObjects, selection: retained};
 }
 
 function word(value) { const b = Buffer.alloc(2); b.writeUInt16BE(value & 65535); return b; }

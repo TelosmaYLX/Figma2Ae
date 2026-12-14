@@ -207,8 +207,9 @@ function create(options) {
         const nested = resource !== undefined;
         const knockouts = plan.knockouts;
         if (!plan.stacks.length && !plan.masks.length && !plan.ranges.length && !plan.feathers.length &&
-            !knockouts.length) return;
+            !knockouts.length && !plan.unmasked.length) return;
         const spec = {stacks: plan.stacks, ranges: plan.ranges, feathers: plan.feathers, masks: []};
+        if (plan.unmasked.length) spec.unmasked = plan.unmasked;
         if (knockouts.length) spec.knockouts = knockouts;
         if (plan.offsets.length) {
           const name = nested ? 'layers-' + resource + (data.psb ? '.psb' : '.psd') : 'layers.psd';
