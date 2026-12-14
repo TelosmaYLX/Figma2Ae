@@ -295,6 +295,7 @@ function sourceRanges(ranges, backdrop = false) {
 function planLayout(layout, selection, expandSmartObjects) {
   const stacks = [], masks = [], offsets = [], ranges = [], feathers = [], unmasked = [];
   const smartObjects = [], knockouts = [], carriers = [];
+  let isolateDocument = false;
   function carrier(key, bytes, tags) {
     carriers.push({key, bytes, tags});
     return key;
@@ -428,6 +429,11 @@ function planLayout(layout, selection, expandSmartObjects) {
   function blendedPaint(node) {
     return !node.clipped && node.blend !== 'pass' && node.blend !== 'norm';
   }
+  function readsBackdrop(node) {
+    if (node.hidden || node.clipped) return false;
+    return node.hasUnder || node.restricted || blendedPaint(node) ||
+      (node.blend === 'pass' && node.children && node.children.some(readsBackdrop));
+  }
   function clippedBlends(node) {
     // An AE pixel clipping stack contributes one layer to its parent.
     const paints = node.children.filter(n => !n.clipped);
@@ -498,6 +504,10 @@ function planLayout(layout, selection, expandSmartObjects) {
         const a = step(original, ++originalIndex, base), b = step(donor, ++donorIndex, base);
         finalIndex++;
         if (!include) continue;
+        // A collapsed group can read through a translucent PSD into the
+        // destination. Preserve its boundary only with its complete backdrop.
+        if (!folder && !clips.length && completeBackdrop && (!entry || entry.selected) &&
+            (base.blend === 'pass' || base.hasBlendRanges || base.restricted) && readsBackdrop(base)) isolateDocument = true;
         const target = smartPath(final, finalIndex, base);
         const members = entry && entry.clipping;
         if (clips.length) {
@@ -664,7 +674,8 @@ function planLayout(layout, selection, expandSmartObjects) {
     return retained;
   }
   const retained = visit(layout.roots, [], [], selection, []);
-  return {stacks, masks, carriers, ranges, knockouts, feathers, unmasked, offsets, smartObjects, selection: retained};
+  return {stacks, masks, carriers, ranges, knockouts, feathers, unmasked, offsets, smartObjects,
+    isolate: isolateDocument, selection: retained};
 }
 
 function word(value) { const b = Buffer.alloc(2); b.writeUInt16BE(value & 65535); return b; }

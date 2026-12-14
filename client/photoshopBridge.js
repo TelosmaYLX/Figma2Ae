@@ -206,9 +206,11 @@ function create(options) {
       async function createLayout(file, data, plan, resource) {
         const nested = resource !== undefined;
         const knockouts = plan.knockouts;
+        const isolate = !nested && compId && plan.isolate;
         if (!plan.stacks.length && !plan.masks.length && !plan.ranges.length && !plan.feathers.length &&
-            !knockouts.length && !plan.unmasked.length) return;
+            !knockouts.length && !plan.unmasked.length && !isolate) return;
         const spec = {stacks: plan.stacks, ranges: plan.ranges, feathers: plan.feathers, masks: []};
+        if (isolate) spec.isolate = true;
         if (plan.unmasked.length) spec.unmasked = plan.unmasked;
         if (knockouts.length) spec.knockouts = knockouts;
         if (plan.offsets.length) {

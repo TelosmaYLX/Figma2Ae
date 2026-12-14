@@ -261,7 +261,7 @@ var F2APhotoshopLayout = (function () {
             unmasked[footage.id] = true;
         }
         var state = {groups: groups, independent: independent, passStacks: {}, ranges: ranges, mixed: {}, maskBases: {},
-            unmasked: unmasked, knockouts: knockouts, passCuts: passCuts, protectBackground: protectBackground};
+            unmasked: unmasked, knockouts: knockouts, passCuts: passCuts, protectBackground: protectBackground, isolate: spec.isolate};
         for (var k = 0; k < tasks.length; k++) rebuild(tasks[k], replacements, state, maskItems);
         if (spec.maskFile) {
             for (var key in ranges) {

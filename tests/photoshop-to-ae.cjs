@@ -156,6 +156,18 @@ async function checkPassThroughClips() {
     const shape = psdLayout.planLayout(await layout([pixel('back'), pass([pixel('body'), pixel('glow', paint)]), clip]));
     assert.deepEqual(shape.stacks[0].blends, [{index: 1, mode: 'div ', shape: true}]);
     assert.equal(shape.carriers.length, 0);
+
+    const screen = pixel('screen', {blendMode: 'screen'});
+    const through = await layout([pixel('back'), pass([pass([screen])])]);
+    assert.equal(psdLayout.planLayout(through).isolate, true);
+    assert.equal(psdLayout.planLayout(through, [{name: 'folder', selected: true}, {name: 'back'}]).isolate, false);
+    assert.equal(psdLayout.planLayout(through, [{name: 'folder'}, {name: 'back', selected: true}]).isolate, false);
+    through.roots[0].children[0].blend = 'norm';
+    assert.equal(psdLayout.planLayout(through).isolate, false);
+    assert.equal(psdLayout.planLayout(await layout([pixel('back'), screen])).isolate, false);
+    const split = {...screen, blendingRanges: blendingRanges(splitRange)};
+    assert.equal(psdLayout.planLayout(await layout([pixel('back'), split])).isolate, true);
+    assert.equal(psdLayout.planLayout(await layout([split])).isolate, false);
   } finally { await fs.rm(folder, {recursive: true, force: true}); }
 }
 
@@ -1840,6 +1852,12 @@ async function checkBridge() {
     {name: '上', clipping: true, imageData: maskedPixels},
   ]}));
   const original = path.join(scratch, '原稿 %20.psd');
+  const glow = path.join(scratch, '透光.psd');
+  const glowPsd = Buffer.from(writePsd({width: 2, height: 2, children: [
+    {name: 'base', imageData: maskedPixels},
+    {name: 'pass', blendMode: 'pass through', children: [{name: 'light', blendMode: 'screen', imageData: maskedPixels}]},
+  ]}, {noBackground: true}));
+  await fs.writeFile(glow, glowPsd);
   const selection = [{name: '背景'}, {name: '组', group: true, selected: true}];
   await fs.writeFile(original, psd);
   let job, rejectImport = false;
@@ -1853,7 +1871,8 @@ async function checkBridge() {
       }
       job = JSON.parse(script.slice(script.indexOf('F2APhotoshop.receive(') + 'F2APhotoshop.receive('.length, -1));
       fs.readFile(job.file).then(async bytes => {
-        assert.deepEqual(bytes, job.selection && job.selection.some(entry => entry.index) ? maskedPsd : job.shapeFile ? vector : psd);
+        const expected = job.selection && job.selection.some(entry => entry.index) ? maskedPsd : job.shapeFile ? vector : psd;
+        assert.deepEqual(bytes, job.file === glow ? glowPsd : expected);
         assert.equal(script.includes('host/photoshop/layerLayout.jsx'), !!(job.layout || job.groupMaskTag));
         if (job.layout?.maskFile) await fs.access(job.layout.maskFile);
         if (job.layout?.donor) await fs.access(job.layout.donor);
@@ -1946,6 +1965,11 @@ async function checkBridge() {
       const expected = {file: original, projectFile, importAs, name: '组: 组合', selection};
       if (compId) expected.compId = compId;
       assert.deepEqual(job, expected);
+    }
+    const all = [{name: 'pass', group: true, selected: true}, {name: 'base', selected: true}];
+    for (const compId of [destination.id, undefined]) {
+      assert.equal((await submitSource(glow, 'COMP', compId, all)).status, 200);
+      assert.equal(job.layout?.isolate, compId ? true : undefined);
     }
     await assert.rejects(fs.access(folder), {code:'ENOENT'});
     const malformed = await fetch(url + '/import?target=' + destination.token, {
@@ -2050,6 +2074,7 @@ async function checkBridge() {
   } finally {
     await new Promise(resolve => server.stop(resolve));
     await fs.unlink(original);
+    await fs.unlink(glow);
     for (const file of stored) {
       await fs.unlink(file);
       if (/^Masks-/.test(path.basename(file))) await fs.unlink(path.join(path.dirname(file), '.f2a-masks.json'));
