@@ -878,6 +878,14 @@ async function testClientAndRunnerAndExport() {
       assert.equal(aepRes.result.frameRate, 24);
       assert.equal(aepRes.result.images.length, 5);
 
+      const webRes = await fetch('http://127.0.0.1:' + relayPort + '/command', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({sessionId: sessions[0].id, command: 'f2a_export_html', params: {textMode:'editable'}}),
+      }).then(r => r.json());
+      assert.equal(webRes.result.name, 'Main Banner');
+      assert.equal(webRes.result.images.length, 4, 'HTML retains dashed strokes as vectors');
+
       // Host HTML + Health + WebSocket panel round-trip + topmost toggle
       const html = await fetch('http://127.0.0.1:' + bridgePort + '/').then(r => r.text());
       assert.ok(html.includes('sandbox="allow-scripts"'));

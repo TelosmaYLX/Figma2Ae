@@ -40,6 +40,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File D:\Tools\F2A\scripts\install
 
 Windows 分发包使用本机的 Node.js 20+，MCP 依赖已打包。
 
+## 从选区导出 HTML
+
+在 Figma 或 OpenPencil 中选中一个画框，调用 `export_html`。每个画框使用独立目录，已有网页文件不会被覆盖。
+
+```json
+{"directory":"D:/Motion/首页","fit":"width","textMode":"editable"}
+```
+
+默认按宽度缩放并允许纵向滚动。`fit` 传 `"fit"` 可显示完整画板。文字模式支持 `editable`、`vector` 和 `png`。
+打开返回的 `entry` 即可预览。按 `layers` 指向的图层树查找名称，通过 `window.F2A.layer("图层名")` 访问元素。网页交互和动效需另行编排。
+
 ## 从 Figma 选区制作和导出动画
 
 更新 F2A 后重连 `f2a`。首次调用 `ae_status` 会安装随包提供的 Surehand 扩展。按提示重启 AE 后再次调用。开着多个 AE 实例时，可用 `ae_status` 的 `instance` 参数选择目标版本或桥接端口。

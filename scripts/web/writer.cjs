@@ -1681,6 +1681,12 @@ html, body {
   overflow: hidden;
 }
 
+html[data-fit="width"] .f2a-viewport {
+  align-items: flex-start;
+  overflow: hidden auto;
+  scrollbar-gutter: stable;
+}
+
 html[data-fit="actual"] .f2a-viewport {
   overflow: auto;
   align-items: safe center;
@@ -2162,7 +2168,7 @@ function buildIndexHtml(model, options = {}) {
       `</svg></div>`;
   }
   return `<!DOCTYPE html>
-<html lang="zh-CN" data-fit="fit">
+<html lang="zh-CN" data-fit="${options.fit === 'width' ? 'width' : 'fit'}">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -2186,7 +2192,7 @@ ${renderedHtml}${refImg}
 function renderWebBundle(packet, options = {}) {
   const model = buildWebModel(packet);
   return {
-    html: buildIndexHtml(model),
+    html: buildIndexHtml(model, options),
     css: buildStyleCss(model),
     mainJs: buildMainJs(model),
     layersJson: JSON.stringify(model.layerTree, null, 2) + '\n',

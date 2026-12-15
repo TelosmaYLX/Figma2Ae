@@ -4355,10 +4355,10 @@ function executeMcpCommand(msg) {
     mcpCommandId = msg.id;
     figma.ui.postMessage({type:'mcp-busy', busy:true});
     try {
-      if (msg.command === 'f2a_export_aep') {
+      if (msg.command === 'f2a_export_aep' || msg.command === 'f2a_export_html') {
         var o = msg.params || {};
         await exportSelectionSVG(true, !!o.organize, o.ignoreHidden !== false, true, true, o.rasterTexts === true,
-          Object.assign({}, o, {target:'aep'}), msg.id);
+          Object.assign({}, o, {target:msg.command === 'f2a_export_html' ? 'web' : 'aep'}), msg.id);
         return;
       }
       var result = await F2AMCP.execute(msg.command, msg.params || {});

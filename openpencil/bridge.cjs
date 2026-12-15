@@ -554,7 +554,7 @@ function startBridge(options = {}) {
         busy = true;
         sendPluginMessage({ type: 'mcp-busy', busy: true }, socket);
         try {
-          if (msg.command === 'f2a_export_aep') {
+          if (msg.command === 'f2a_export_aep' || msg.command === 'f2a_export_html') {
             await getRunner().executeMcpCommand(msg.command, msg.params || {}, currentTarget(), {
               commandId: msg.id,
               onMessage: m => sendPluginMessage(m, socket),
@@ -615,10 +615,10 @@ function startBridge(options = {}) {
           busy = true;
           try {
             await refreshState(false);
-            if (message.command === 'f2a_export_aep') {
+            if (message.command === 'f2a_export_aep' || message.command === 'f2a_export_html') {
               const params = message.params || {};
               const settings = {
-                target: 'aep',
+                target: message.command === 'f2a_export_html' ? 'web' : 'aep',
                 useNodes: true,
                 organize: params.organize !== false,
                 precompLayers: params.precompLayers !== false,

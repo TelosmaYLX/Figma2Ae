@@ -3813,7 +3813,7 @@ function start({ port = 7367, commandTimeout = 6e4, idleTimeout = 6e4 } = {}) {
       if (!session || session.socket.readyState !== WebSocket.OPEN) throw new Error("F2A \u6587\u6863\u5DF2\u65AD\u5F00\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00 Figma \u4E2D\u7684 F2A");
       if (typeof body.command !== "string") throw new Error("\u7F3A\u5C11 MCP \u547D\u4EE4");
       const id = randomUUID(), job = { res, socket: session.socket };
-      if (body.command === "f2a_export_aep") {
+      if (body.command === "f2a_export_aep" || body.command === "f2a_export_html") {
         job.parts = [];
         job.bytes = 0;
       }

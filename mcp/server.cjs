@@ -44868,6 +44868,26 @@ function registerSurehandTools(server2) {
 var import_node_fs2 = require("node:fs");
 var import_node_path7 = __toESM(require("node:path"));
 function registerAepTools(server2, send2) {
+  server2.registerTool("export_html", {
+    description: "Export the current Figma or OpenPencil selection as a standalone layered HTML page for motion design. Returns index.html and layer metadata. Select one frame per page. No AE required.",
+    inputSchema: {
+      directory: external_exports.string().refine((p) => import_node_path7.default.isAbsolute(p), "Supply an absolute output directory.").describe("New output directory. Existing web bundle files will not be overwritten."),
+      textMode: external_exports.enum(["editable", "vector", "png"]).default("editable"),
+      fit: external_exports.enum(["width", "fit"]).default("width").describe("Scale to viewport width for scrolling pages, or fit the whole design.")
+    },
+    annotations: { destructiveHint: false, readOnlyHint: false }
+  }, async ({ directory, textMode, fit }, { signal }) => {
+    try {
+      const { exportWeb } = require(import_node_path7.default.join(__dirname, "..", "scripts", "export-web.cjs"));
+      const packet = await send2("f2a_export_html", { textMode }, signal);
+      signal.throwIfAborted();
+      const result2 = await exportWeb(packet, directory, { fit });
+      return { content: [{ type: "text", text: JSON.stringify({ ...result2, layers: import_node_path7.default.join(directory, "layers.json") }) }] };
+    } catch (error62) {
+      const failure2 = error62;
+      return { isError: true, content: [{ type: "text", text: failure2.nodeId ? JSON.stringify({ error: failure2.message, nodeId: failure2.nodeId }) : failure2.message }] };
+    }
+  });
   server2.registerTool("export_aep", {
     description: 'Export the current Figma selection to an editable AEP with its Assets and report. Open the returned project path with ae_open_project, then use compositionId to inspect the main comp. Use textMode "editable" for native AE text.',
     inputSchema: {
@@ -45409,6 +45429,7 @@ console.log = console.info = console.debug = (...args) => console.error(...args)
 var instructions = [
   "For Figma tools, open F2A in Figma. A single open document connects automatically.",
   "Use get_f2a_status and join_channel to choose among multiple Figma documents.",
+  "For a layered HTML page, use export_html on the selection with an absolute output directory.",
   "To animate the Figma selection, export_aep to an absolute .aep destination, then pass its returned project path to ae_open_project.",
   "For After Effects, start with ae_status to check the current project and choose the intended instance.",
   "Use the compositionId from export_aep with ae_get_comp_info. For a precomp layer, inspect its source.id the same way. Use the main compositionId for preview and render.",

@@ -48,6 +48,7 @@ ensureRelay(error => {if (error) console.error('F2A MCP: ' + error.message);});
 const instructions = [
   'For Figma tools, open F2A in Figma. A single open document connects automatically.',
   'Use get_f2a_status and join_channel to choose among multiple Figma documents.',
+  'For a layered HTML page, use export_html on the selection with an absolute output directory.',
   'To animate the Figma selection, export_aep to an absolute .aep destination, then pass its returned project path to ae_open_project.',
   'For After Effects, start with ae_status to check the current project and choose the intended instance.',
   'Use the compositionId from export_aep with ae_get_comp_info. For a precomp layer, inspect its source.id the same way. Use the main compositionId for preview and render.',

@@ -46,7 +46,7 @@ function start({port = 7367, commandTimeout = 60000, idleTimeout = 60000} = {}) 
       if (!session || session.socket.readyState !== WebSocket.OPEN) throw new Error('F2A 文档已断开，请重新打开 Figma 中的 F2A');
       if (typeof body.command !== 'string') throw new Error('缺少 MCP 命令');
       const id = randomUUID(), job = {res, socket:session.socket};
-      if (body.command === 'f2a_export_aep') { job.parts = []; job.bytes = 0; }
+      if (body.command === 'f2a_export_aep' || body.command === 'f2a_export_html') { job.parts = []; job.bytes = 0; }
       pending.set(id, job);
       arm(id, job);
       res.on('close', () => { clearTimeout(job.timer); pending.delete(id); });

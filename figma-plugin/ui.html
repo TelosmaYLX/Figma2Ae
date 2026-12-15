@@ -332,7 +332,7 @@
         mcpStatus(true); return;
       }
       if (message.type !== 'command') return;
-      if (message.command === 'f2a_export_aep' && !beginAgentAep(message)) return;
+      if ((message.command === 'f2a_export_aep' || message.command === 'f2a_export_html') && !beginAgentAep(message)) return;
       parent.postMessage({pluginMessage:{type:'mcp-command', id:message.id, command:message.command, params:message.params}}, '*');
     };
     mcpSocket.onerror = function () { mcpStatus(false); };
@@ -697,7 +697,7 @@
       mcpSend({type:'result', id:message.id, error:'F2A 正在处理，请稍后重试。'});
       return false;
     }
-    var params = message.params || {}, settings = exportSettings(true);
+    var params = message.params || {}, settings = exportSettings(true, message.command === 'f2a_export_html' ? 'web' : 'aep');
     if (typeof params.preserveImageFilters === 'boolean') settings.preserveImageFilters = params.preserveImageFilters;
     if (typeof params.preserveBackgroundBlur === 'boolean') settings.preserveBackgroundBlur = params.preserveBackgroundBlur;
     if (typeof params.preserveSkew === 'boolean') settings.preserveSkew = params.preserveSkew;
@@ -705,7 +705,7 @@
       settings.outlineTexts = params.textMode === 'vector';
       settings.rasterTexts = params.textMode === 'png';
     }
-    agentAep = {id:message.id, socket:mcpSocket, parts:mcpAepParts, aeVersion:params.aeVersion || $('aep-version').value,
+    agentAep = {web:settings.target === 'web', id:message.id, socket:mcpSocket, parts:mcpAepParts, aeVersion:params.aeVersion || $('aep-version').value,
       duration:params.duration != null ? Number(params.duration) : selectedNumber('aep-duration', 10),
       frameRate:params.frameRate != null ? Number(params.frameRate) : selectedNumber('aep-fps', 30)};
     aepMode = aepBusy = true; aepPacket = imgAsm = null;
@@ -959,7 +959,7 @@
   }
   function finishAep() {
     if (!aepPacket) return;
-    var packet = aepPacket, agent = agentAep, isWeb = !agent && exportFormat === 'web', isPsd = !agent && exportFormat === 'psd'; aepPacket = null;
+    var packet = aepPacket, agent = agentAep, isWeb = agent ? agent.web : exportFormat === 'web', isPsd = !agent && exportFormat === 'psd'; aepPacket = null;
     var sendToPhotoshop = !agent && exportFormat === 'photoshop';
     packet.aeVersion = agent ? agent.aeVersion : $('aep-version').value;
     packet.duration = agent ? agent.duration : selectedNumber('aep-duration', 10);

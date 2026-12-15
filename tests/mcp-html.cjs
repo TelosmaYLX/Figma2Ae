@@ -1,0 +1,47 @@
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const {once} = require('node:events');
+const path = require('node:path');
+const {mcpClient, result} = require('./mcp.cjs');
+const {connectFixture} = require('./mcp-aep.cjs');
+const {start} = require('../mcp/relay.cjs');
+
+async function check() {
+  const root = await fs.mkdtemp(path.join(require('node:os').tmpdir(), 'f2a-html-'));
+  const directory = path.join(root, '动效 #1');
+  const relay = start({port: 0});
+  await once(relay.server, 'listening');
+  const port = relay.server.address().port;
+  const client = mcpClient(path.resolve(__dirname, '../mcp/server.cjs'), port);
+  let plugin;
+  try {
+    const fixture = await connectFixture(port);
+    plugin = fixture.plugin;
+    await client.init();
+    const page = plugin.figma.currentPage;
+    page.selection = [];
+    assert.equal((await client.tool('export_html', {directory})).isError, true);
+    page.selection = [fixture.scene];
+    const web = JSON.parse(result(await client.tool('export_html', {directory})));
+    assert.equal(web.entry, path.join(directory, 'index.html'));
+    const html = await fs.readFile(web.entry, 'utf8');
+    assert.match(html, /data-fit="width"/);
+    assert.match(html, /data-layer-name=/);
+    assert.ok(JSON.parse(await fs.readFile(web.layers, 'utf8')));
+    assert.ok((await fs.readdir(path.join(directory,'assets'))).length);
+    assert.equal((await client.tool('export_html', {directory})).isError, true);
+    assert.equal(await fs.readFile(web.entry, 'utf8'), html);
+    const fit = JSON.parse(result(await client.tool('export_html', {directory:path.join(root,'fit'), fit:'fit'})));
+    assert.match(await fs.readFile(fit.entry, 'utf8'), /data-fit="fit"/);
+    assert.equal(page.selection[0], fixture.scene);
+    console.log('PASS: MCP HTML export, assets, fit modes, empty selection and overwrite protection');
+  } finally {
+    if (plugin) await plugin.close();
+    await client.close();
+    relay.server.closeAllConnections();
+    await new Promise(resolve => relay.server.close(resolve));
+    await fs.rm(root, {recursive:true, force:true});
+  }
+}
+check().catch(error => {console.error(error); process.exitCode = 1;});

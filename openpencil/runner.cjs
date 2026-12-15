@@ -709,7 +709,7 @@ function createRunner(client, runnerOptions = {}) {
   async function executeMcpCommand(command, params = {}, target = {}, hooks = {}) {
     const onMessage = typeof hooks.onMessage === 'function' ? hooks.onMessage : () => {};
     const commandId = hooks.commandId;
-    if (command === 'f2a_export_aep') {
+    if (command === 'f2a_export_aep' || command === 'f2a_export_html') {
       const exportParams = {
         useNodes: true,
         organize: !!params.organize,
@@ -718,7 +718,7 @@ function createRunner(client, runnerOptions = {}) {
         rasterGroups: true,
         rasterTexts: params.rasterTexts === true,
         ...params,
-        target: 'aep',
+        target: command === 'f2a_export_html' ? 'web' : 'aep',
       };
       return exportSelection(exportParams, target, {
         onMessage,
