@@ -385,6 +385,16 @@ async function withEdgePage(entryHtml, width, height, checkPage) {
 
 async function testBrowserRendering(entryHtml, screenshotPath) {
   await withEdgePage(entryHtml, 640, 420, async (cmd, evalJs, pageErrors) => {
+    const ui = fs.readFileSync(path.join(__dirname, '../figma-plugin/ui.html'), 'utf8');
+    const probe = ui.slice(ui.indexOf('async function checkWebFonts('), ui.indexOf('  window.onmessage ='));
+    const missing = await evalJs(`(async () => {
+      let result;
+      const parent = {postMessage(m){ result = m.pluginMessage.missing; }};
+      ${probe}
+      await checkWebFonts(['Arial','Segoe UI','F2A-Uninstalled-12345']);
+      return result;
+    })()`);
+    assert.deepEqual(missing, ['F2A-Uninstalled-12345']);
     const inspection = await evalJs(`(async function(){
       await document.fonts.ready;
       await window.F2A.ready;

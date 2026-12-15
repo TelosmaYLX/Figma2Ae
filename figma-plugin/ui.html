@@ -1028,9 +1028,28 @@
   }
 
   // messages from code.js (main thread)
+  async function checkWebFonts(families) {
+    var ctx = document.createElement('canvas').getContext('2d');
+    function width(font) {
+      ctx.font = '64px ' + font;
+      return ctx.measureText('WiLm0123').width;
+    }
+    var available = await Promise.all(families.map(async function (family) {
+      var face = JSON.stringify(family);
+      // CSS families can differ from the full face names accepted by local().
+      if (width(face + ', monospace') === width(face + ', serif')) return true;
+      try {
+        await new FontFace('f2a-probe', 'local(' + face + ')').load();
+        return true;
+      } catch (_) { return false; }
+    }));
+    var missing = families.filter(function (_, i) { return !available[i]; });
+    parent.postMessage({pluginMessage:{type:'web-fonts-checked', missing:missing}}, '*');
+  }
   window.onmessage = function (event) {
     var msg = event.data.pluginMessage;
     if (!msg) return;
+    if (msg.type === 'check-web-fonts') { checkWebFonts(msg.families); return; }
     if (msg.tag === '@figwright/yield' && msg.kind === 'yield-request') {
       parent.postMessage({pluginMessage:{tag:msg.tag, kind:'yield-resume', id:msg.id, background:document.hidden === true}}, '*');
       return;

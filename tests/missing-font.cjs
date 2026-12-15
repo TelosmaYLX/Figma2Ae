@@ -48,7 +48,33 @@ async function mixed(target, useNodes = true) {
   return packet;
 }
 
+async function checkLocalFonts() {
+  const normal = text('normal', false), title = text('title', false), mixed = text('mixed', false);
+  title.fontName = {family:'Beau Rivage', style:'Regular'};
+  mixed.getStyledTextSegments = () => [normal, title].map(n => ({fontName:n.fontName,characters:n.name,fills:n.fills}));
+  const root = group('local', [normal, title, mixed]);
+  const h = harness(root);
+  mockFixturePng(root);
+  h.figma.missingLocalFonts = ['Beau Rivage'];
+  const flatten = h.figma.flatten;
+  h.figma.flatten = (nodes, parent) => {
+    if (nodes[0].name === mixed.name) throw new Error('Cannot flatten');
+    return flatten(nodes, parent);
+  };
+  const run = target => h.run(true,false,true,false,{target,skipReferences:true});
+  const result = await run('web');
+  assert.deepEqual(h.messages.filter(m => m.type === 'check-web-fonts').map(m => m.families), [['Arial','Beau Rivage']]);
+  assert.deepEqual(result.ship.texts.map(n => n.sourceId), [normal.id]);
+  assert.deepEqual(result.ship.nodes.map(n => n.sourceId), [title.id]);
+  assert.deepEqual(result.images.map(n => n.sourceId), [mixed.id]);
+  assert.equal((await run('aep')).ship.texts.length, 3);
+  assert.ok(!h.messages.some(m => m.type === 'check-web-fonts'));
+  h.figma.missingLocalFonts = [];
+  assert.equal((await run('web')).ship.texts.length, 3);
+}
+
 async function check() {
+  await checkLocalFonts();
   for (const target of ['ae','aep','psd','web']) {
     const packet = await mixed(target);
     if (target === 'web') {

@@ -2641,10 +2641,11 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
     _zMap = buildZMap(node);
     if (node.isMask === true) throw _layerError(node, '蒙版「' + node.name + '」缺少作用内容，请选择其所在分组');
     buildImportMaps(node);
+    if (_webTarget && !_outlineTexts && !_rasterTexts) await _checkWebFonts();
     // The SVG route cannot choose a different text representation per layer.
     if (!useNodes && (Object.keys(_maskSourceByNode).length || (!_rasterTexts && Object.keys(_exportNodesById).some(function (id) {
       var layer = _exportNodesById[id];
-      return layer.type === 'TEXT' && layer.hasMissingFont && !(_ignoreHidden && _isHidden(layer));
+      return layer.type === 'TEXT' && _missingFont(layer) && !(_ignoreHidden && _isHidden(layer));
     })))) {
       useNodes = true; _includeRootContainer = !!organize; buildImportMaps(node);
     }
@@ -2986,6 +2987,7 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
     _blendPaintMerged = {};
     _precompLayers = false;
     _rasterScheduler = null;
+    _missingWebFonts = {};
     _webTarget = false;
     _useOriginalImages = false;
     _preserveBackgroundBlur = false;
@@ -3222,7 +3224,32 @@ function _hasOpenContour(geometry) {
   return geometry.some(function (path) { return /[Mm][^MmZz]*(?=[Mm]|$)/.test(path.data); });
 }
 
-function _vectorText(n) { return n.type === 'TEXT' && (_outlineTexts || n.hasMissingFont || _needsStrokeOutline(n)); }
+var _missingWebFonts = {};
+var _resolveWebFonts;
+function _missingFont(n) {
+  return n.hasMissingFont || (_webTarget && _missingWebFonts[n.id]);
+}
+async function _checkWebFonts() {
+  var layers = new Map();
+  Object.keys(_exportNodesById).forEach(function (id) {
+    var n = _exportNodesById[id];
+    if (n.type !== 'TEXT' || n.hasMissingFont || !n.characters || (_ignoreHidden && _isHidden(n))) return;
+    n.getStyledTextSegments(['fontName']).forEach(function (run) {
+      var family = run.fontName.family;
+      if (!layers.has(family)) layers.set(family, new Set());
+      layers.get(family).add(id);
+    });
+  });
+  if (!layers.size) return;
+  var missing = await new Promise(function (resolve) {
+    _resolveWebFonts = resolve;
+    figma.ui.postMessage({type:'check-web-fonts', families:Array.from(layers.keys())});
+  });
+  missing.forEach(function (family) {
+    layers.get(family).forEach(function (id) { _missingWebFonts[id] = true; });
+  });
+}
+function _vectorText(n) { return n.type === 'TEXT' && (_outlineTexts || _missingFont(n) || _needsStrokeOutline(n)); }
 
 function _isolatedExportCopy(n, root) {
   var transform = n.absoluteTransform.map(function (row) { return row.slice(); }), copy = n.clone();
@@ -3370,7 +3397,7 @@ function collectShapes(root, organize, rasterFillByNode, outlineOpenStrokes, ras
     try {
       var textVector = _vectorText(n);
       if ((n.type !== 'TEXT' || textVector) && n.absoluteBoundingBox && (textVector || typeof n.fillGeometry !== 'undefined' || n.type === 'ROUNDED_RECTANGLE')) {
-        var geo = textVector && n.hasMissingFont ? [] : (_nodeFillGeometry(n, root) || []);
+        var geo = textVector && _missingFont(n) ? [] : (_nodeFillGeometry(n, root) || []);
         var fills = rasterFillByNode && rasterFillByNode[n.id] ? [] : _paints(n.fills, n);
         var strokes = _zeroStroke(n) || (rasterStrokeByNode && rasterStrokeByNode[n.id]) ? [] : _paints(n.strokes, n);
         var strokeAsFill = false;
@@ -3386,12 +3413,12 @@ function collectShapes(root, organize, rasterFillByNode, outlineOpenStrokes, ras
           if (strokes.length) outlines = _outlineExportStroke(n, root, textVector || sidedOpenStroke);
           if (textVector) {
             glyphs = _vectorTextFills(n, root);
-            if (n.hasMissingFont && (!glyphs.length || glyphs.some(function (part) {
+            if (_missingFont(n) && (!glyphs.length || glyphs.some(function (part) {
               return part.geometry.some(function (path) { return !path.data || !path.data.trim(); });
             }))) throw new Error('未生成文字轮廓');
           }
         } catch (outlineError) {
-          if (!textVector || !n.hasMissingFont) throw outlineError;
+          if (!textVector || !_missingFont(n)) throw outlineError;
           // Both outline helpers operate on isolated copies. Render the intact
           // export node once, before text, container and PNG collection.
           _markRaster(n);
@@ -4315,6 +4342,11 @@ function _hasClientStorage() {
 }
 
 figma.ui.onmessage = function (msg) {
+  if (msg.type === 'web-fonts-checked' && _resolveWebFonts) {
+    _resolveWebFonts(msg.missing);
+    _resolveWebFonts = null;
+    return;
+  }
   if (typeof F2AMCP !== 'undefined' && F2AMCP.resume(msg)) {
     if (mcpCommandId) figma.ui.postMessage({type:'command_progress', commandId:mcpCommandId});
     return;

@@ -52,7 +52,11 @@ async function connectPlugin(port, name, configure = () => {}) {
     return mcpSocket;
   }
   vm.runInNewContext(html.match(/<script>([\s\S]*)<\/script>/)[1], {
-    window, WebSocket:Socket, document:{getElementById:id=>elements[id]},
+    window, WebSocket:Socket, document:{getElementById:id=>elements[id],
+      createElement(tag) {
+        assert.equal(tag, 'canvas');
+        return {getContext:()=>({measureText:()=>({width:100})})};
+      }},
     parent:{postMessage(message) {figma.ui.onmessage(message.pluginMessage);}},
     fetch:async()=>({ok:true,json:async()=>({directory:''})}), console:quiet,
     setTimeout() {}, clearTimeout() {}

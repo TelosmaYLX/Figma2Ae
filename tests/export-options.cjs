@@ -64,7 +64,11 @@ function mockFigma(root) {
   attach(root);
   const figma = {
     mixed: Symbol(), showUI() {}, on() {}, notify() {}, commitUndo() { calls.undo++; },
-    currentPage: {selection: [root]}, ui: {postMessage(m) { messages.push(JSON.parse(JSON.stringify(m))); }},
+    currentPage: {selection: [root]}, ui: {postMessage(m) {
+      messages.push(JSON.parse(JSON.stringify(m)));
+      if (m.type === 'check-web-fonts') figma.ui.onmessage({type:'web-fonts-checked',
+        missing:m.families.filter(f => figma.missingLocalFonts?.includes(f))});
+    }},
     loadFontAsync() { calls.fonts++; return Promise.resolve(); }, base64Encode: b => Buffer.from(b).toString('base64'),
     createFrame() {
       const frame=node('FRAME','temporary',{children:[],parent:{type:'PAGE'}});
