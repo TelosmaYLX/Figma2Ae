@@ -55,6 +55,8 @@ async function check(){
   const multi=harness(node('FRAME','multi',{children:[left,right]}));multi.figma.currentPage.selection=[left,right];
   assert.equal((await failure(multi,false)).nodeId,duplicate.id,'Multi-selection maps to the correct original subtree');
   const missing=node('TEXT','文字',{hasMissingFont:true}),fonts=harness(group('fonts',[missing]));
+  fonts.figma.flatten=()=>{throw new Error('Missing font');};
+  missing.exportAsync=async()=>{throw new Error('PNG failed');};
   assert.equal((await failure(fonts)).nodeId,missing.id);
   const raster=group('*底框',[rect('art')]),png=harness(group('PNG scene',[raster]));
   raster.exportAsync=async()=>{throw new Error('PNG failed');};

@@ -1046,7 +1046,6 @@ function _collectRasterCandidates(root, organize, matchSourceRendering, mergedSc
         add(n); return;
       }
     }
-    if (n.type === 'TEXT' && n.hasMissingFont && !_vectorText(n)) throw _layerError(n, '文字「' + n.name + '」缺少字体');
     var paintLists = [n.fills || [], _zeroStroke(n) ? [] : n.strokes || []], unsupportedPaint = [];
     if (n.fills === figma.mixed) paintLists[0] = _mixedImagePaints(n);
     var fillCount = 0, imageFill = null, imageStroke = false, adjustedImageFill = false;
@@ -2642,7 +2641,11 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
     _zMap = buildZMap(node);
     if (node.isMask === true) throw _layerError(node, '蒙版「' + node.name + '」缺少作用内容，请选择其所在分组');
     buildImportMaps(node);
-    if (!useNodes && Object.keys(_maskSourceByNode).length) {
+    // The SVG route cannot choose a different text representation per layer.
+    if (!useNodes && (Object.keys(_maskSourceByNode).length || (!_rasterTexts && Object.keys(_exportNodesById).some(function (id) {
+      var layer = _exportNodesById[id];
+      return layer.type === 'TEXT' && layer.hasMissingFont && !(_ignoreHidden && _isHidden(layer));
+    })))) {
       useNodes = true; _includeRootContainer = !!organize; buildImportMaps(node);
     }
     _subtreeFlagsByNode = {};
@@ -2658,7 +2661,7 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
       if (candidate.strokeOnly) rasterStrokeByNode[candidate.node.id] = true;
     });
     var outlineOpenStrokes = options.target === 'ae' || options.target === 'aep' || options.target === 'psd';
-    var nodeShapes = useNodes ? collectShapes(node, !!organize, rasterFillByNode, outlineOpenStrokes, rasterStrokeByNode) : null;
+    var nodeShapes = useNodes ? collectShapes(node, !!organize, rasterFillByNode, outlineOpenStrokes, rasterStrokeByNode, rasterCandidates) : null;
     var containers = organize ? collectContainers(node) : (_precompLayers ? [] : null);
     var realContainerIds = {};
     if (organize && containers) {
@@ -3219,7 +3222,7 @@ function _hasOpenContour(geometry) {
   return geometry.some(function (path) { return /[Mm][^MmZz]*(?=[Mm]|$)/.test(path.data); });
 }
 
-function _vectorText(n) { return n.type === 'TEXT' && (_outlineTexts || _needsStrokeOutline(n)); }
+function _vectorText(n) { return n.type === 'TEXT' && (_outlineTexts || n.hasMissingFont || _needsStrokeOutline(n)); }
 
 function _isolatedExportCopy(n, root) {
   var transform = n.absoluteTransform.map(function (row) { return row.slice(); }), copy = n.clone();
@@ -3334,7 +3337,7 @@ var JOIN = { MITER: 1, ROUND: 2, BEVEL: 3 };
 // Why a multi-region vector did or did not get split, so a black cursor can be diagnosed from
 // the panel instead of guessed at.
 var _vnStats = null;
-function collectShapes(root, organize, rasterFillByNode, outlineOpenStrokes, rasterStrokeByNode) {
+function collectShapes(root, organize, rasterFillByNode, outlineOpenStrokes, rasterStrokeByNode, rasterCandidates) {
   var out = [];
   _vnStats = { multi: 0, net: 0, mismatch: 0, split: 0, same: 0 };
   // A blur is usually set on the GROUP, not on the shapes inside it (Figma renders the group
@@ -3365,26 +3368,40 @@ function collectShapes(root, organize, rasterFillByNode, outlineOpenStrokes, ras
       }
     } catch (egb) {}
     try {
-      if ((n.type !== 'TEXT' || _vectorText(n)) && n.absoluteBoundingBox && (typeof n.fillGeometry !== 'undefined' || n.type === 'ROUNDED_RECTANGLE' || _vectorText(n))) {
-        var geo = _nodeFillGeometry(n, root) || [];
+      var textVector = _vectorText(n);
+      if ((n.type !== 'TEXT' || textVector) && n.absoluteBoundingBox && (textVector || typeof n.fillGeometry !== 'undefined' || n.type === 'ROUNDED_RECTANGLE')) {
+        var geo = textVector && n.hasMissingFont ? [] : (_nodeFillGeometry(n, root) || []);
         var fills = rasterFillByNode && rasterFillByNode[n.id] ? [] : _paints(n.fills, n);
         var strokes = _zeroStroke(n) || (rasterStrokeByNode && rasterStrokeByNode[n.id]) ? [] : _paints(n.strokes, n);
         var strokeAsFill = false;
-        var textVector = _vectorText(n), outlineBase = null;
+        var outlineBase = null;
         // Source fill geometry can contain open contours that still have a sided stroke.
         // AE's Offset Paths strokes both edges of an open contour, so use the source outline.
         // A gradient outline needs to be the main fill to get its preset in live import.
         var sidedOpenStroke = outlineOpenStrokes && strokes.length &&
           (n.strokeAlign === 'INSIDE' || n.strokeAlign === 'OUTSIDE') && _hasOpenContour(geo) &&
           (!fills.length || strokes.every(function (paint) { return paint.kind === 'solid'; }));
-        var outlines = strokes.length ? _outlineExportStroke(n, root, textVector || sidedOpenStroke) : null;
-        if (outlines) strokes = [];
-        if (textVector) {
-          var glyphs = _vectorTextFills(n, root);
-          if (glyphs.length) {
-            outlineBase = glyphs.shift(); geo = outlineBase.geometry; fills = outlineBase.fills;
-            outlines = glyphs.concat(outlines || []);
+        var outlines = null, glyphs = null;
+        try {
+          if (strokes.length) outlines = _outlineExportStroke(n, root, textVector || sidedOpenStroke);
+          if (textVector) {
+            glyphs = _vectorTextFills(n, root);
+            if (n.hasMissingFont && (!glyphs.length || glyphs.some(function (part) {
+              return part.geometry.some(function (path) { return !path.data || !path.data.trim(); });
+            }))) throw new Error('未生成文字轮廓');
           }
+        } catch (outlineError) {
+          if (!textVector || !n.hasMissingFont) throw outlineError;
+          // Both outline helpers operate on isolated copies. Render the intact
+          // export node once, before text, container and PNG collection.
+          _markRaster(n);
+          rasterCandidates.push({node: n});
+          return;
+        }
+        if (outlines) strokes = [];
+        if (glyphs && glyphs.length) {
+          outlineBase = glyphs.shift(); geo = outlineBase.geometry; fills = outlineBase.fills;
+          outlines = glyphs.concat(outlines || []);
         }
         if (outlines) {
           if (!fills.length && outlines.length) {
