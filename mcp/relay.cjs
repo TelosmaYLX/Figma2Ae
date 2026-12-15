@@ -3789,7 +3789,7 @@ function start({ port = 7367, commandTimeout = 6e4, idleTimeout = 6e4 } = {}) {
       return;
     }
     if (req.method === "GET" && req.url === "/health") {
-      reply(res, 200, { service: "f2a-mcp", version: 1, pid: process.pid, sessions: sessions.size });
+      reply(res, 200, { service: "f2a-mcp", version: 1, pid: process.pid, sessions: sessions.size, htmlParts: true });
       return;
     }
     if (req.method === "GET" && req.url === "/sessions") {
@@ -3843,7 +3843,7 @@ function start({ port = 7367, commandTimeout = 6e4, idleTimeout = 6e4 } = {}) {
         if (message.type === "hello") {
           const info = { id: sessionId, name: String(message.name || "Figma"), fileKey: message.fileKey || null, pageId: message.pageId || null, pageName: message.pageName || null };
           sessions.set(sessionId, { socket, info });
-          socket.send(JSON.stringify({ type: "ready", sessionId, aepParts: true }));
+          socket.send(JSON.stringify({ type: "ready", sessionId, aepParts: true, htmlParts: true }));
         } else if (message.type === "result" || message.type === "progress" || message.type === "aep-part") {
           const job = pending.get(message.id);
           if (!job || job.socket !== socket) return;

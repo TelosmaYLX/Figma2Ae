@@ -44884,6 +44884,7 @@ function registerAepTools(server2, send2) {
       const exportNodes = async (selectionIds) => {
         const packet = await send2("f2a_export_html", { textMode, selectionIds }, signal);
         signal.throwIfAborted();
+        if (!packet) throw new Error("MCP \u672A\u6536\u5230 HTML \u5BFC\u51FA\u6570\u636E\uFF0C\u8BF7\u91CD\u542F F2A \u4E2D\u7EE7\u5E76\u91CD\u65B0\u6253\u5F00\u63D2\u4EF6\u3002");
         if (selectionIds?.length === 1 && packet.sourceId !== selectionIds[0])
           throw new Error("\u5BFC\u51FA\u7684\u753B\u677F\u4E0E\u6307\u5B9A\u8282\u70B9\u4E0D\u4E00\u81F4\uFF0C\u8BF7\u66F4\u65B0 F2A \u63D2\u4EF6\u3002");
         return packet;

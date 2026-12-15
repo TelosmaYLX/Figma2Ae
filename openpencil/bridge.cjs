@@ -266,7 +266,7 @@ function startBridge(options = {}) {
   let embeddedAepServer = null;
   let headlessMcpWs = null;
   let headlessMcpRetry = null;
-  let headlessMcpAepParts = true;
+  let headlessMcpAepParts = false, headlessMcpHtmlParts = false;
   let queue = Promise.resolve();
 
   let state = {
@@ -609,6 +609,7 @@ function startBridge(options = {}) {
         try { message = JSON.parse(text); } catch { return; }
         if (message.type === 'ready') {
           headlessMcpAepParts = !!message.aepParts;
+          headlessMcpHtmlParts = !!message.htmlParts;
           return;
         }
         if (message.type !== 'command') return;
@@ -650,7 +651,7 @@ function startBridge(options = {}) {
               packet.aeVersion = params.aeVersion || '26.0';
               packet.duration = params.duration != null ? Number(params.duration) : 10;
               packet.frameRate = params.frameRate != null ? Number(params.frameRate) : 30;
-              if (headlessMcpAepParts) {
+              if (settings.target === 'web' ? headlessMcpHtmlParts : headlessMcpAepParts) {
                 const json = JSON.stringify(packet);
                 for (let offset = 0; offset < json.length; offset += AEP_PART_SIZE) {
                   ws.send(JSON.stringify({ type: 'aep-part', id: message.id, data: json.slice(offset, offset + AEP_PART_SIZE) }));

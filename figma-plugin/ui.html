@@ -313,7 +313,7 @@
   var bridgePending = null;
   var $ = function (id) { return document.getElementById(id); };
   var toolButtons = { 'detach-instances': 'detach', 'convert-groups': 'group-to-frame', 'expand-groups': 'expand', 'delete-hidden': 'delete-hidden', 'mark-blends': 'mark-blends', 'clear-blends': 'clear-blends' };
-  var mcpSocket = null, mcpRetryTimer = null, mcpExecuting = false, mcpAepParts = false;
+  var mcpSocket = null, mcpRetryTimer = null, mcpExecuting = false, mcpAepParts = false, mcpHtmlParts = false;
   var agentAep = null;
   var selectionIds = [], webBatch = null;
   var availableUpdate = null, updatingApp = false, updatePollTimer = null;
@@ -331,6 +331,7 @@
       var message = JSON.parse(event.data);
       if (message.type === 'ready') {
         mcpAepParts = !!message.aepParts;
+        mcpHtmlParts = !!message.htmlParts;
         mcpStatus(true); return;
       }
       if (message.type !== 'command') return;
@@ -709,7 +710,7 @@
       settings.outlineTexts = params.textMode === 'vector';
       settings.rasterTexts = params.textMode === 'png';
     }
-    agentAep = {web:settings.target === 'web', id:message.id, socket:mcpSocket, parts:mcpAepParts, aeVersion:params.aeVersion || $('aep-version').value,
+    agentAep = {web:settings.target === 'web', id:message.id, socket:mcpSocket, parts:settings.target === 'web' ? mcpHtmlParts : mcpAepParts, aeVersion:params.aeVersion || $('aep-version').value,
       duration:params.duration != null ? Number(params.duration) : selectedNumber('aep-duration', 10),
       frameRate:params.frameRate != null ? Number(params.frameRate) : selectedNumber('aep-fps', 30)};
     aepMode = aepBusy = true; aepPacket = imgAsm = null;

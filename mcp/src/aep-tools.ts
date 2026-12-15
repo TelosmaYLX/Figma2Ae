@@ -22,6 +22,7 @@ export function registerAepTools(server: McpServer,
       const exportNodes = async (selectionIds?: string[]) => {
         const packet = await send('f2a_export_html', {textMode, selectionIds}, signal) as {sourceId?: string};
         signal.throwIfAborted();
+        if (!packet) throw new Error('MCP 未收到 HTML 导出数据，请重启 F2A 中继并重新打开插件。');
         if (selectionIds?.length === 1 && packet.sourceId !== selectionIds[0])
           throw new Error('导出的画板与指定节点不一致，请更新 F2A 插件。');
         return packet;

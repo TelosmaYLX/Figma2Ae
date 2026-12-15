@@ -9,10 +9,21 @@ const {mockFigma} = require('./export-options.cjs');
 const {fixtureScene, mockFixturePng} = require('./direct-aep.cjs');
 const {start} = require('../mcp/relay.cjs');
 
-async function check() {
+async function check(htmlParts) {
   const root = await fs.mkdtemp(path.join(require('node:os').tmpdir(), 'f2a-html-'));
   const directory = path.join(root, '动效 #1');
   const relay = start({port: 0});
+  let chunks = 0;
+  relay.sockets.on('connection', socket => {
+    // An AEP-only relay advertises aepParts even though it cannot join HTML chunks.
+    const send = socket.send.bind(socket);
+    socket.send = data => {
+      const msg = JSON.parse(data);
+      if (!htmlParts && msg.type === 'ready') delete msg.htmlParts;
+      send(JSON.stringify(msg));
+    };
+    socket.on('message', data => { if (JSON.parse(data).type === 'aep-part') chunks++; });
+  });
   await once(relay.server, 'listening');
   const port = relay.server.address().port;
   const client = mcpClient(path.resolve(__dirname, '../mcp/server.cjs'), port);
@@ -26,6 +37,7 @@ async function check() {
     assert.equal((await client.tool('export_html', {directory})).isError, true);
     page.selection = [fixture.scene];
     const web = JSON.parse(result(await client.tool('export_html', {directory})));
+    assert.equal(chunks > 0, htmlParts, 'only chunk HTML when the relay advertises htmlParts');
     assert.equal(web.entry, path.join(directory, 'index.html'));
     const html = await fs.readFile(web.entry, 'utf8');
     assert.match(html, /data-fit="width"/);
@@ -66,4 +78,4 @@ async function check() {
     await fs.rm(root, {recursive:true, force:true});
   }
 }
-check().catch(error => {console.error(error); process.exitCode = 1;});
+check(true).then(() => check(false)).catch(error => {console.error(error); process.exitCode = 1;});
