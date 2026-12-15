@@ -668,17 +668,6 @@ const LAYER_CSS = `.f2a-group,
   transform-origin: 50% 50%;
 }
 
-.f2a-motion {
-  position: absolute;
-  pointer-events: none;
-}
-
-#f2a-stage .f2a-motion > [data-layer-name] {
-  left: 0;
-  top: 0;
-  pointer-events: auto;
-}
-
 .f2a-mask-host {
   position: absolute;
   left: 0;
@@ -1877,7 +1866,6 @@ async function prepareBurnSources(sources, sharedCss) {
     function refresh() {
       const source = original.cloneNode(true);
       source.removeAttribute('class');
-      source.id = 'f2a-stage'; // Keep motion-wrapper positioning inside the SVG snapshot.
       const definitions = defs.map(id => xml.serializeToString(document.getElementById(id))).join('');
       const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">` +
         xml.serializeToString(style) + '<defs>' + definitions + '</defs>' +
@@ -2172,7 +2160,6 @@ function buildIndexHtml(model, options = {}) {
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>${escapeHtml(data.name)}</title>
   <link rel="stylesheet" href="style.css">
-  <link rel="stylesheet" href="motion.css">
 </head>
 <body>
   <div class="f2a-viewport">
@@ -2183,8 +2170,6 @@ ${renderedHtml}${refImg}
     </div>
   </div>
   <script src="main.js"></script>
-  <script src="motion.js"></script>
-  <script src="interaction.js"></script>
 </body>
 </html>
 `;
@@ -2204,20 +2189,6 @@ function renderWebBundle(packet, options = {}) {
   };
 }
 
-const userFiles = {
-  'motion.css': '/* 动效样式。再次导出时保留。 */\n',
-  'motion.js': `// 动效。再次导出时保留。
-F2A.ready.then(() => {
-  // F2A.motion('标题')?.animate([{ transform: 'translateY(24px)', opacity: 0 }, { transform: 'none', opacity: 1 }], 400);
-});
-`,
-  'interaction.js': `// 交互。再次导出时保留。
-F2A.ready.then(() => {
-  // F2A.layer('按钮')?.addEventListener('click', () => {});
-});
-`,
-};
-
 async function writeWebBundle(packet, directory, options = {}) {
   const started = performance.now();
   const bundle = renderWebBundle(packet, options);
@@ -2234,11 +2205,6 @@ async function writeWebBundle(packet, directory, options = {}) {
     fs.writeFile(path.join(directory, 'main.js'), bundle.mainJs, 'utf8'),
     fs.writeFile(path.join(directory, 'layers.json'), bundle.layersJson, 'utf8'),
   ];
-  for (const [file, template] of Object.entries(userFiles)) {
-    writes.push(fs.writeFile(path.join(directory, file), template, {flag: 'wx'}).catch(error => {
-      if (error.code !== 'EEXIST') throw error;
-    }));
-  }
   await Promise.all(writes);
   const totalMs = Math.round(performance.now() - started);
   const report = {
@@ -2259,4 +2225,4 @@ async function writeWebBundle(packet, directory, options = {}) {
   };
 }
 
-module.exports = {buildWebModel, renderWebBundle, writeWebBundle, userFiles, escapeHtml, digest};
+module.exports = {buildWebModel, renderWebBundle, writeWebBundle, digest};

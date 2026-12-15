@@ -328,7 +328,8 @@ public static class F2ADialogTopMost {
         if (exportKind == "web") {
             string targetDir = Path.Combine(parent, safeName);
             if (!Directory.Exists(targetDir)) return null;
-            if (PathExists(Path.Combine(targetDir, "index.html")) ||
+            if (PathExists(Path.Combine(targetDir, "pages.json")) ||
+                PathExists(Path.Combine(targetDir, "index.html")) ||
                 PathExists(Path.Combine(targetDir, "style.css")) ||
                 PathExists(Path.Combine(targetDir, "main.js")) ||
                 PathExists(Path.Combine(targetDir, "layers.json")) ||

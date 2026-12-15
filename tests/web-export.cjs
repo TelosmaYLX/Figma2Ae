@@ -476,33 +476,15 @@ async function testBrowserRendering(entryHtml, screenshotPath) {
     const seamPx = img.at(510, 235);
     assert.ok(seamPx[0] > 110 && seamPx[2] > 110, 'backdrop-filter blurs sharp orange/blue seam behind frosted glass: ' + seamPx);
 
-    // Wrapping every layer, including nested groups and clipped artwork, must not move a pixel.
     const api = await evalJs(`(() => {
       const f = window.F2A, btn = f.layer('主按钮'), meta = f.meta(btn);
-      const wrapped = f.motions();
       return {
-        hasStableAccess: f.layer({id: meta.id}) === btn && f.layers({sourceId: meta.sourceId}).includes(btn),
+        stable: f.layer({id: meta.id}) === btn && f.layers({sourceId: meta.sourceId}).includes(btn),
         scoped: f.within('主按钮').layers().length > 0 && f.within('主按钮').layers('圆点').length === 0,
-        independent: wrapped.length === f.layers().length && f.motion(btn) === btn.parentElement &&
-          f.motion(f.motion(btn)) === btn.parentElement && f.meta(f.motion(btn)) === meta,
-        duplicate: f.motions('圆点').length,
-        miss: f.layer('unmatched-layer') === null && f.motion('unmatched-layer') === null
+        staticOnly: !('motion' in f || 'motions' in f || 'resetMotion' in f)
       };
     })()`);
-    assert.deepEqual(api, {hasStableAccess:true, scoped:true, independent:true, duplicate:2, miss:true});
-    const wrapped = await cmd('Page.captureScreenshot', {format: 'png'});
-    assert.ok(wrapped.data === shot.data, 'Adding neutral motion wrappers must preserve every rendered pixel');
-    const moved = await evalJs(`(() => {
-      const f = window.F2A, btn = f.layer('主按钮'), x = btn.getBoundingClientRect().left;
-      const node = f.motion(btn);
-      const animation = node.animate([{transform:'translateX(0px)'}, {transform:'translateX(60px)'}], 1000);
-      animation.pause(); animation.currentTime = 500;
-      const delta = btn.getBoundingClientRect().left - x;
-      f.resetMotion();
-      return [delta, f.layer('主按钮') === btn, btn.getBoundingClientRect().left - x,
-        f.stage.querySelectorAll('.f2a-motion').length, animation.playState];
-    })()`);
-    assert.deepEqual(moved, [30,true,0,0,'idle']);
+    assert.deepEqual(api, {stable:true, scoped:true, staticOnly:true});
 
     // 8. Verify the static runtime API and Inspector HUD in a live browser!
     const staticTest = await evalJs(`(async function(){
@@ -628,7 +610,6 @@ async function testLinearBurn() {
     await withEdgePage(entry, width, height, async (cmd, evalJs) => {
       await evalJs('window.F2A.ready.then(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))))');
       const screenshot = async () => decodePng(Buffer.from((await cmd('Page.captureScreenshot', {format: 'png'})).data, 'base64'));
-      await evalJs('F2A.motions(); new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
       for (const [fit, dpr] of [[1, 1], [0.5, 1], [1, 1.5], [0.75, 1.25]]) {
         await cmd('Emulation.setDeviceMetricsOverride', {width: width * fit, height: height * fit, deviceScaleFactor: dpr, mobile: false});
         await evalJs('window.F2A.updateScale(); new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))');
@@ -743,7 +724,7 @@ async function testServerAndUi(packet) {
     assert.equal(cancelled.cancelled, true);
 
     assert.equal(health.webBatch, true);
-    choices.push(path.join(tempRoot, '画板预览.html'));
+    choices.push(path.join(tempRoot, '画板导出.html'));
     const postBoard = (id, batchId, more) => fetch(base + '/export-web', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({packet: {...packet, sourceId: id}, batch: true, batchId, more}),
@@ -753,7 +734,9 @@ async function testServerAndUi(packet) {
     const last = await (await postBoard('1:3', first.exportId, false)).json();
     assert.equal(last.exportId, first.exportId);
     assert.equal(last.pageCount, 2);
-    assert.equal(last.directory, path.join(tempRoot, '画板预览'));
+    assert.equal(last.entry, last.pages[0].entry);
+    assert.equal(fs.existsSync(path.join(last.directory, 'index.html')), false);
+    assert.equal(last.directory, path.join(tempRoot, '画板导出'));
     assert.equal((await postBoard('1:4', first.exportId, false)).ok, false, 'closed batch cannot be reused');
     assert.equal((await postBoard('1:5', exported.exportId, false)).ok, false, 'single page is not a batch');
 
@@ -1071,20 +1054,12 @@ async function testFidelitySuite() {
             const content = box.querySelector('.f2a-text-content');
             const br = box.getBoundingClientRect(), cr = content.getBoundingClientRect();
             const rotEl = window.F2A.layer('旋转文字').querySelector('.f2a-text');
-            const matrix = getComputedStyle(rotEl).transform;
-            const before = rotEl.getBoundingClientRect();
-            const target = F2A.motion(rotEl);
-            target.style.transform = 'translateY(18px)';
-            target.style.opacity = '0.5';
-            const shifted = rotEl.getBoundingClientRect().top - before.top;
-            const preserved = matrix !== 'none' && getComputedStyle(rotEl).transform === matrix;
-            F2A.resetMotion(target);
             return {
               boxMidY: (br.top + br.bottom) / 2,
               contentMidY: (cr.top + cr.bottom) / 2,
               boxMidX: (br.left + br.right) / 2,
               contentMidX: (cr.left + cr.right) / 2,
-              shifted, preserved,
+              matrix: getComputedStyle(rotEl).transform,
               rotW: parseFloat(getComputedStyle(rotEl).width),
               rotH: parseFloat(getComputedStyle(rotEl).height),
             };
@@ -1094,8 +1069,7 @@ async function testFidelitySuite() {
 
         assert.ok(Math.abs(domCheck.boxMidY - domCheck.contentMidY) < 1.5, 'textAlignVertical CENTER truly centers glyphs vertically: ' + JSON.stringify(domCheck));
         assert.ok(Math.abs(domCheck.boxMidX - domCheck.contentMidX) < 1.5, 'textAlignHorizontal CENTER truly centers glyphs horizontally: ' + JSON.stringify(domCheck));
-        assert.equal(domCheck.preserved, true, 'Independent motion keeps the design rotation');
-        assert.ok(Math.abs(domCheck.shifted - 18) < 0.01, 'Translate happens on the outer axis');
+        assert.notEqual(domCheck.matrix, 'none', 'Keep the design rotation');
         assert.equal(domCheck.rotW, 120, 'Rotated text keeps unrotated width lw=120, not rotated AABB');
         assert.equal(domCheck.rotH, 24, 'Rotated text keeps unrotated height lh=24, not rotated AABB');
 
@@ -1354,7 +1328,7 @@ async function check() {
   const images = collectShipImages(h.messages);
   const packet = {...ship, images};
 
-  // 1. Static export: generated runtime with empty motion and interaction hooks
+  // 1. Static export: static assets and layer queries
   const staticDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'f2a-web-static-'));
   try {
     const staticRes = await exportWeb(packet, staticDir);

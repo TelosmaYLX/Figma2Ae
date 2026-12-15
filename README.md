@@ -9,7 +9,7 @@
 | 交付一个页面，或从设计稿开始做动效 | **导出为 AEP 工程** | 独立工程和配套素材，可指定 AE 2024、2025 或 2026 |
 | 把按钮、标题或组件送到 AE | **发送到 After Effects** | 加入活动合成，或按选区自动新建合成 |
 | 把选区放入 Photoshop 当前文档 | **发送到 Photoshop** | 在图层堆栈顶部插入一个分层组，可一次撤销 |
-| 输出分层 HTML | **导出为 HTML 网页** | 可按画板分别导出，更新时保留手写动效和交互 |
+| 输出分层 HTML | **导出为 HTML 网页** | 按画板独立导出，支持增量更新 |
 
 ## 快速开始
 
@@ -95,40 +95,16 @@ AEP 和 HTML 请分别保存到不同文件夹。再次导出同一工程时，F
 Figma 和 OpenPencil 面板都能独立导出。开发版使用本地服务 `node scripts/aep-server.cjs --workspace`，安装版使用随 F2A 启动的导出服务。
 
 1. 选中画板，勾选 **按画板分别导出**，点击 **导出为 HTML 网页**。整批只选一次保存位置。取消勾选时，选区合并为一个页面。
-2. 打开根目录的 `index.html` 查看画板列表，或直接打开 `pages/<画板目录>/index.html`。每个画板目录都可以单独复制、离线预览。按 `Shift+I` 显示原图对照、差值和图层框工具。
-3. 更新时保持相同的导出模式，选择原工程的 `index.html`。只选一张画板就只更新这一张。画板改名后沿用原目录，未选中的页面继续保留。面板每完成一页就保存该页，中断后可单独补导。
+2. 批量导出的根目录包含 `pages.json` 和各画板文件夹。按清单中的 `entry` 打开对应的 `index.html` 即可离线预览。旧工程沿用原有的 `pages/` 路径。
+3. 更新时保持相同的导出模式，在原保存位置使用相同名称。只选一张画板就只更新这一张。改名后沿用原目录，未选中的画板保持原样。
 
-每页的 **`motion.js`、`interaction.js`、`motion.css`** 只在缺失时创建。动效、点击事件和自定义样式写在这三个文件中。运行顺序为 `main.js` → `motion.js` → `interaction.js`。
+每个画板包含 `index.html`、`style.css`、`main.js`、`layers.json`、`report.json` 和所需素材。`report.json` 记录图层变化和已登记的素材。其他文件由使用者管理，导出时不会自动加载。
 
-F2A 维护每页的 `index.html`、`style.css`、`main.js`、`layers.json` 和已登记的素材。内容相同的文件保持原样。`report.json` 记录本次图层变化和素材清单，多画板根目录的 `pages.json` 记录画板与目录的对应关系。更新前请把旧工程里写在生成文件内的自定义代码移到上述三个文件。
+#### 图层查询
 
-#### 图层和动画
+`F2A.layer(query)` 返回第一个匹配元素，`F2A.layers(query)` 返回全部匹配元素。支持名称、路径、导出 ID、源节点 ID 和 CSS 选择器。用 `F2A.within('分组')` 限定范围，`F2A.meta(element)` 和 `F2A.tree` 可查看图层信息。
 
-在 `layers.json` 找到源节点 `sourceId`。同一节点生成多个元素时，可用 `kind` 区分，或直接使用导出的 `id`。源节点改名、移动或插入其他图层后，按源 ID 的绑定仍有效。没有源 ID 的旧数据按路径和类型匹配。
-
-```js
-// motion.js
-F2A.ready.then(() => {
-  const cards = F2A.within('车辆列表').motions('卡片')
-  cards.forEach((target, i) => {
-    target.animate([
-      { transform: 'translateY(24px)', opacity: 0 },
-      { transform: 'translateY(0)', opacity: 1 }
-    ], { duration: 400, delay: i * 45, easing: 'ease-out', fill: 'backwards' })
-  })
-})
-```
-
-| API | 用途 |
-| --- | --- |
-| `F2A.layer('标题')`、`F2A.layers('标题')` | 获取第一个或所有匹配元素。支持名称、完整路径、源 ID、导出 ID 和 CSS 选择器 |
-| `F2A.layer({sourceId: '1:2', kind: 'text'})` | 精确匹配。可组合 `id`、`sourceId`、`name`、`path`、`kind` 等元数据 |
-| `F2A.meta(element)`、`F2A.tree` | 查看图层信息和完整图层树 |
-| `F2A.within('分组')` | 在分组内部使用同一套查询和动画方法 |
-| `F2A.motion(query)`、`F2A.motions(query)` | 按需创建并复用独立外层，保留原图层的旋转、缩放、斜切和透明度 |
-| `F2A.resetMotion(query)` | 取消外层动画并移除外层。省略参数时清除当前范围内的全部外层 |
-
-浏览器直接打开即可运行。交互绑定在 `F2A.layer(...)` 返回的原元素上，变换和淡入写在 `F2A.motion(...)` 返回的外层上。
+在 `layers.json` 中查找源节点 ID。一个节点对应多个元素时，可用 `F2A.layer({sourceId: '1:2', kind: 'text'})` 精确查询。
 
 #### 命令行
 

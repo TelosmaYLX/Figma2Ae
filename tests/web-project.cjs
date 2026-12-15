@@ -30,9 +30,16 @@ async function check() {
     const manifest = await json(batch.manifest);
     assert.notEqual(page.directory, sibling.directory);
     assert.equal(manifest.pages.length, 2);
-    assert.match(await read(batch.entry), /%23.*&lt;test&gt;/);
+    assert.equal(batch.entry, page.entry);
+    assert.equal(path.dirname(page.directory), out);
+    assert.deepEqual((await fs.readdir(out)).sort(), ['pages.json', ...manifest.pages.map(p => p.folder)].sort());
+    for (const board of manifest.pages) await fs.access(path.join(out, board.entry));
     const html = await read(page.entry);
-    assert.match(html, /style\.css[\s\S]+motion\.css[\s\S]+main\.js[\s\S]+motion\.js[\s\S]+interaction\.js/);
+    assert.match(html, /style\.css[\s\S]+main\.js/);
+    assert.doesNotMatch(html, /motion\.(css|js)|interaction\.js/);
+    assert.deepEqual((await fs.readdir(page.directory)).sort(), ['assets', 'index.html', 'layers.json', 'main.js', 'report.json', 'style.css']);
+    await fs.writeFile(path.join(out, 'index.html'), 'external entry');
+    await fs.writeFile(path.join(out, 'main.js'), 'external code');
     const custom = ['motion.js', 'motion.css', 'interaction.js', 'my-font.woff2'];
     for (const file of custom) await fs.writeFile(path.join(page.directory, file), 'manual ' + file);
     const untouched = await snapshot(sibling.directory);
@@ -70,6 +77,8 @@ async function check() {
     assert.deepEqual(replaced.pages[0].changes.changed.map(l => l.sourceId), [updated.images[0].sourceId]);
     assert.deepEqual(await fs.readFile(path.join(assets, image)), png(32, 32));
 
+    assert.equal(await read(path.join(out, 'index.html')), 'external entry');
+    assert.equal(await read(path.join(out, 'main.js')), 'external code');
     const saved = await snapshot(out);
     for (const bad of [packet, {...second, svg: ''}, {...second, sourceId: null}]) {
       await assert.rejects(exportWebBatch([packet, bad], out, {update: true}));
@@ -78,6 +87,18 @@ async function check() {
     await assert.rejects(exportWebBatch([packet], out), /增量更新/);
     await assert.rejects(exportWeb(packet, out, {update: true}));
     assert.deepEqual(await snapshot(out), saved);
+
+    const legacy = path.join(root, 'legacy');
+    const legacyPage = await exportWebBatch([packet], legacy);
+    const old = await json(legacyPage.manifest);
+    const oldFolder = old.pages[0].folder;
+    await fs.mkdir(path.join(legacy, 'pages'));
+    await fs.rename(path.join(legacy, oldFolder), path.join(legacy, 'pages', oldFolder));
+    old.pages[0].entry = 'pages/' + old.pages[0].entry;
+    await fs.writeFile(legacyPage.manifest, JSON.stringify(old));
+    const legacyUpdate = await exportWebBatch([updated], legacy, {update:true});
+    assert.equal(legacyUpdate.entry, path.join(legacy, old.pages[0].entry));
+    await fs.access(legacyUpdate.entry);
 
     const collision = path.join(root, 'other');
     await fs.mkdir(collision);

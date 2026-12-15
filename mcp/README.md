@@ -56,7 +56,7 @@ Windows 分发包使用本机的 Node.js 20+，MCP 依赖已打包。
 
 `fit` 默认按宽度缩放，传 `"fit"` 可显示完整画板。文字模式支持 `editable`、`vector` 和 `png`。返回的 `entry` 可离线打开。批量模式下 `manifest` 指向完整画板清单，`pages` 返回本次导出的页面，各自包含 `entry`、`layers` 和 `changes`。
 
-手写代码保存在每页的 `motion.js`、`interaction.js`、`motion.css`。按 [图层 API](../README.md#图层和动画) 用 `F2A.layer` 绑定事件、`F2A.motion` 操作动画外层。
+批量导出时，顶层 `entry` 指向本次返回的第一张画板。各画板可独立预览，根目录只生成清单。详见[图层查询](../README.md#图层查询)。
 
 ## 从 Figma 选区制作和导出动画
 

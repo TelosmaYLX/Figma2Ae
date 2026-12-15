@@ -3,8 +3,6 @@
 // Embedded in main.js. Keep this function self-contained for offline file:// previews.
 function layerApi(stage, tree) {
   const byId = new Map();
-  const wrappers = new WeakMap();
-  const originals = new WeakMap();
   function index(items) {
     for (const item of items) {
       byId.set(item.id, item);
@@ -17,8 +15,7 @@ function layerApi(stage, tree) {
     function layers(query) {
       if (!root) return [];
       if (query instanceof Element) {
-        const el = originals.get(query) || query;
-        return root.contains(el) ? [el] : [];
+        return root.contains(query) ? [query] : [];
       }
       if (Array.isArray(query) || query instanceof NodeList) {
         return [...new Set(Array.from(query).flatMap(layers))];
@@ -51,47 +48,10 @@ function layerApi(stage, tree) {
 
     function layer(query) { return layers(query)[0] || null; }
     function meta(query) { return byId.get(layer(query)?.id) || null; }
-    function wrap(elements) {
-      const pending = [];
-      const targets = [];
-      for (const el of elements) {
-        if (!el || !byId.has(el.id)) continue;
-        if (!wrappers.has(el)) {
-          // Read all untransformed local boxes before changing layout. Viewport
-          // rects would bake in the stage scale, rotation and moving ancestors.
-          const box = getComputedStyle(el);
-          const node = document.createElement('div');
-          node.className = 'f2a-motion';
-          node.dataset.motionFor = el.id;
-          for (const key of ['left', 'top', 'width', 'height']) node.style[key] = box[key];
-          wrappers.set(el, node);
-          originals.set(node, el);
-          pending.push([el, node]);
-        }
-        targets.push(wrappers.get(el));
-      }
-      for (const [el, node] of pending) {
-        el.before(node);
-        node.appendChild(el);
-      }
-      return targets;
-    }
-    function resetMotion(query) {
-      for (const el of layers(query)) {
-        const node = wrappers.get(el);
-        if (!node) continue;
-        for (const animation of node.getAnimations()) animation.cancel();
-        node.replaceWith(el);
-        originals.delete(node);
-        wrappers.delete(el);
-      }
-    }
     return {
-      layer, layers, meta, resetMotion,
+      layer, layers, meta,
       minimalLayers: () => layers({singleLayer: true}),
       within: query => scope(layer(query)),
-      motion: query => wrap([layer(query)])[0] || null,
-      motions: query => wrap(layers(query)),
     };
   }
   return scope(stage);

@@ -35,7 +35,7 @@ async function resolveOutput(kind, destination) {
 async function previousBundle(directory, web, entry) {
   const files = await fs.readdir(directory);
   const projects = files.filter(f => /\.aep$/i.test(f)).map(f => f.toLowerCase());
-  const conflict = web ? projects.length : files.some(f => /^index\.html$/i.test(f));
+  const conflict = web ? projects.length : files.some(f => /^(?:index\.html|pages\.json)$/i.test(f));
   if (conflict) throw new Error('文件夹内已有' + (web ? ' AEP 工程' : ' HTML 页面') + '，请换个名称。');
   const report = path.join(directory, 'report.json');
   const prev = await stat(report) ? JSON.parse(await fs.readFile(report, 'utf8')) : null;
@@ -60,7 +60,7 @@ async function recordAssets(directory, assetDir, entry) {
   return bundleAssets;
 }
 
-// Use the same exclusive lock and rollback for a bundle and a multi-page index.
+// Use the same exclusive lock and rollback for a bundle and an artboard manifest.
 async function withStage(directory, signal, incremental, operation, parent) {
   const created = await fs.mkdir(directory, {recursive: true});
   const stage = path.join(directory, '.f2a-publish');
@@ -117,7 +117,7 @@ async function withStage(directory, signal, incremental, operation, parent) {
     throw error;
   }
   if (parent) {
-    // Hold the page lock and backups until its parent index has committed too.
+    // Hold the page lock and backups until its parent manifest has committed too.
     parent.undo.push(rollback);
     parent.complete.push(discard);
   } else {
@@ -132,6 +132,7 @@ async function installBundle(source, directory, entry, web, options) {
   const assetPath = path.join(directory, assetDir);
   return withStage(directory, options.signal, web, async ({incoming, replace, undo}) => {
     const previous = await previousBundle(directory, web, entry);
+    if (web && await stat(path.join(directory, 'pages.json'))) throw new Error('请按画板分别导出到此文件夹。');
     if (web && options.createOnly && (previous || await stat(assetPath) || await stat(path.join(directory, entry))))
       throw new Error('输出文件夹已有导出文件，请选择新的文件夹或启用增量更新。');
     const assetStat = await stat(assetPath);
@@ -179,7 +180,7 @@ async function exportNewBundle(kind, packet, write, directory, options) {
   await fs.mkdir(lock);
   try {
     const names = await fs.readdir(directory);
-    const existing = names.find(name => /^(?:assets|report\.json|index\.html)$|\.aep$/i.test(name) || files.includes(name.toLowerCase()));
+    const existing = names.find(name => /^(?:assets|report\.json|pages\.json|index\.html)$|\.aep$/i.test(name) || files.includes(name.toLowerCase()));
     if (existing) throw new Error('输出文件夹已有 ' + existing + '，请选择新的文件夹');
     try {
       const result = await write(packet, directory, options);

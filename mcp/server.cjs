@@ -44869,7 +44869,7 @@ var import_node_fs2 = require("node:fs");
 var import_node_path7 = __toESM(require("node:path"));
 function registerAepTools(server2, send2) {
   server2.registerTool("export_html", {
-    description: "Export Figma or OpenPencil layers to standalone HTML. Use batch for independent pages and update to refresh generated files while preserving motion.js, interaction.js and motion.css. Returns index.html and layer metadata.",
+    description: "Export Figma or OpenPencil layers as static HTML. Use batch for separate artboards with a pages.json manifest and update for incremental export. Returns a page preview path and layer metadata.",
     inputSchema: {
       directory: external_exports.string().refine((p) => import_node_path7.default.isAbsolute(p), "Supply an absolute output directory.").describe("Absolute output directory. Existing bundles require update=true."),
       batch: external_exports.boolean().default(false).describe("Export each selected board to its own page with a shared preview index."),

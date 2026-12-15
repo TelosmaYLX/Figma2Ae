@@ -38,6 +38,7 @@ async function check() {
     assert.match(await fs.readFile(fit.entry, 'utf8'), /data-fit="fit"/);
     assert.equal(page.selection[0], fixture.scene);
     const motion = path.join(directory, 'motion.js');
+    await assert.rejects(fs.access(motion), {code:'ENOENT'});
     await fs.writeFile(motion, 'window.keep = 1;');
     const refreshed = JSON.parse(result(await client.tool('export_html', {directory, update:true})));
     assert.deepEqual(refreshed.changes.changed, []);

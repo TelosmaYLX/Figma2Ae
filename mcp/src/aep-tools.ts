@@ -6,7 +6,7 @@ import { z } from 'zod';
 export function registerAepTools(server: McpServer,
   send: (command: string, params: object, signal: AbortSignal) => Promise<unknown>) {
   server.registerTool('export_html', {
-    description: 'Export Figma or OpenPencil layers to standalone HTML. Use batch for independent pages and update to refresh generated files while preserving motion.js, interaction.js and motion.css. Returns index.html and layer metadata.',
+    description: 'Export Figma or OpenPencil layers as static HTML. Use batch for separate artboards with a pages.json manifest and update for incremental export. Returns a page preview path and layer metadata.',
     inputSchema: {
       directory: z.string().refine(p => path.isAbsolute(p), 'Supply an absolute output directory.')
         .describe('Absolute output directory. Existing bundles require update=true.'),
