@@ -43,7 +43,7 @@ async function check() {
     assert.equal('hash' in (await json(page.layers)).layers[0], false);
     const saved = await snapshot(out);
     await assert.rejects(exportWebBatch([packet], out), /文件夹/);
-    await assert.rejects(exportWeb(packet, out), /画板/);
+    await assert.rejects(exportWeb(packet, out), /各画框独立导出html/);
     assert.deepEqual(await snapshot(out), saved);
     const fresh = path.join(root, 'fresh');
     for (const bad of [packet, {...second, svg: ''}, {...second, sourceId: null}]) {

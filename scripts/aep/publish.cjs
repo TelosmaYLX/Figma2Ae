@@ -132,7 +132,7 @@ async function installBundle(source, directory, entry, web, options) {
   const assetPath = path.join(directory, assetDir);
   return withStage(directory, options.signal, async ({incoming, replace, undo}) => {
     const previous = await previousBundle(directory, web, entry);
-    if (web && await stat(path.join(directory, 'pages.json'))) throw new Error('请按画板分别导出到此文件夹。');
+    if (web && await stat(path.join(directory, 'pages.json'))) throw new Error('请勾选「各画框独立导出html」后再导出到此文件夹。');
     if (web && options.createOnly && (previous || await stat(assetPath) || await stat(path.join(directory, entry))))
       throw new Error('输出文件夹已有导出文件，请选择新的文件夹。');
     const assetStat = await stat(assetPath);

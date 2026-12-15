@@ -205,7 +205,7 @@
     <button id="send-photoshop" class="format-action ps-action" title="将图层放入 Photoshop 当前文档" disabled>发送到 Photoshop</button>
     <button id="export-psd" class="format-action ps-action" disabled>导出为 PSD</button>
     <button id="export-web" class="format-action" disabled>导出为 HTML 网页</button>
-    <label class="option option-spaced" title="每个选中项单独生成一页。"><input type="checkbox" id="web-batch"> 按画板分别导出</label>
+    <label class="option option-spaced" title="每个选中项单独生成一页。"><input type="checkbox" id="web-batch"> 各画框独立导出html</label>
   </div>
   <div id="msg" class="msg"></div>
   <div class="result-actions">
@@ -778,7 +778,7 @@
     }).then(function (info) {
       if (info.service !== 'f2a-aep' || info.version !== 3) throw new Error('AEP 导出服务版本不匹配，请重启服务。');
       if (format === 'web') {
-        if (webBatch && !info.webBatch) throw new Error('分画板导出需要更新并重启本地导出服务。');
+        if (webBatch && !info.webBatch) throw new Error('独立导出画框需要更新并重启本地导出服务。');
         if (!info.webExport) throw new Error('导出 HTML 网页需要更新并重启本地导出服务' + (workspacePlugin ? '，或运行 node scripts/aep-server.cjs --workspace。' : '。'));
         return;
       }
