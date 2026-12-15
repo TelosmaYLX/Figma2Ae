@@ -44,16 +44,15 @@ async function openWebPreview(entryFile) {
 
 if (require.main === module) {
   const [input, output, ...flags] = process.argv.slice(2);
-  if (!input || !output) {
-    console.error('Usage: node scripts/export-web.cjs packet.json output-directory [--batch] [--update]');
+  if (!input || !output || flags.some(flag => flag !== '--batch')) {
+    console.error('Usage: node scripts/export-web.cjs packet.json output-directory [--batch]');
     process.exitCode = 1;
   } else {
     fs.readFile(path.resolve(input), 'utf8')
       .then(source => {
         const data = JSON.parse(source);
-        const options = {update: flags.includes('--update')};
-        return flags.includes('--batch') ? exportWebBatch(Array.isArray(data) ? data : [data], output, options)
-          : exportWeb(data, output, options);
+        return flags.includes('--batch') ? exportWebBatch(Array.isArray(data) ? data : [data], output)
+          : exportWeb(data, output);
       })
       .then(result => console.log(JSON.stringify(result, null, 2)))
       .catch(error => { console.error(error.message); process.exitCode = 1; });

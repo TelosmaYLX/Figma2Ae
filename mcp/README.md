@@ -48,13 +48,9 @@ Windows 分发包使用本机的 Node.js 20+，MCP 依赖已打包。
 {"directory":"D:/Motion/车辆站","batch":true,"fit":"width","textMode":"editable"}
 ```
 
-再次导出时加 `update`。用 `nodeIds` 指定本次要更新的画板，省略时使用当前选区。
+使用 `nodeIds` 指定画板，省略时使用当前选区。请为每次导出指定新目录。
 
-```json
-{"directory":"D:/Motion/车辆站","batch":true,"update":true,"nodeIds":["171:1287"]}
-```
-
-`fit` 默认按宽度缩放，传 `"fit"` 可显示完整画板。文字模式支持 `editable`、`vector` 和 `png`。返回的 `entry` 可离线打开。批量模式下 `manifest` 指向完整画板清单，`pages` 返回本次导出的页面，各自包含 `entry`、`layers` 和 `changes`。
+`fit` 默认按宽度缩放，传 `"fit"` 可显示完整画板。文字模式支持 `editable`、`vector` 和 `png`。返回的 `entry` 可离线打开。批量模式下 `manifest` 指向完整画板清单，`pages` 返回本次导出的页面，各自包含 `entry` 和 `layers`。
 
 批量导出时，顶层 `entry` 指向本次返回的第一张画板。各画板可独立预览，根目录只生成清单。详见[图层查询](../README.md#图层查询)。
 

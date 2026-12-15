@@ -249,13 +249,15 @@ function start(options = {}) {
           // A continuation can only write to the directory picked for this batch.
           const session = body.batchId && exports.get(body.batchId);
           if (body.batchId && !session?.batch) throw new Error('画板导出已结束，请重新导出。');
+          const batchPages = session ? session.batch : [];
           const prepared = session
-            ? await exportWebBatch([body.packet], session.directory, {...options, update: true, allowWarnings: false})
-            : await (body.batch ? publishWebPage : publishWeb)(body.packet, choose, options);
+            ? await exportWebBatch([body.packet], session.directory, {...options, batchPages})
+            : body.batch ? await publishWebPage(body.packet, choose, {...options, batchPages})
+              : await publishWeb(body.packet, choose, options);
           if (prepared.cancelled) return prepared;
           const exportId = body.batchId || randomUUID();
           exports.set(exportId, {directory: prepared.directory, file: prepared.entry, entry: prepared.entry,
-            batch: !!body.batch && !!body.more, aeVersion: null});
+            batch: body.batch && body.more ? batchPages : null, aeVersion: null});
           return {...prepared, exportId};
         });
         res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});

@@ -39,11 +39,7 @@ async function check() {
     assert.equal(page.selection[0], fixture.scene);
     const motion = path.join(directory, 'motion.js');
     await assert.rejects(fs.access(motion), {code:'ENOENT'});
-    await fs.writeFile(motion, 'window.keep = 1;');
-    const refreshed = JSON.parse(result(await client.tool('export_html', {directory, update:true})));
-    assert.deepEqual(refreshed.changes.changed, []);
-    assert.deepEqual(refreshed.changes.added, []);
-    assert.equal(await fs.readFile(motion,'utf8'), 'window.keep = 1;');
+    assert.equal('changes' in web, false);
 
     const second = fixtureScene();
     mockFigma(second);
@@ -57,14 +53,11 @@ async function check() {
     assert.deepEqual(batch.pages.map(p => p.sourceId), [fixture.scene.id, second.id]);
     assert.notEqual(batch.pages[0].directory, batch.pages[1].directory);
     assert.equal((await client.tool('export_html', {directory:project, batch:true})).isError,true);
-    second.name = '另一张画板';
-    const partial = JSON.parse(result(await client.tool('export_html', {directory:project, batch:true, update:true, nodeIds:[second.id]})));
-    assert.equal(partial.pageCount, 2);
-    assert.equal(partial.pages.length, 1);
-    assert.equal(partial.pages[0].entry, batch.pages[1].entry);
-    assert.equal(partial.pages[0].name, second.name);
+    const single = JSON.parse(result(await client.tool('export_html', {directory:path.join(root,'single'), batch:true, nodeIds:[second.id]})));
+    assert.equal(single.pageCount, 1);
+    assert.equal(single.pages[0].sourceId, second.id);
     assert.deepEqual(page.selection.map(n => n.id), [fixture.scene.id, second.id]);
-    console.log('PASS: MCP HTML, overwrite protection, stable layers, batch selection, targeted update and motion preservation');
+    console.log('PASS: MCP HTML, overwrite protection, stable layers, batch selection, explicit board selection');
   } finally {
     if (plugin) await plugin.close();
     await client.close();

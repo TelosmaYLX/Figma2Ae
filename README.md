@@ -9,7 +9,7 @@
 | 交付一个页面，或从设计稿开始做动效 | **导出为 AEP 工程** | 独立工程和配套素材，可指定 AE 2024、2025 或 2026 |
 | 把按钮、标题或组件送到 AE | **发送到 After Effects** | 加入活动合成，或按选区自动新建合成 |
 | 把选区放入 Photoshop 当前文档 | **发送到 Photoshop** | 在图层堆栈顶部插入一个分层组，可一次撤销 |
-| 输出分层 HTML | **导出为 HTML 网页** | 按画板独立导出，支持增量更新 |
+| 输出分层 HTML | **导出为 HTML 网页** | 按画板独立导出静态页面 |
 
 ## 快速开始
 
@@ -95,10 +95,10 @@ AEP 和 HTML 请分别保存到不同文件夹。再次导出同一工程时，F
 Figma 和 OpenPencil 面板都能独立导出。开发版使用本地服务 `node scripts/aep-server.cjs --workspace`，安装版使用随 F2A 启动的导出服务。
 
 1. 选中画板，勾选 **按画板分别导出**，点击 **导出为 HTML 网页**。整批只选一次保存位置。取消勾选时，选区合并为一个页面。
-2. 批量导出的根目录包含 `pages.json` 和各画板文件夹。按清单中的 `entry` 打开对应的 `index.html` 即可离线预览。旧工程沿用原有的 `pages/` 路径。
-3. 更新时保持相同的导出模式，在原保存位置使用相同名称。只选一张画板就只更新这一张。改名后沿用原目录，未选中的画板保持原样。
+2. 批量导出的根目录包含 `pages.json` 和各画板文件夹。按清单中的 `entry` 打开对应的 `index.html` 即可离线预览。
+3. 每次完整导出当前选区，画板清单仅记录本次导出的页面。
 
-每个画板包含 `index.html`、`style.css`、`main.js`、`layers.json`、`report.json` 和所需素材。`report.json` 记录图层变化和已登记的素材。其他文件由使用者管理，导出时不会自动加载。
+每个画板包含 `index.html`、`style.css`、`main.js`、`layers.json`、`report.json` 和所需素材。`report.json` 记录导出统计和素材清单。其他文件由使用者管理，导出时不会自动加载。
 
 #### 图层查询
 
@@ -110,12 +110,12 @@ Figma 和 OpenPencil 面板都能独立导出。开发版使用本地服务 `nod
 
 ```powershell
 node scripts/openpencil-export.cjs --format web --batch -o ./out-web
-node scripts/openpencil-export.cjs --format web --batch --update --node 1:1549 -o ./out-web
+node scripts/openpencil-export.cjs --format web --batch --node 1:1549 -o ./out-selected
 node scripts/export-web.cjs packet.json ./out-single
-node scripts/export-web.cjs packets.json ./out-pages --batch --update
+node scripts/export-web.cjs packets.json ./out-pages --batch
 ```
 
-`packets.json` 可以是含 `sourceId` 的单个画板数据包或数组。命令行和 [MCP](mcp/README.md#从选区导出-html) 默认保护已有目录，增量更新需显式开启。
+`packets.json` 可以是含 `sourceId` 的单个画板数据包或数组。命令行和 [MCP](mcp/README.md#从选区导出-html) 请指定新的导出目录。
 
 ### 把图层送入当前合成
 

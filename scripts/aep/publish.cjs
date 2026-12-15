@@ -13,7 +13,7 @@ async function stat(file) {
 }
 
 function isAsset(name) {
-  return typeof name === 'string' && /^(?:\d{4,}|reference|img-[a-f0-9]{20}(?:-\d+)?)\.(?:png|jpe?g|gif|webp)$/.test(name);
+  return typeof name === 'string' && /^(?:\d{4,}|reference)\.(?:png|jpe?g|gif|webp)$/.test(name);
 }
 
 async function assetNames(folder) {
@@ -47,8 +47,10 @@ async function previousBundle(directory, web, entry) {
   if (!(web ? prev?.entry === 'index.html' : prev?.format === 'aep')) {
     throw new Error('文件夹内已有其他导出报告，请换个名称。');
   }
-  // Older reports have no manifest. Only overwrite matching assets, never guess which are stale.
-  if (!Array.isArray(prev.bundleAssets)) return {legacy: true};
+  if (!Array.isArray(prev.bundleAssets)) {
+    if (web) throw new Error('HTML 素材清单无效，请换个文件夹。');
+    return {legacy: true};
+  }
   return {assets: new Set(prev.bundleAssets.filter(isAsset))};
 }
 
@@ -61,7 +63,7 @@ async function recordAssets(directory, assetDir, entry) {
 }
 
 // Use the same exclusive lock and rollback for a bundle and an artboard manifest.
-async function withStage(directory, signal, incremental, operation, parent) {
+async function withStage(directory, signal, operation, parent) {
   const created = await fs.mkdir(directory, {recursive: true});
   const stage = path.join(directory, '.f2a-publish');
   const incoming = path.join(stage, 'new');
@@ -99,8 +101,6 @@ async function withStage(directory, signal, incremental, operation, parent) {
           undo.push(() => fs.rename(backup, file));
           return true;
         }
-        if (incremental && old.size === (await fs.stat(path.join(incoming, from))).size &&
-            (await fs.readFile(file)).equals(await fs.readFile(path.join(incoming, from)))) return false;
         // Keep the original in place until its replacement succeeds, especially for a locked AEP.
         await fs.copyFile(file, backup);
       }
@@ -130,11 +130,11 @@ async function withStage(directory, signal, incremental, operation, parent) {
 async function installBundle(source, directory, entry, web, options) {
   const assetDir = web ? 'assets' : 'Assets';
   const assetPath = path.join(directory, assetDir);
-  return withStage(directory, options.signal, web, async ({incoming, replace, undo}) => {
+  return withStage(directory, options.signal, async ({incoming, replace, undo}) => {
     const previous = await previousBundle(directory, web, entry);
     if (web && await stat(path.join(directory, 'pages.json'))) throw new Error('请按画板分别导出到此文件夹。');
     if (web && options.createOnly && (previous || await stat(assetPath) || await stat(path.join(directory, entry))))
-      throw new Error('输出文件夹已有导出文件，请选择新的文件夹或启用增量更新。');
+      throw new Error('输出文件夹已有导出文件，请选择新的文件夹。');
     const assetStat = await stat(assetPath);
     if (assetStat && !assetStat.isDirectory()) throw new Error('素材目录不可用，请换个文件夹。');
     try { await fs.rename(source, incoming); }
@@ -154,10 +154,7 @@ async function installBundle(source, directory, entry, web, options) {
       const file = path.join(assetDir, name);
       await replace(file, file, !!(previous?.legacy || previous?.assets?.has(name)));
     }
-    let changes;
-    if (web) {
-      changes = await options.installWeb({directory, incoming, previous, replace});
-    }
+    if (web) for (const file of ['style.css', 'main.js', 'layers.json']) await replace(file, file, !!previous);
     await replace('report.json', 'report.json');
     try { await replace(entry, web ? 'index.html' : 'project.aep', !web || !!previous); }
     catch (error) {
@@ -165,7 +162,6 @@ async function installBundle(source, directory, entry, web, options) {
         throw new Error('无法覆盖已有的 ' + entry + '，请先在 After Effects 中关闭该工程。', {cause: error});
       throw error;
     }
-    return changes;
   }, options.parentStage);
 }
 
@@ -209,8 +205,8 @@ async function publishBundle(kind, packet, write, destinationFor, options) {
     options.signal?.throwIfAborted();
     const {directory, entry} = kind === 'web' && options.exactDirectory
       ? {directory: path.resolve(destination), entry: 'index.html'} : await resolveOutput(kind, destination);
-    const changes = await installBundle(temporary, directory, entry, kind === 'web', options);
-    return {...prepared, ...(changes && {changes}), directory, [kind === 'web' ? 'entry' : 'project']: path.join(directory, entry)};
+    await installBundle(temporary, directory, entry, kind === 'web', options);
+    return {...prepared, directory, [kind === 'web' ? 'entry' : 'project']: path.join(directory, entry)};
   } finally {
     await fs.rm(temporary, {recursive: true, force: true});
   }

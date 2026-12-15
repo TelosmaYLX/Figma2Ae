@@ -44869,17 +44869,16 @@ var import_node_fs2 = require("node:fs");
 var import_node_path7 = __toESM(require("node:path"));
 function registerAepTools(server2, send2) {
   server2.registerTool("export_html", {
-    description: "Export Figma or OpenPencil layers as static HTML. Use batch for separate artboards with a pages.json manifest and update for incremental export. Returns a page preview path and layer metadata.",
+    description: "Export Figma or OpenPencil layers as static HTML. Use batch for separate artboards with a pages.json manifest. Returns a page preview path and layer metadata.",
     inputSchema: {
-      directory: external_exports.string().refine((p) => import_node_path7.default.isAbsolute(p), "Supply an absolute output directory.").describe("Absolute output directory. Existing bundles require update=true."),
-      batch: external_exports.boolean().default(false).describe("Export each selected board to its own page with a shared preview index."),
-      update: external_exports.boolean().default(false).describe("Update the selected F2A pages in place. Unselected pages stay intact."),
+      directory: external_exports.string().refine((p) => import_node_path7.default.isAbsolute(p), "Supply an absolute output directory.").describe("Absolute output directory. Choose a new directory."),
+      batch: external_exports.boolean().default(false).describe("Export each selected board to its own page with a pages.json manifest."),
       nodeIds: external_exports.array(external_exports.string().min(1)).min(1).optional().describe("Use these nodes instead of the current selection."),
       textMode: external_exports.enum(["editable", "vector", "png"]).default("editable"),
       fit: external_exports.enum(["width", "fit"]).default("width").describe("Scale to viewport width for scrolling pages, or fit the whole design.")
     },
-    annotations: { destructiveHint: true, readOnlyHint: false }
-  }, async ({ directory, textMode, fit, batch, update, nodeIds: nodeIds2 }, { signal }) => {
+    annotations: { destructiveHint: false, readOnlyHint: false }
+  }, async ({ directory, textMode, fit, batch, nodeIds: nodeIds2 }, { signal }) => {
     try {
       const { exportWeb, exportWebBatch } = require(import_node_path7.default.join(__dirname, "..", "scripts", "export-web.cjs"));
       const exportNodes = async (selectionIds) => {
@@ -44895,10 +44894,10 @@ function registerAepTools(server2, send2) {
         async function* packets() {
           for (const id of ids) yield await exportNodes([id]);
         }
-        const result3 = await exportWebBatch(packets(), directory, { fit, update, signal });
+        const result3 = await exportWebBatch(packets(), directory, { fit, signal });
         return { content: [{ type: "text", text: JSON.stringify(result3) }] };
       }
-      const result2 = await exportWeb(await exportNodes(nodeIds2), directory, { fit, update, signal });
+      const result2 = await exportWeb(await exportNodes(nodeIds2), directory, { fit, signal });
       return { content: [{ type: "text", text: JSON.stringify({ ...result2, layers: import_node_path7.default.join(directory, "layers.json") }) }] };
     } catch (error62) {
       const failure2 = error62;
@@ -45446,7 +45445,7 @@ console.log = console.info = console.debug = (...args) => console.error(...args)
 var instructions = [
   "For Figma tools, open F2A in Figma. A single open document connects automatically.",
   "Use get_f2a_status and join_channel to choose among multiple Figma documents.",
-  "Use export_html with an absolute directory, batch for independent artboards, and update to refresh existing F2A pages.",
+  "Use export_html with an absolute directory and batch for independent artboards.",
   "To animate the Figma selection, export_aep to an absolute .aep destination, then pass its returned project path to ae_open_project.",
   "For After Effects, start with ae_status to check the current project and choose the intended instance.",
   "Use the compositionId from export_aep with ae_get_comp_info. For a precomp layer, inspect its source.id the same way. Use the main compositionId for preview and render.",

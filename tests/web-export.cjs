@@ -740,6 +740,12 @@ async function testServerAndUi(packet) {
     assert.equal((await postBoard('1:4', first.exportId, false)).ok, false, 'closed batch cannot be reused');
     assert.equal((await postBoard('1:5', exported.exportId, false)).ok, false, 'single page is not a batch');
 
+    choices.push(path.join(tempRoot, '画板导出.html'));
+    const fresh = await (await postBoard('1:3', null, false)).json();
+    assert.equal(fresh.pageCount, 1);
+    const manifest = JSON.parse(await fsp.readFile(fresh.manifest, 'utf8'));
+    assert.deepEqual(manifest.pages.map(p => p.sourceId), ['1:3'], 'a new export never merges a previous selection');
+
     // Exercise actual figma-plugin/ui.html #export-web + #open-web-preview flow
     const html = fs.readFileSync(path.join(root, 'figma-plugin/ui.html'), 'utf8');
     const runUi = async (hasWebExport, separate = false) => {

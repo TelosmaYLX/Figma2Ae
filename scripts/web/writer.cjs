@@ -717,13 +717,6 @@ function digest(value) {
   return createHash('sha256').update(value).digest('hex').slice(0, 20);
 }
 
-// Ignore temporary clone IDs and packet indexes. Parent and stacking order are
-// compared separately from artwork so adding a sibling doesn't dirty every layer.
-function artwork(item) {
-  const {id, path, maskId, maskSource, srcIndex, z, data, ...fields} = item;
-  return {...fields, data: data ? digest(data) : undefined};
-}
-
 function buildWebModel(packet) {
   const data = normalize(packet);
   const warnings = [];
@@ -804,8 +797,7 @@ function buildWebModel(packet) {
     const dims = imageDimensions(bytes, ext);
     const natW = (dims && dims.width) || im.natW || im.cw || im.w || 1;
     const natH = (dims && dims.height) || im.natH || im.ch || im.h || 1;
-    // Older packets without a board identity keep their original numeric asset paths.
-    const stem = im.reference ? 'reference' : packet.sourceId && im.sourceId ? stableId('img', im) : String(index).padStart(4, '0');
+    const stem = im.reference ? 'reference' : String(index).padStart(4, '0');
     const file = `assets/${stem}.${ext}`;
     assets.push({file, bytes});
     const record = {file, ext, bytes, base64: raw, natW, natH, item: im};
@@ -1630,9 +1622,6 @@ function buildWebModel(packet) {
       }
       htmlParts.push(entry.item.blend === 'LINEAR_BURN'
         ? renderLinearBurn(entry.item, ctx, result, cssStart, defsStart, indent) : result.html);
-      const mask = entry.item.maskId;
-      const maskItems = imageMaskDefs.has(mask) ? [imageMaskDefs.get(mask).image] : maskDefs.get(mask);
-      result.meta.hash = digest(JSON.stringify([artwork(entry.item), maskItems?.map(artwork)]));
       childMetas.push(result.meta);
     }
     return {html: htmlParts.join('\n'), metas: childMetas};

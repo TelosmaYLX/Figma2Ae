@@ -67,9 +67,16 @@ async function check() {
       await publish(packet, () => entry, {tempRoot: root});
       assert.equal((await fs.readdir(assets)).length, 4, 'in-place overwrite restores both generated assets');
       const report = path.join(base, 'report.json');
+      if (web) {
+        const data = JSON.parse(await fs.readFile(report, 'utf8'));
+        delete data.bundleAssets;
+        await fs.writeFile(report, JSON.stringify(data));
+        await assert.rejects(publish(partial, () => entry), /素材清单/);
+        continue;
+      }
       const legacy = JSON.parse(await fs.readFile(report, 'utf8'));
       delete legacy.bundleAssets;
-      if (!web) delete legacy.entry;
+      delete legacy.entry;
       await fs.writeFile(report, JSON.stringify(legacy));
       await publish(partial, () => entry, {tempRoot: root});
       assert.equal((await fs.readdir(assets)).length, 4, 'legacy exports retain unlisted assets');

@@ -6,18 +6,17 @@ import { z } from 'zod';
 export function registerAepTools(server: McpServer,
   send: (command: string, params: object, signal: AbortSignal) => Promise<unknown>) {
   server.registerTool('export_html', {
-    description: 'Export Figma or OpenPencil layers as static HTML. Use batch for separate artboards with a pages.json manifest and update for incremental export. Returns a page preview path and layer metadata.',
+    description: 'Export Figma or OpenPencil layers as static HTML. Use batch for separate artboards with a pages.json manifest. Returns a page preview path and layer metadata.',
     inputSchema: {
       directory: z.string().refine(p => path.isAbsolute(p), 'Supply an absolute output directory.')
-        .describe('Absolute output directory. Existing bundles require update=true.'),
-      batch: z.boolean().default(false).describe('Export each selected board to its own page with a shared preview index.'),
-      update: z.boolean().default(false).describe('Update the selected F2A pages in place. Unselected pages stay intact.'),
+        .describe('Absolute output directory. Choose a new directory.'),
+      batch: z.boolean().default(false).describe('Export each selected board to its own page with a pages.json manifest.'),
       nodeIds: z.array(z.string().min(1)).min(1).optional().describe('Use these nodes instead of the current selection.'),
       textMode: z.enum(['editable', 'vector', 'png']).default('editable'),
       fit: z.enum(['width', 'fit']).default('width').describe('Scale to viewport width for scrolling pages, or fit the whole design.'),
     },
-    annotations: { destructiveHint: true, readOnlyHint: false },
-  }, async ({directory, textMode, fit, batch, update, nodeIds}, {signal}) => {
+    annotations: { destructiveHint: false, readOnlyHint: false },
+  }, async ({directory, textMode, fit, batch, nodeIds}, {signal}) => {
     try {
       const {exportWeb, exportWebBatch} = require(path.join(__dirname, '..', 'scripts', 'export-web.cjs'));
       const exportNodes = async (selectionIds?: string[]) => {
@@ -33,10 +32,10 @@ export function registerAepTools(server: McpServer,
         async function* packets() {
           for (const id of ids) yield await exportNodes([id]);
         }
-        const result = await exportWebBatch(packets(), directory, {fit, update, signal});
+        const result = await exportWebBatch(packets(), directory, {fit, signal});
         return {content: [{type: 'text', text: JSON.stringify(result)}]};
       }
-      const result = await exportWeb(await exportNodes(nodeIds), directory, {fit, update, signal});
+      const result = await exportWeb(await exportNodes(nodeIds), directory, {fit, signal});
       return {content: [{type: 'text', text: JSON.stringify({...result, layers: path.join(directory, 'layers.json')})}]};
     } catch (error) {
       const failure = error as Error & {nodeId?: string};

@@ -781,9 +781,7 @@ async function testClientAndRunnerAndExport() {
     mock.setSelection(['1:10', '1:11']);
     const independent = await runExport(parseExportArgs(webArgs), {client, quiet: true});
     assert.deepEqual(independent.pages.map(p => p.sourceId), ['1:10', '1:11']);
-    const partialPage = await runExport(parseExportArgs([...webArgs, '--update', '--node', '1:11']), {client, quiet: true});
-    assert.equal(partialPage.pageCount, 2);
-    assert.equal(partialPage.pages[0].entry, independent.pages[1].entry);
+    await assert.rejects(runExport(parseExportArgs(webArgs), {client, quiet: true}), /文件夹/);
     assert.deepEqual(mock.getSelectionIds(), ['1:10', '1:11']);
     mock.setSelection(['1:1']);
 
