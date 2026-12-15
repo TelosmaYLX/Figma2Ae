@@ -13,7 +13,7 @@ async function stat(file) {
 }
 
 function isAsset(name) {
-  return typeof name === 'string' && /^(?:\d{4,}|reference)\.(?:png|jpe?g|gif|webp)$/.test(name);
+  return typeof name === 'string' && /^(?:\d{4,}|reference|img-[a-f0-9]{20}(?:-\d+)?)\.(?:png|jpe?g|gif|webp)$/.test(name);
 }
 
 async function assetNames(folder) {
@@ -60,19 +60,80 @@ async function recordAssets(directory, assetDir, entry) {
   return bundleAssets;
 }
 
-async function installBundle(source, directory, entry, web, signal) {
-  const assetDir = web ? 'assets' : 'Assets';
-  const assetPath = path.join(directory, assetDir);
+// Use the same exclusive lock and rollback for a bundle and a multi-page index.
+async function withStage(directory, signal, incremental, operation, parent) {
   const created = await fs.mkdir(directory, {recursive: true});
   const stage = path.join(directory, '.f2a-publish');
   const incoming = path.join(stage, 'new');
   const undo = [];
+  const complete = [];
+  let result;
   let cleanup = false;
+  async function discard() {
+    await fs.rm(stage, {recursive: true, force: true, maxRetries: 3})
+      .catch(error => console.warn('导出完成，临时目录未清理', stage, error.message));
+  }
+  async function rollback() {
+    let failure;
+    for (const restore of undo.reverse()) {
+      try { await restore(); }
+      catch (error) { failure ||= error; }
+    }
+    if (failure) throw new Error('未能完全恢复，备份保留在 ' + stage, {cause: failure});
+    if (cleanup) await discard();
+    if (created) await fs.rmdir(directory).catch(() => {});
+  }
   try {
     // An exclusive staging directory also prevents interleaved saves from two exporters.
     await fs.mkdir(stage);
     cleanup = true;
+    async function replace(name, from, owned = true) {
+      signal?.throwIfAborted();
+      const file = path.join(directory, name);
+      const old = await stat(file);
+      const backup = path.join(stage, String(undo.length));
+      if (old) {
+        if (!owned || !old.isFile()) throw new Error('文件夹内已有同名文件「' + name + '」，请换个名称。');
+        if (!from) {
+          await fs.rename(file, backup);
+          undo.push(() => fs.rename(backup, file));
+          return true;
+        }
+        if (incremental && old.size === (await fs.stat(path.join(incoming, from))).size &&
+            (await fs.readFile(file)).equals(await fs.readFile(path.join(incoming, from)))) return false;
+        // Keep the original in place until its replacement succeeds, especially for a locked AEP.
+        await fs.copyFile(file, backup);
+      }
+      if (!from) return false;
+      await fs.rename(path.join(incoming, from), file);
+      undo.push(old ? () => fs.rename(backup, file) : () => fs.unlink(file));
+      return true;
+    }
+
+    result = await operation({incoming, replace, undo, complete});
+    signal?.throwIfAborted();
+  } catch (error) {
+    await rollback();
+    throw error;
+  }
+  if (parent) {
+    // Hold the page lock and backups until its parent index has committed too.
+    parent.undo.push(rollback);
+    parent.complete.push(discard);
+  } else {
+    for (const finish of complete) await finish();
+    await discard();
+  }
+  return result;
+}
+
+async function installBundle(source, directory, entry, web, options) {
+  const assetDir = web ? 'assets' : 'Assets';
+  const assetPath = path.join(directory, assetDir);
+  return withStage(directory, options.signal, web, async ({incoming, replace, undo}) => {
     const previous = await previousBundle(directory, web, entry);
+    if (web && options.createOnly && (previous || await stat(assetPath) || await stat(path.join(directory, entry))))
+      throw new Error('输出文件夹已有导出文件，请选择新的文件夹或启用增量更新。');
     const assetStat = await stat(assetPath);
     if (assetStat && !assetStat.isDirectory()) throw new Error('素材目录不可用，请换个文件夹。');
     try { await fs.rename(source, incoming); }
@@ -86,53 +147,25 @@ async function installBundle(source, directory, entry, web, signal) {
       undo.push(() => fs.rmdir(assetPath));
     }
 
-    async function replace(name, from, owned = true) {
-      signal?.throwIfAborted();
-      const file = path.join(directory, name);
-      const old = await stat(file);
-      const backup = path.join(stage, String(undo.length));
-      if (old) {
-        if (!owned || !old.isFile()) throw new Error('文件夹内已有同名文件「' + name + '」，请换个名称。');
-        if (!from) {
-          await fs.rename(file, backup);
-          undo.push(() => fs.rename(backup, file));
-          return;
-        }
-        // Keep the original in place until its replacement succeeds, especially for a locked AEP.
-        await fs.copyFile(file, backup);
-      }
-      if (!from) return;
-      await fs.rename(path.join(incoming, from), file);
-      undo.push(old ? () => fs.rename(backup, file) : () => fs.unlink(file));
-    }
-
     const next = new Set(assets);
     for (const name of previous?.assets || []) if (!next.has(name)) await replace(path.join(assetDir, name));
     for (const name of assets) {
       const file = path.join(assetDir, name);
       await replace(file, file, !!(previous?.legacy || previous?.assets?.has(name)));
     }
-    if (web) for (const file of ['style.css', 'main.js', 'layers.json']) await replace(file, file, !!previous);
+    let changes;
+    if (web) {
+      changes = await options.installWeb({directory, incoming, previous, replace});
+    }
     await replace('report.json', 'report.json');
-    try { await replace(entry, web ? 'index.html' : 'project.aep'); }
+    try { await replace(entry, web ? 'index.html' : 'project.aep', !web || !!previous); }
     catch (error) {
       if (!web && ['EBUSY', 'EPERM', 'EACCES'].includes(error.code))
         throw new Error('无法覆盖已有的 ' + entry + '，请先在 After Effects 中关闭该工程。', {cause: error});
       throw error;
     }
-    signal?.throwIfAborted();
-  } catch (error) {
-    for (const restore of undo.reverse()) {
-      try { await restore(); }
-      catch { cleanup = false; }
-    }
-    if (!cleanup && undo.length) throw new Error('未能完全恢复，备份保留在 ' + stage, {cause: error});
-    if (cleanup) await fs.rm(stage, {recursive: true, force: true});
-    if (created) await fs.rmdir(directory).catch(() => {});
-    throw error;
-  }
-  await fs.rm(stage, {recursive: true, force: true, maxRetries: 3})
-    .catch(error => console.warn('导出完成，临时目录未清理', stage, error.message));
+    return changes;
+  }, options.parentStage);
 }
 
 // CLI exports know the final directory up front. Write there so AEP absolute footage
@@ -166,19 +199,20 @@ async function publishBundle(kind, packet, write, destinationFor, options) {
   const temporary = await fs.mkdtemp(path.join(path.resolve(options.tempRoot || os.tmpdir()), 'f2a-' + kind + '-'));
   try {
     const prepared = await write(packet, temporary, options);
-    if (prepared.warnings.length) {
+    if (prepared.warnings.length && !options.allowWarnings) {
       const issue = prepared.warnings[0];
       throw new Error('图层「' + (issue.layer || '未知') + '」：' + (issue.detail || issue.code || '存在未导出的属性'));
     }
     const destination = await destinationFor(aeFilename(packet.name, 'Figma', 100));
     if (!destination) return {cancelled: true};
     options.signal?.throwIfAborted();
-    const {directory, entry} = await resolveOutput(kind, destination);
-    await installBundle(temporary, directory, entry, kind === 'web', options.signal);
-    return {...prepared, directory, [kind === 'web' ? 'entry' : 'project']: path.join(directory, entry)};
+    const {directory, entry} = kind === 'web' && options.exactDirectory
+      ? {directory: path.resolve(destination), entry: 'index.html'} : await resolveOutput(kind, destination);
+    const changes = await installBundle(temporary, directory, entry, kind === 'web', options);
+    return {...prepared, ...(changes && {changes}), directory, [kind === 'web' ? 'entry' : 'project']: path.join(directory, entry)};
   } finally {
     await fs.rm(temporary, {recursive: true, force: true});
   }
 }
 
-module.exports = {publishBundle, exportNewBundle};
+module.exports = {publishBundle, exportNewBundle, resolveOutput, withStage, stat};

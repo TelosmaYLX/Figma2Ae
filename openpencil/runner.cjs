@@ -425,7 +425,8 @@ function createRunner(client, runnerOptions = {}) {
       };
       let rendering = false;
       const msgs = await runExportBatches(body, effectiveTarget, {
-        selectionIds: sel.ids,
+        // exportSelectionSVG resolves explicit web IDs without changing the user's selection.
+        selectionIds: settings.target === 'web' ? null : sel.ids,
         fileKey: effectiveTarget && effectiveTarget.documentId ? 'openpencil:' + effectiveTarget.documentId : null,
       }, () => {
         heartbeat();
@@ -532,6 +533,8 @@ function createRunner(client, runnerOptions = {}) {
 
       const packet = {
         name: cleanShip.name,
+        sourceId: cleanShip.sourceId,
+        fileKey: cleanShip.fileKey,
         frame: cleanShip.frame,
         svg: cleanShip.svg,
         nodes: cleanShip.nodes,

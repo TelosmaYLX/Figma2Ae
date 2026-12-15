@@ -2,6 +2,8 @@
 
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const {createHash} = require('node:crypto');
+const {layerApi} = require('./runtime.cjs');
 const {normalize} = require('../aep/packet.cjs');
 const {redundantImageCrop} = require('../../host/figma/svgParser.js');
 const {controls: gradeControls} = require('../../client/figmaImageGrade.js');
@@ -666,6 +668,17 @@ const LAYER_CSS = `.f2a-group,
   transform-origin: 50% 50%;
 }
 
+.f2a-motion {
+  position: absolute;
+  pointer-events: none;
+}
+
+#f2a-stage .f2a-motion > [data-layer-name] {
+  left: 0;
+  top: 0;
+  pointer-events: auto;
+}
+
 .f2a-mask-host {
   position: absolute;
   left: 0;
@@ -711,6 +724,17 @@ const LAYER_CSS = `.f2a-group,
   display: none !important;
 }`;
 
+function digest(value) {
+  return createHash('sha256').update(value).digest('hex').slice(0, 20);
+}
+
+// Ignore temporary clone IDs and packet indexes. Parent and stacking order are
+// compared separately from artwork so adding a sibling doesn't dirty every layer.
+function artwork(item) {
+  const {id, path, maskId, maskSource, srcIndex, z, data, ...fields} = item;
+  return {...fields, data: data ? digest(data) : undefined};
+}
+
 function buildWebModel(packet) {
   const data = normalize(packet);
   const warnings = [];
@@ -725,7 +749,15 @@ function buildWebModel(packet) {
   let seq = 0;
   let defSeq = 0;
 
-  const nextId = (prefix = 'f2a-n') => prefix + (++seq);
+  const occurrences = new Map();
+  function stableId(kind, item, names) {
+    const source = item.sourceId ? ['node', item.sourceId] : ['path', names];
+    const base = kind + '-' + digest(JSON.stringify(source));
+    const count = (occurrences.get(base) || 0) + 1;
+    occurrences.set(base, count);
+    return count === 1 ? base : base + '-' + count;
+  }
+  const nextId = prefix => prefix + (++seq);
   const nextDef = (prefix = 'f2a-d') => prefix + (++defSeq);
 
   function fontFamilyWithAlias(family, style) {
@@ -783,7 +815,9 @@ function buildWebModel(packet) {
     const dims = imageDimensions(bytes, ext);
     const natW = (dims && dims.width) || im.natW || im.cw || im.w || 1;
     const natH = (dims && dims.height) || im.natH || im.ch || im.h || 1;
-    const file = im.reference ? `assets/reference.${ext}` : `assets/${String(index).padStart(4, '0')}.${ext}`;
+    // Older packets without a board identity keep their original numeric asset paths.
+    const stem = im.reference ? 'reference' : packet.sourceId && im.sourceId ? stableId('img', im) : String(index).padStart(4, '0');
+    const file = `assets/${stem}.${ext}`;
     assets.push({file, bytes});
     const record = {file, ext, bytes, base64: raw, natW, natH, item: im};
     if (im.reference) referenceAsset = record;
@@ -829,8 +863,8 @@ function buildWebModel(packet) {
   for (const container of sortedContainers) {
     const parent = parentOf(container);
     const bounds = compBounds(container);
-    const domId = nextId();
     const pathNames = parent.pathNames.concat([container.name || 'Group']);
+    const domId = stableId(container.singleLayer ? 'f2a-minimal' : 'f2a-group', container, pathNames);
     const ctx = {
       id: container.id,
       domId,
@@ -1040,8 +1074,8 @@ function buildWebModel(packet) {
   }
 
   function renderShape(item, parentCtx, indent) {
-    const domId = nextId();
     const pathNames = parentCtx.pathNames.concat([item.name || 'Shape']);
+    const domId = stableId('f2a-shape', item, pathNames);
     counts.shapes++;
 
     // Chromium pixel-snaps CSS boxes to physical pixels (shifting fractional OR odd coords on
@@ -1194,8 +1228,8 @@ function buildWebModel(packet) {
   }
 
   function renderText(item, parentCtx, indent) {
-    const domId = nextId();
     const pathNames = parentCtx.pathNames.concat([item.name || 'Text']);
+    const domId = stableId('f2a-text', item, pathNames);
     counts.texts++;
 
     const boxW = (typeof item.lw === 'number' && item.lw > 0) ? item.lw : item.w;
@@ -1358,8 +1392,8 @@ function buildWebModel(packet) {
   }
 
   function renderImage(item, index, parentCtx, indent) {
-    const domId = nextId();
     const pathNames = parentCtx.pathNames.concat([item.name || 'Image']);
+    const domId = stableId('f2a-image', item, pathNames);
     const asset = decodedImages.get(index);
     counts.images++;
     const embedded = parentCtx.inBurn || item.blend === 'LINEAR_BURN';
@@ -1487,7 +1521,7 @@ function buildWebModel(packet) {
   function renderLinearBurn(item, ctx, {html, meta, paintBounds, burnBitmap}, cssStart, defsStart, indent) {
     const {x, y, w, h} = paintBounds || meta.bounds;
     const left = x - ctx.x, top = y - ctx.y;
-    const hostId = nextId();
+    const hostId = meta.id + '-burn';
     const filterId = nextDef('f2a-burn-');
     if (!burnBitmap) {
       const defs = rootDefs.slice(defsStart).map(def => def.match(/ id="([^"]+)"/)[1]);
@@ -1607,6 +1641,9 @@ function buildWebModel(packet) {
       }
       htmlParts.push(entry.item.blend === 'LINEAR_BURN'
         ? renderLinearBurn(entry.item, ctx, result, cssStart, defsStart, indent) : result.html);
+      const mask = entry.item.maskId;
+      const maskItems = imageMaskDefs.has(mask) ? [imageMaskDefs.get(mask).image] : maskDefs.get(mask);
+      result.meta.hash = digest(JSON.stringify([artwork(entry.item), maskItems?.map(artwork)]));
       childMetas.push(result.meta);
     }
     return {html: htmlParts.join('\n'), metas: childMetas};
@@ -1619,6 +1656,8 @@ function buildWebModel(packet) {
   }
   const layerTree = {
     name: data.name,
+    sourceId: packet.sourceId || null,
+    fileKey: packet.fileKey || null,
     width: data.width,
     height: data.height,
     duration: data.duration,
@@ -1838,6 +1877,7 @@ async function prepareBurnSources(sources, sharedCss) {
     function refresh() {
       const source = original.cloneNode(true);
       source.removeAttribute('class');
+      source.id = 'f2a-stage'; // Keep motion-wrapper positioning inside the SVG snapshot.
       const definitions = defs.map(id => xml.serializeToString(document.getElementById(id))).join('');
       const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}">` +
         xml.serializeToString(style) + '<defs>' + definitions + '</defs>' +
@@ -1998,46 +2038,6 @@ function buildMainJs(model, options = {}) {
     return updateScale();
   }
 
-  function allLayerElements() {
-    return Array.from(stage.querySelectorAll('[data-layer-name]'));
-  }
-
-  function resolveTargets(query) {
-    if (!query) return [];
-    if (query instanceof Element) return [query];
-    if (Array.isArray(query) || query instanceof NodeList) {
-      return Array.from(query).reduce(function (acc, item) {
-        return acc.concat(resolveTargets(item));
-      }, []);
-    }
-    var key = String(query);
-    var byId = document.getElementById(key);
-    if (byId && stage.contains(byId)) return [byId];
-    var elements = allLayerElements();
-    var exactPath = elements.filter(function (el) { return el.getAttribute('data-layer-path') === key; });
-    if (exactPath.length) return exactPath;
-    var exactMinimal = elements.filter(function (el) {
-      return el.getAttribute('data-layer-name') === key && el.getAttribute('data-minimal') === 'true';
-    });
-    if (exactMinimal.length) return exactMinimal;
-    var exactName = elements.filter(function (el) { return el.getAttribute('data-layer-name') === key; });
-    if (exactName.length) return exactName;
-    var bySource = elements.filter(function (el) { return el.getAttribute('data-source-id') === key; });
-    if (bySource.length) return bySource;
-    try { return Array.from(stage.querySelectorAll(key)); } catch (e) { return []; }
-  }
-
-  function layer(query) {
-    return resolveTargets(query)[0] || null;
-  }
-
-  function layers(query) {
-    return resolveTargets(query);
-  }
-
-  function minimalLayers() {
-    return Array.from(stage.querySelectorAll('[data-minimal="true"]'));
-  }
 ${gradingBlock}
   // Optional Dev Inspector (open via ?inspector=1 or press Shift+I)
   function setupInspector() {
@@ -2140,9 +2140,7 @@ ${gradingBlock}
     tree: TREE,
     stage: stage,
     ready: ready,
-    layer: layer,
-    layers: layers,
-    minimalLayers: minimalLayers,
+    ...(${layerApi.toString()})(stage, TREE),
     setFitMode: setFitMode,
     updateScale: updateScale
   };
@@ -2174,6 +2172,7 @@ function buildIndexHtml(model, options = {}) {
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>${escapeHtml(data.name)}</title>
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="motion.css">
 </head>
 <body>
   <div class="f2a-viewport">
@@ -2184,6 +2183,8 @@ ${renderedHtml}${refImg}
     </div>
   </div>
   <script src="main.js"></script>
+  <script src="motion.js"></script>
+  <script src="interaction.js"></script>
 </body>
 </html>
 `;
@@ -2203,6 +2204,20 @@ function renderWebBundle(packet, options = {}) {
   };
 }
 
+const userFiles = {
+  'motion.css': '/* 动效样式。再次导出时保留。 */\n',
+  'motion.js': `// 动效。再次导出时保留。
+F2A.ready.then(() => {
+  // F2A.motion('标题')?.animate([{ transform: 'translateY(24px)', opacity: 0 }, { transform: 'none', opacity: 1 }], 400);
+});
+`,
+  'interaction.js': `// 交互。再次导出时保留。
+F2A.ready.then(() => {
+  // F2A.layer('按钮')?.addEventListener('click', () => {});
+});
+`,
+};
+
 async function writeWebBundle(packet, directory, options = {}) {
   const started = performance.now();
   const bundle = renderWebBundle(packet, options);
@@ -2219,10 +2234,19 @@ async function writeWebBundle(packet, directory, options = {}) {
     fs.writeFile(path.join(directory, 'main.js'), bundle.mainJs, 'utf8'),
     fs.writeFile(path.join(directory, 'layers.json'), bundle.layersJson, 'utf8'),
   ];
+  for (const [file, template] of Object.entries(userFiles)) {
+    writes.push(fs.writeFile(path.join(directory, file), template, {flag: 'wx'}).catch(error => {
+      if (error.code !== 'EEXIST') throw error;
+    }));
+  }
   await Promise.all(writes);
   const totalMs = Math.round(performance.now() - started);
   const report = {
     entry: 'index.html',
+    sourceId: bundle.layerTree.sourceId,
+    fileKey: bundle.layerTree.fileKey,
+    width: bundle.layerTree.width,
+    height: bundle.layerTree.height,
     counts: bundle.counts,
     warnings: bundle.warnings,
     totalMs,
@@ -2235,4 +2259,4 @@ async function writeWebBundle(packet, directory, options = {}) {
   };
 }
 
-module.exports = {buildWebModel, renderWebBundle, writeWebBundle};
+module.exports = {buildWebModel, renderWebBundle, writeWebBundle, userFiles, escapeHtml, digest};

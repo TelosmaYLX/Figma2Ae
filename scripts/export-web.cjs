@@ -4,9 +4,8 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const {execFile} = require('node:child_process');
 const {promisify} = require('node:util');
-const {publishBundle, exportNewBundle} = require('./aep/publish.cjs');
+const {exportWeb, publishWeb, exportWebBatch, publishWebPage} = require('./web/project.cjs');
 const aeFilename = require('../host/figma/aeFilename.js');
-const {writeWebBundle} = require('./web/writer.cjs');
 const run = promisify(execFile);
 
 function outputName(name) {
@@ -43,25 +42,22 @@ async function openWebPreview(entryFile) {
   ], {windowsHide: true, timeout: 15000, env: {...process.env, F2A_WEB_ENTRY: target}});
 }
 
-function exportWeb(packet, directory, options = {}) {
-  return exportNewBundle('web', packet, writeWebBundle, directory, options);
-}
-
-function publishWeb(packet, destinationFor, options = {}) {
-  return publishBundle('web', packet, writeWebBundle, destinationFor, options);
-}
-
 if (require.main === module) {
-  const [input, output] = process.argv.slice(2);
+  const [input, output, ...flags] = process.argv.slice(2);
   if (!input || !output) {
-    console.error('Usage: node scripts/export-web.cjs packet.json output-directory');
+    console.error('Usage: node scripts/export-web.cjs packet.json output-directory [--batch] [--update]');
     process.exitCode = 1;
   } else {
     fs.readFile(path.resolve(input), 'utf8')
-      .then(source => exportWeb(JSON.parse(source), path.resolve(output)))
+      .then(source => {
+        const data = JSON.parse(source);
+        const options = {update: flags.includes('--update')};
+        return flags.includes('--batch') ? exportWebBatch(Array.isArray(data) ? data : [data], output, options)
+          : exportWeb(data, output, options);
+      })
       .then(result => console.log(JSON.stringify(result, null, 2)))
       .catch(error => { console.error(error.message); process.exitCode = 1; });
   }
 }
 
-module.exports = {exportWeb, publishWeb, chooseWebDestination, openWebPreview};
+module.exports = {exportWeb, publishWeb, exportWebBatch, publishWebPage, chooseWebDestination, openWebPreview};

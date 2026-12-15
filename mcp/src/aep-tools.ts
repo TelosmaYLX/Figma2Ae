@@ -6,20 +6,37 @@ import { z } from 'zod';
 export function registerAepTools(server: McpServer,
   send: (command: string, params: object, signal: AbortSignal) => Promise<unknown>) {
   server.registerTool('export_html', {
-    description: 'Export the current Figma or OpenPencil selection as a standalone layered HTML page for motion design. Returns index.html and layer metadata. Select one frame per page. No AE required.',
+    description: 'Export Figma or OpenPencil layers to standalone HTML. Use batch for independent pages and update to refresh generated files while preserving motion.js, interaction.js and motion.css. Returns index.html and layer metadata.',
     inputSchema: {
       directory: z.string().refine(p => path.isAbsolute(p), 'Supply an absolute output directory.')
-        .describe('New output directory. Existing web bundle files will not be overwritten.'),
+        .describe('Absolute output directory. Existing bundles require update=true.'),
+      batch: z.boolean().default(false).describe('Export each selected board to its own page with a shared preview index.'),
+      update: z.boolean().default(false).describe('Update the selected F2A pages in place. Unselected pages stay intact.'),
+      nodeIds: z.array(z.string().min(1)).min(1).optional().describe('Use these nodes instead of the current selection.'),
       textMode: z.enum(['editable', 'vector', 'png']).default('editable'),
       fit: z.enum(['width', 'fit']).default('width').describe('Scale to viewport width for scrolling pages, or fit the whole design.'),
     },
-    annotations: { destructiveHint: false, readOnlyHint: false },
-  }, async ({directory, textMode, fit}, {signal}) => {
+    annotations: { destructiveHint: true, readOnlyHint: false },
+  }, async ({directory, textMode, fit, batch, update, nodeIds}, {signal}) => {
     try {
-      const {exportWeb} = require(path.join(__dirname, '..', 'scripts', 'export-web.cjs'));
-      const packet = await send('f2a_export_html', {textMode}, signal);
-      signal.throwIfAborted();
-      const result = await exportWeb(packet, directory, {fit});
+      const {exportWeb, exportWebBatch} = require(path.join(__dirname, '..', 'scripts', 'export-web.cjs'));
+      const exportNodes = async (selectionIds?: string[]) => {
+        const packet = await send('f2a_export_html', {textMode, selectionIds}, signal) as {sourceId?: string};
+        signal.throwIfAborted();
+        if (selectionIds?.length === 1 && packet.sourceId !== selectionIds[0])
+          throw new Error('导出的画板与指定节点不一致，请更新 F2A 插件。');
+        return packet;
+      };
+      if (batch) {
+        const ids = nodeIds || (await send('get_selection', {}, signal) as {selection: {id: string}[]}).selection.map(item => item.id);
+        if (!ids.length) throw new Error('请至少选择一个画板。');
+        async function* packets() {
+          for (const id of ids) yield await exportNodes([id]);
+        }
+        const result = await exportWebBatch(packets(), directory, {fit, update, signal});
+        return {content: [{type: 'text', text: JSON.stringify(result)}]};
+      }
+      const result = await exportWeb(await exportNodes(nodeIds), directory, {fit, update, signal});
       return {content: [{type: 'text', text: JSON.stringify({...result, layers: path.join(directory, 'layers.json')})}]};
     } catch (error) {
       const failure = error as Error & {nodeId?: string};

@@ -8,7 +8,7 @@ const path = require('node:path');
 const { createClient } = require('../openpencil/client.cjs');
 const { createRunner } = require('../openpencil/runner.cjs');
 const { exportAep } = require('./export-aep.cjs');
-const { exportWeb } = require('./export-web.cjs');
+const { exportWeb, exportWebBatch } = require('./export-web.cjs');
 const { exportPsd } = require('./export-psd.cjs');
 
 function printHelp() {
@@ -24,6 +24,8 @@ function printHelp() {
     '  --document <id>          指定 OpenPencil 文档 ID（默认当前活动文档）',
     '  --page <id>              指定页面 ID（默认当前页面）',
     '  --node <id[,id2]>        指定导出的图层/画框 ID，可多次传入（默认当前选区）',
+    '  --batch                  每个选中项独立导出为 HTML 页面',
+    '  --update                 增量更新现有 HTML，保留动效文件',
     '  --list-documents         仅列出 OpenPencil 运行状态、打开的文档与当前选区',
     '  --json                   以 JSON 格式输出结果',
     '',
@@ -57,6 +59,8 @@ function parseArgs(argv) {
     documentId: null,
     pageId: null,
     nodeIds: [],
+    batch: false,
+    update: false,
     listDocuments: false,
     json: false,
     textMode: 'editable',
@@ -83,6 +87,8 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '-h' || arg === '--help') opts.help = true;
+    else if (arg === '--batch') opts.batch = true;
+    else if (arg === '--update') opts.update = true;
     else if (arg === '--list-documents') opts.listDocuments = true;
     else if (arg === '--json') opts.json = true;
     else if (arg === '--format' && argv[i + 1]) opts.format = String(argv[++i]).toLowerCase();
@@ -218,6 +224,7 @@ async function runExport(opts, deps = {}) {
     return { connected: true, health, documents, target: resolvedTarget, selection };
   }
 
+  if (opts.format !== 'web' && (opts.batch || opts.update)) throw new Error('--batch 和 --update 仅用于 HTML 导出。');
   if (opts.format !== 'ae' && !opts.output) {
     throw new Error('导出 ' + opts.format + ' 格式需要通过 --output <路径> 指定输出位置。');
   }
@@ -246,19 +253,34 @@ async function runExport(opts, deps = {}) {
     selectionIds: opts.nodeIds.length ? opts.nodeIds : undefined,
   };
 
-  const exported = await runner.exportSelection(exportSettings, target, {
-    resolveHeadlessShadows: true,
-    throwOnError: true,
-    onProgress(text) {
-      if (!opts.json && !deps.quiet) process.stderr.write('[F2A] ' + text + '\n');
-    },
-  });
+  async function exportPacket(selectionIds) {
+    const {packet} = await runner.exportSelection({...exportSettings, selectionIds}, target, {
+      resolveHeadlessShadows: true,
+      throwOnError: true,
+      onProgress(text) {
+        if (!opts.json && !deps.quiet) process.stderr.write('[F2A] ' + text + '\n');
+      },
+    });
+    packet.aeVersion = opts.aeVersion;
+    packet.duration = opts.duration;
+    packet.frameRate = opts.fps;
+    return packet;
+  }
 
-  const packet = exported.packet;
-  packet.aeVersion = opts.aeVersion;
-  packet.duration = opts.duration;
-  packet.frameRate = opts.fps;
+  if (opts.batch) {
+    let ids = opts.nodeIds;
+    if (!ids.length || !target.documentId) {
+      const selection = await client.getSelection(target);
+      if (selection.target) Object.assign(target, selection.target);
+      if (!ids.length) ids = selection.result.map(node => node.id);
+    }
+    async function* boards() {
+      for (const id of ids) yield await exportPacket([id]);
+    }
+    return {format: 'web', ...await exportWebBatch(boards(), opts.output, {update: opts.update})};
+  }
 
+  const packet = await exportPacket(exportSettings.selectionIds);
   if (opts.format === 'packet') {
     const outPath = path.resolve(opts.output);
     const filePath = outPath.toLowerCase().endsWith('.json') ? outPath : path.join(outPath, 'packet.json');
@@ -268,7 +290,7 @@ async function runExport(opts, deps = {}) {
   }
   if (opts.format === 'web') {
     const outDir = path.resolve(opts.output);
-    const result = await exportWeb(packet, outDir);
+    const result = await exportWeb(packet, outDir, {update: opts.update});
     return { format: 'web', ...result };
   }
   if (opts.format === 'psd') {

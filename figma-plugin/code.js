@@ -2950,6 +2950,10 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
                     preserveSkew: _preserveSkew,
                     imageCount: images.length, imageBatch: true,
                     vnStats: _vnStats, blendStats: blendBake.stats };
+    if (options.target === 'web') {
+      shipMsg.sourceId = originals.length === 1 ? originals[0].id : null;
+      shipMsg.fileKey = figma.fileKey || null;
+    }
     if (options.skipReferences) {
       shipMsg.referenceIds = originals.map(function (o) { return o.id; });
       shipMsg.rasterOrigin = { x: _rasterOrigin.x, y: _rasterOrigin.y };
@@ -4335,6 +4339,7 @@ figma.ui.onmessage = function (msg) {
 function reportSelection() {
   var selection = figma.currentPage.selection;
   figma.ui.postMessage({ type: 'selection', count: selection.length,
+    selectionIds: selection.map(function (node) { return node.id; }),
     workspacePlugin: figma.pluginId === 'f2a-ship-to-ae-workspace',
     frameSelected: selection.some(function (n) { return n.type === 'FRAME'; }) });
 }

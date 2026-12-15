@@ -205,6 +205,7 @@
     <button id="send-photoshop" class="format-action ps-action" title="将图层放入 Photoshop 当前文档" disabled>发送到 Photoshop</button>
     <button id="export-psd" class="format-action ps-action" disabled>导出为 PSD</button>
     <button id="export-web" class="format-action" disabled>导出为 HTML 网页</button>
+    <label class="option option-spaced" title="每个选中项单独生成一页。保存到原项目时保留动效和其他画板。"><input type="checkbox" id="web-batch"> 按画板分别导出</label>
   </div>
   <div id="msg" class="msg"></div>
   <div class="result-actions">
@@ -314,6 +315,7 @@
   var toolButtons = { 'detach-instances': 'detach', 'convert-groups': 'group-to-frame', 'expand-groups': 'expand', 'delete-hidden': 'delete-hidden', 'mark-blends': 'mark-blends', 'clear-blends': 'clear-blends' };
   var mcpSocket = null, mcpRetryTimer = null, mcpExecuting = false, mcpAepParts = false;
   var agentAep = null;
+  var selectionIds = [], webBatch = null;
   var availableUpdate = null, updatingApp = false, updatePollTimer = null;
   window.f2aMcpReady = false;
   function mcpStatus(on) {
@@ -454,6 +456,7 @@
     };
   }
   var CHECKBOX_SETTINGS = [
+    'web-batch',
     'organize', 'precomp-layers', 'enableclip', 'ignorehidden', 'preserve-image-filters', 'preserve-background-blur', 'preserve-skew',
     'raster-effects', 'raster-paints', 'raster-image-crops', 'raster-masks', 'raster-booleans',
     'mergeblends', 'raster-vector-shapes', 'rasterallgroups', 'rasterinstances'
@@ -698,6 +701,7 @@
       return false;
     }
     var params = message.params || {}, settings = exportSettings(true, message.command === 'f2a_export_html' ? 'web' : 'aep');
+    if (settings.target === 'web' && params.selectionIds) settings.selectionIds = params.selectionIds;
     if (typeof params.preserveImageFilters === 'boolean') settings.preserveImageFilters = params.preserveImageFilters;
     if (typeof params.preserveBackgroundBlur === 'boolean') settings.preserveBackgroundBlur = params.preserveBackgroundBlur;
     if (typeof params.preserveSkew === 'boolean') settings.preserveSkew = params.preserveSkew;
@@ -721,7 +725,10 @@
     aepResultId = null; $('open-aep-folder').hidden = true; $('open-export-file').hidden = true; $('open-web-preview').hidden = true;
     exporting = true; updateButton();
     blendNotice = '';
-    say((organize || settings.precompLayers) ? '正在导出可编辑分组…' : '正在导出…');
+    if (webBatch) {
+      settings.selectionIds = [webBatch.ids[webBatch.index]];
+      say('正在导出画板 ' + (webBatch.index + 1) + ' / ' + webBatch.ids.length + '…');
+    } else say((organize || settings.precompLayers) ? '正在导出可编辑分组…' : '正在导出…');
     parent.postMessage({ pluginMessage: Object.assign({type:'ship-selection'}, settings) }, '*');
   }
   $('ship').onclick = function () {
@@ -771,6 +778,7 @@
     }).then(function (info) {
       if (info.service !== 'f2a-aep' || info.version !== 3) throw new Error('AEP 导出服务版本不匹配，请重启服务。');
       if (format === 'web') {
+        if (webBatch && !info.webBatch) throw new Error('分画板导出需要更新并重启本地导出服务。');
         if (!info.webExport) throw new Error('导出 HTML 网页需要更新并重启本地导出服务' + (workspacePlugin ? '，或运行 node scripts/aep-server.cjs --workspace。' : '。'));
         return;
       }
@@ -791,10 +799,15 @@
   function startLocalExport(format) {
     if (exporting || aepBusy || folderBusy) return;
     if (!requireSelection()) return;
+    webBatch = null;
+    if (format === 'web' && $('web-batch').checked) {
+      if (!selectionIds.length) { say('请重新选择画板。', 'err'); return; }
+      webBatch = {ids: selectionIds.slice(), index: 0, exportId: null};
+    }
     aepBusy = true; aepResultId = null; $('open-aep-folder').hidden = true; $('open-export-file').hidden = true; $('open-web-preview').hidden = true; updateButton();
     say(format === 'photoshop' ? '正在连接本地导出服务…' : (format === 'psd' ? '正在连接 PSD 导出服务…' : (format === 'web' ? '正在连接网页导出服务…' : '正在连接 AEP 导出服务…')));
     ensureAepService(format).then(function () { beginExport(true, format); }).catch(function (err) {
-      aepBusy = false; updateButton();
+      webBatch = null; aepBusy = false; updateButton();
       say(err.message, 'err');
     });
   }
@@ -961,12 +974,13 @@
     if (!aepPacket) return;
     var packet = aepPacket, agent = agentAep, isWeb = agent ? agent.web : exportFormat === 'web', isPsd = !agent && exportFormat === 'psd'; aepPacket = null;
     var sendToPhotoshop = !agent && exportFormat === 'photoshop';
+    var batch = isWeb && !agent ? webBatch : null, nextBoard = false;
     packet.aeVersion = agent ? agent.aeVersion : $('aep-version').value;
     packet.duration = agent ? agent.duration : selectedNumber('aep-duration', 10);
     packet.frameRate = agent ? agent.frameRate : selectedNumber('aep-fps', 30);
     if (packet.images.length !== packet.imageCount) {
       if (agent) { endAgentAep(agent, new Error('部分图片导出失败，请重试。')); return; }
-      aepMode = aepBusy = false; updateButton();
+      webBatch = null; aepMode = aepBusy = false; updateButton();
       say('部分图片导出失败，请重试。', 'err'); return;
     }
     var status = isPsd ? '正在生成 PSD 文件…' : (isWeb ? '正在生成 HTML 前端页面…' : '正在检查并生成 AEP…');
@@ -978,6 +992,10 @@
     prepared.then(function () {
       if (agent) { sendAgentAep(agent, packet); return; }
       if (sendToPhotoshop) return aepRequest('/send-photoshop', {packet:packet});
+      if (batch) {
+        if (packet.sourceId !== batch.ids[batch.index]) throw new Error('画板与选区不一致，请重新导出。');
+        return aepRequest('/export-web', {packet:packet, batch:true, batchId:batch.exportId, more:batch.index + 1 < batch.ids.length});
+      }
       return aepRequest(isPsd ? '/export-psd' : (isWeb ? '/export-web' : '/export'), {packet:packet});
     })
       .then(function (result) {
@@ -988,7 +1006,13 @@
           var issue = result.warnings[0];
           throw new Error('图层「' + (issue.layer || '未知') + '」：' + (issue.detail || issue.code || '存在未导出的属性'));
         }
-        say((isPsd ? '已导出 PSD 到 ' : (isWeb ? '已导出网页到 ' : '已导出到 ')) + (isPsd ? (result.file || result.directory) : result.directory), 'ok');
+        if (batch && ++batch.index < batch.ids.length) {
+          batch.exportId = result.exportId;
+          nextBoard = true;
+          return;
+        }
+        if (batch) say('已导出 ' + batch.ids.length + ' 个画板。', 'ok');
+        else say((isPsd ? '已导出 PSD 到 ' : (isWeb ? '已导出网页到 ' : '已导出到 ')) + (isPsd ? (result.file || result.directory) : result.directory), 'ok');
         aepResultId = result.exportId; $('open-aep-folder').hidden = false;
         $('open-export-file').hidden = isWeb;
         $('open-web-preview').hidden = !isWeb;
@@ -996,7 +1020,10 @@
         if (agent) endAgentAep(agent, err);
         else if (sendToPhotoshop) say(err.message, 'err', err.nodeId);
         else say((isPsd ? 'PSD 导出失败：' : (isWeb ? 'HTML 导出失败：' : 'AEP 导出失败：')) + err.message, 'err', err.nodeId);
-      }).then(function () { if (!agent) { aepMode = aepBusy = false; updateButton(); } });
+      }).then(function () {
+        if (nextBoard) beginExport(true, 'web');
+        else if (!agent) { webBatch = null; aepMode = aepBusy = false; updateButton(); }
+      });
   }
 
   // messages from code.js (main thread)
@@ -1021,7 +1048,7 @@
     if (msg.type === 'mcp-busy') { mcpExecuting = msg.busy; updateButton(); return; }
     if (msg.exportCommandId && (!agentAep || agentAep.id !== msg.exportCommandId)) return;
     if (msg.type === 'image-abort') msg = {type:'error',message:'图片导出失败，已取消导出'};
-    if (msg.type === 'selection') { selCount = msg.count; frameSelected = msg.frameSelected; workspacePlugin = !!msg.workspacePlugin; updateButton(); }
+    if (msg.type === 'selection') { selectionIds = msg.selectionIds || []; selCount = msg.count; frameSelected = msg.frameSelected; workspacePlugin = !!msg.workspacePlugin; updateButton(); }
     if (msg.type === 'locate-result') {
       locatingLayer = false; updateButton();
       if (!msg.ok) say(msg.message, 'err');
@@ -1034,7 +1061,7 @@
         var failure = new Error(msg.message); failure.nodeId = msg.nodeId;
         endAgentAep(agentAep, failure); return;
       }
-      exporting = aepBusy = aepMode = false; aepPacket = imgAsm = null;
+      exporting = aepBusy = aepMode = false; webBatch = aepPacket = imgAsm = null;
       cancelBridge(msg.message);
       say(msg.message, 'err', msg.nodeId);
     }
@@ -1075,11 +1102,11 @@
       if (!msg.svg || msg.svg.indexOf('<svg') === -1) {
         var empty = '没有可发送的内容——Figma 导出的 SVG 为空。';
         if (agentAep) endAgentAep(agentAep, new Error(empty));
-        else { exporting = aepMode = aepBusy = false; updateButton(); say(empty, 'err'); }
+        else { webBatch = null; exporting = aepMode = aepBusy = false; updateButton(); say(empty, 'err'); }
         return;
       }
       if (aepMode) {
-        aepPacket = {name: msg.name, frame: msg.frame, svg: msg.svg, nodes: msg.nodes, texts: msg.texts,
+        aepPacket = {name: msg.name, sourceId: msg.sourceId, fileKey: msg.fileKey, frame: msg.frame, svg: msg.svg, nodes: msg.nodes, texts: msg.texts,
           effects: msg.effects, shift: msg.shift, containers: msg.containers, organize: msg.organize,
           preserveImageFilters: msg.preserveImageFilters === true, preserveBackgroundBlur: msg.preserveBackgroundBlur === true,
           preserveSkew: msg.preserveSkew === true,

@@ -316,6 +316,7 @@ function startBridge(options = {}) {
     return {
       type: 'selection',
       count: state.connected && !state.selectionOnly ? state.selectionCount : 0,
+      selectionIds: state.selection.map(item => item.id),
       workspacePlugin,
       frameSelected: state.connected && !state.selectionOnly ? state.frameSelected : false,
     };
@@ -342,7 +343,7 @@ function startBridge(options = {}) {
     if (busy || closed) return state;
     const prevSig = JSON.stringify({
       c: state.connected, s: state.selectionOnly, d: state.selectedDocumentId,
-      p: state.pageId, n: state.selectionCount, f: state.frameSelected,
+      p: state.pageId, ids: state.selection.map(item => item.id), f: state.frameSelected,
       docs: state.documents.map(d => d.id + ':' + d.current_page_id),
     });
     const prevDocPage = state.selectedDocumentId + ':' + state.pageId;
@@ -407,7 +408,7 @@ function startBridge(options = {}) {
 
     const nextSig = JSON.stringify({
       c: state.connected, s: state.selectionOnly, d: state.selectedDocumentId,
-      p: state.pageId, n: state.selectionCount, f: state.frameSelected,
+      p: state.pageId, ids: state.selection.map(item => item.id), f: state.frameSelected,
       docs: state.documents.map(d => d.id + ':' + d.current_page_id),
     });
 
@@ -619,6 +620,7 @@ function startBridge(options = {}) {
               const params = message.params || {};
               const settings = {
                 target: message.command === 'f2a_export_html' ? 'web' : 'aep',
+                selectionIds: params.selectionIds,
                 useNodes: true,
                 organize: params.organize !== false,
                 precompLayers: params.precompLayers !== false,

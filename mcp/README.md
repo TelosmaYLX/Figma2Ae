@@ -42,14 +42,21 @@ Windows 分发包使用本机的 Node.js 20+，MCP 依赖已打包。
 
 ## 从选区导出 HTML
 
-在 Figma 或 OpenPencil 中选中一个画框，调用 `export_html`。每个画框使用独立目录，已有网页文件不会被覆盖。
+调用 `export_html`。默认将当前选区合并为单页，`batch` 开启后每张画板独立导出。
 
 ```json
-{"directory":"D:/Motion/首页","fit":"width","textMode":"editable"}
+{"directory":"D:/Motion/车辆站","batch":true,"fit":"width","textMode":"editable"}
 ```
 
-默认按宽度缩放并允许纵向滚动。`fit` 传 `"fit"` 可显示完整画板。文字模式支持 `editable`、`vector` 和 `png`。
-打开返回的 `entry` 即可预览。按 `layers` 指向的图层树查找名称，通过 `window.F2A.layer("图层名")` 访问元素。网页交互和动效需另行编排。
+再次导出时加 `update`。用 `nodeIds` 指定本次要更新的画板，省略时使用当前选区。
+
+```json
+{"directory":"D:/Motion/车辆站","batch":true,"update":true,"nodeIds":["171:1287"]}
+```
+
+`fit` 默认按宽度缩放，传 `"fit"` 可显示完整画板。文字模式支持 `editable`、`vector` 和 `png`。返回的 `entry` 可离线打开。批量模式下 `manifest` 指向完整画板清单，`pages` 返回本次导出的页面，各自包含 `entry`、`layers` 和 `changes`。
+
+手写代码保存在每页的 `motion.js`、`interaction.js`、`motion.css`。按 [图层 API](../README.md#图层和动画) 用 `F2A.layer` 绑定事件、`F2A.motion` 操作动画外层。
 
 ## 从 Figma 选区制作和导出动画
 

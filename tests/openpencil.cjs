@@ -776,6 +776,17 @@ async function testClientAndRunnerAndExport() {
     assert.equal(cliWeb.format, 'web');
     await fsp.access(path.join(cliWebDir, 'index.html'));
 
+    const webProject = path.join(tmpDir, 'boards');
+    const webArgs = ['--format', 'web', '--batch', '--output', webProject];
+    mock.setSelection(['1:10', '1:11']);
+    const independent = await runExport(parseExportArgs(webArgs), {client, quiet: true});
+    assert.deepEqual(independent.pages.map(p => p.sourceId), ['1:10', '1:11']);
+    const partialPage = await runExport(parseExportArgs([...webArgs, '--update', '--node', '1:11']), {client, quiet: true});
+    assert.equal(partialPage.pageCount, 2);
+    assert.equal(partialPage.pages[0].entry, independent.pages[1].entry);
+    assert.deepEqual(mock.getSelectionIds(), ['1:10', '1:11']);
+    mock.setSelection(['1:1']);
+
     const cliPacketPath = path.join(tmpDir, 'packet.json');
     const cliPacket = await runExport(parseExportArgs(['--format', 'packet', '--output', cliPacketPath, '--node', '1:1']), { client, quiet: true });
     assert.equal(cliPacket.format, 'packet');

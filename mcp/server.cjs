@@ -44869,19 +44869,36 @@ var import_node_fs2 = require("node:fs");
 var import_node_path7 = __toESM(require("node:path"));
 function registerAepTools(server2, send2) {
   server2.registerTool("export_html", {
-    description: "Export the current Figma or OpenPencil selection as a standalone layered HTML page for motion design. Returns index.html and layer metadata. Select one frame per page. No AE required.",
+    description: "Export Figma or OpenPencil layers to standalone HTML. Use batch for independent pages and update to refresh generated files while preserving motion.js, interaction.js and motion.css. Returns index.html and layer metadata.",
     inputSchema: {
-      directory: external_exports.string().refine((p) => import_node_path7.default.isAbsolute(p), "Supply an absolute output directory.").describe("New output directory. Existing web bundle files will not be overwritten."),
+      directory: external_exports.string().refine((p) => import_node_path7.default.isAbsolute(p), "Supply an absolute output directory.").describe("Absolute output directory. Existing bundles require update=true."),
+      batch: external_exports.boolean().default(false).describe("Export each selected board to its own page with a shared preview index."),
+      update: external_exports.boolean().default(false).describe("Update the selected F2A pages in place. Unselected pages stay intact."),
+      nodeIds: external_exports.array(external_exports.string().min(1)).min(1).optional().describe("Use these nodes instead of the current selection."),
       textMode: external_exports.enum(["editable", "vector", "png"]).default("editable"),
       fit: external_exports.enum(["width", "fit"]).default("width").describe("Scale to viewport width for scrolling pages, or fit the whole design.")
     },
-    annotations: { destructiveHint: false, readOnlyHint: false }
-  }, async ({ directory, textMode, fit }, { signal }) => {
+    annotations: { destructiveHint: true, readOnlyHint: false }
+  }, async ({ directory, textMode, fit, batch, update, nodeIds: nodeIds2 }, { signal }) => {
     try {
-      const { exportWeb } = require(import_node_path7.default.join(__dirname, "..", "scripts", "export-web.cjs"));
-      const packet = await send2("f2a_export_html", { textMode }, signal);
-      signal.throwIfAborted();
-      const result2 = await exportWeb(packet, directory, { fit });
+      const { exportWeb, exportWebBatch } = require(import_node_path7.default.join(__dirname, "..", "scripts", "export-web.cjs"));
+      const exportNodes = async (selectionIds) => {
+        const packet = await send2("f2a_export_html", { textMode, selectionIds }, signal);
+        signal.throwIfAborted();
+        if (selectionIds?.length === 1 && packet.sourceId !== selectionIds[0])
+          throw new Error("\u5BFC\u51FA\u7684\u753B\u677F\u4E0E\u6307\u5B9A\u8282\u70B9\u4E0D\u4E00\u81F4\uFF0C\u8BF7\u66F4\u65B0 F2A \u63D2\u4EF6\u3002");
+        return packet;
+      };
+      if (batch) {
+        const ids = nodeIds2 || (await send2("get_selection", {}, signal)).selection.map((item) => item.id);
+        if (!ids.length) throw new Error("\u8BF7\u81F3\u5C11\u9009\u62E9\u4E00\u4E2A\u753B\u677F\u3002");
+        async function* packets() {
+          for (const id of ids) yield await exportNodes([id]);
+        }
+        const result3 = await exportWebBatch(packets(), directory, { fit, update, signal });
+        return { content: [{ type: "text", text: JSON.stringify(result3) }] };
+      }
+      const result2 = await exportWeb(await exportNodes(nodeIds2), directory, { fit, update, signal });
       return { content: [{ type: "text", text: JSON.stringify({ ...result2, layers: import_node_path7.default.join(directory, "layers.json") }) }] };
     } catch (error62) {
       const failure2 = error62;
@@ -45429,7 +45446,7 @@ console.log = console.info = console.debug = (...args) => console.error(...args)
 var instructions = [
   "For Figma tools, open F2A in Figma. A single open document connects automatically.",
   "Use get_f2a_status and join_channel to choose among multiple Figma documents.",
-  "For a layered HTML page, use export_html on the selection with an absolute output directory.",
+  "Use export_html with an absolute directory, batch for independent artboards, and update to refresh existing F2A pages.",
   "To animate the Figma selection, export_aep to an absolute .aep destination, then pass its returned project path to ae_open_project.",
   "For After Effects, start with ae_status to check the current project and choose the intended instance.",
   "Use the compositionId from export_aep with ae_get_comp_info. For a precomp layer, inspect its source.id the same way. Use the main compositionId for preview and render.",

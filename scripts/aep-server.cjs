@@ -15,7 +15,7 @@ const run = promisify(execFile);
 // The service is started once in the background and reused by every panel / plugin window, so a
 // restart of AE or Figma does not restart it. Reload the web exporter whenever its sources change
 // on disk, otherwise exports keep running whatever writer was loaded when the service started.
-const WEB_MODULES = ['./export-web.cjs', './web/writer.cjs', './aep/packet.cjs', './aep/publish.cjs', '../client/figmaImageGrade.js', '../host/figma/aeFilename.js']
+const WEB_MODULES = ['./export-web.cjs', './web/writer.cjs', './web/runtime.cjs', './web/project.cjs', './aep/packet.cjs', './aep/publish.cjs', '../client/figmaImageGrade.js', '../host/figma/aeFilename.js']
   .map(file => require.resolve(file));
 let webStamp = null;
 let webApi = null;
@@ -134,7 +134,7 @@ function start(options = {}) {
     if (req.method === 'GET' && pathname === '/health') {
       const meta = readInstallState(installDir);
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.end(JSON.stringify({service: 'f2a-aep', version: 3, appVersion: meta.version, canUpdate: meta.canInstall, updateSupported: true, aeVersions: AE_VERSIONS, preserveImageFilters: true, preserveBackgroundBlur: true, singleLayerLabel: true, webExport: true, psdExport: true, photoshopInsert: true, openFile: true, draining: !!draining})); return;
+      res.end(JSON.stringify({service: 'f2a-aep', version: 3, appVersion: meta.version, canUpdate: meta.canInstall, updateSupported: true, aeVersions: AE_VERSIONS, preserveImageFilters: true, preserveBackgroundBlur: true, singleLayerLabel: true, webExport: true, webBatch: true, psdExport: true, photoshopInsert: true, openFile: true, draining: !!draining})); return;
     }
     if (req.method === 'GET' && pathname === '/update/status') {
       res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
@@ -244,12 +244,18 @@ function start(options = {}) {
       }
       if (req.url === '/export-web') {
         const result = await enqueue(async () => {
-          const {publishWeb, chooseWebDestination} = loadWeb();
-          const prepared = await publishWeb(body.packet,
-            name => (options.chooseWebDestination || options.chooseDestination || chooseWebDestination)({...options, name}), options);
+          const {publishWeb, publishWebPage, exportWebBatch, chooseWebDestination} = loadWeb();
+          const choose = name => (options.chooseWebDestination || options.chooseDestination || chooseWebDestination)({...options, name});
+          // A continuation can only write to the directory picked for this batch.
+          const session = body.batchId && exports.get(body.batchId);
+          if (body.batchId && !session?.batch) throw new Error('画板导出已结束，请重新导出。');
+          const prepared = session
+            ? await exportWebBatch([body.packet], session.directory, {...options, update: true, allowWarnings: false})
+            : await (body.batch ? publishWebPage : publishWeb)(body.packet, choose, options);
           if (prepared.cancelled) return prepared;
-          const exportId = randomUUID();
-          exports.set(exportId, {directory: prepared.directory, file: prepared.entry, entry: prepared.entry, aeVersion: null});
+          const exportId = body.batchId || randomUUID();
+          exports.set(exportId, {directory: prepared.directory, file: prepared.entry, entry: prepared.entry,
+            batch: !!body.batch && !!body.more, aeVersion: null});
           return {...prepared, exportId};
         });
         res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
