@@ -407,6 +407,8 @@ async function testBrowserRendering(entryHtml, screenshotPath) {
         hiddenDisplay: getComputedStyle(window.F2A.layer('隐藏提示')).display,
         gradedDone: gradedImg ? gradedImg.getAttribute('data-graded') === 'true' : false,
         glassBackdrop: glassEl ? getComputedStyle(glassEl).backdropFilter : '',
+        glassFilter: getComputedStyle(glassEl).filter,
+        glassShadow: getComputedStyle(glassEl).boxShadow,
         hasRef: !!document.querySelector('.f2a-reference')
       };
     })()`);
@@ -422,6 +424,8 @@ async function testBrowserRendering(entryHtml, screenshotPath) {
     assert.equal(inspection.hiddenDisplay, 'none', 'Hidden layer stays hidden by default');
     assert.equal(inspection.gradedDone, true, 'Live Figma image grading must succeed over file:///');
     assert.match(inspection.glassBackdrop, /blur\(8px\)/, 'BACKGROUND_BLUR radius 16 maps to CSS backdrop-filter: blur(8px)');
+    assert.equal(inspection.glassFilter, 'none', 'Background blur leaves the foreground sharp');
+    assert.notEqual(inspection.glassShadow, 'none', 'The card keeps its shadow');
     assert.equal(inspection.hasRef, true);
 
     // Capture 1:1 rendered PNG and verify REAL PIXEL COLORS!
@@ -1273,7 +1277,7 @@ async function check() {
   };
   scene.exportAsync = async opts => opts?.format === 'SVG' ? Buffer.from('<svg width="640" height="420" viewBox="0 0 640 420"></svg>') : refPng;
 
-  // Export through actual figma-plugin/code.js with target: 'web', precompLayers: true, preserveImageFilters: true, rasterize.effects: false (native CSS blur/shadow)
+  // The panel enables effect rasterization by default. Backdrop blur still needs live CSS.
   h.messages.length = 0;
   await h.context.exportSelectionSVG(true, true, false, true, true, false, {
     target: 'web',
@@ -1281,7 +1285,7 @@ async function check() {
     preserveImageFilters: true,
     mergeBlends: false,
     nativeImageMasks: true,
-    rasterize: {effects: false, paints: true, imageCrops: true, masks: true, booleans: true},
+    rasterize: {effects: true, paints: true, imageCrops: true, masks: true, booleans: true},
   });
   const err = h.messages.find(m => m.type === 'error');
   assert.equal(err, undefined, err?.message);
@@ -1296,6 +1300,8 @@ async function check() {
     const staticRes = await exportWeb(packet, staticDir);
     assert.equal(fs.existsSync(path.join(staticDir, 'animations.js')), false);
     const staticHtml = await fsp.readFile(staticRes.entry, 'utf8');
+    const css = await fsp.readFile(path.join(staticDir, 'style.css'), 'utf8');
+    assert.ok(css.includes('-webkit-backdrop-filter: blur(8px);'));
     assert.doesNotMatch(staticHtml, /animations\.js/);
     await testBrowserRendering(staticRes.entry, null);
   } finally {
@@ -1329,6 +1335,8 @@ async function check() {
   const flatDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'f2a-web-flat-'));
   try {
     const flatRes = await exportWeb({...flatShip, images: flatImages}, flatDir);
+    const flatCss = await fsp.readFile(path.join(flatDir, 'style.css'), 'utf8');
+    assert.ok(flatCss.includes('backdrop-filter: blur(8px);'));
     assert.equal(flatRes.counts.containers, flatRes.counts.minimal, 'Flat mode wraps every layer in a minimal layer');
   } finally {
     await fsp.rm(flatDir, {recursive: true, force: true});

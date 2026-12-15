@@ -981,6 +981,12 @@ function _backgroundBlurs(n, effects, organize, rootId) {
   };
 }
 
+function _webBackdrop(n) {
+  return _webTarget && (n.effects || []).some(function (e) {
+    return e.type === 'BACKGROUND_BLUR' && e.visible !== false && e.radius > 0;
+  });
+}
+
 function _singleImageNeedsRaster(n, effects) {
   if (!n || _isContainer(n) || n.type === 'TEXT' || _maskSourceByNode[n.id]) return false;
   var image = false, crop = false, skew = false;
@@ -1000,7 +1006,7 @@ function _singleImageNeedsRaster(n, effects) {
   } catch (e) { return false; }
   if (_maskByNode[n.id] || _usesIndependentMask(n)) return false;
   if (image && crop && !skew) _requireRasterOption(n, 'imageCrops', '的自定义图片裁剪需要固定为 PNG');
-  var effect = _rasterOptions.effects && effects.length;
+  var effect = _rasterOptions.effects && effects.length && !_webBackdrop(n);
   return image && (crop || skew || effect);
 }
 function _shouldRasterVectorShape(n) {
@@ -1070,7 +1076,7 @@ function _collectRasterCandidates(root, organize, matchSourceRendering, mergedSc
     }
     var visibleEffects = (n.effects || []).filter(function (e) { return e.visible !== false; });
     var backdrops = visibleEffects.filter(function (e) { return e.type === 'BACKGROUND_BLUR'; });
-    if (backdrops.length && (!_webTarget || _rasterOptions.effects)) {
+    if (backdrops.length && !_webTarget) {
       var backdrop = _preserveBackgroundBlur && _backgroundBlurs(n, backdrops, organize, root.id);
       if (!backdrop) {
         _requireRasterOption(n, 'effects', '的背景模糊需要转为图片');
@@ -1094,7 +1100,8 @@ function _collectRasterCandidates(root, organize, matchSourceRendering, mergedSc
       _requireRasterOption(n, 'booleans', '未提供布尔运算的结果路径');
       add(n); return;
     }
-    if (_rasterOptions.effects) {
+    // PNGs cannot sample the live page behind them. Keep supported effects together on the CSS layer.
+    if (_rasterOptions.effects && !_webBackdrop(n)) {
       var localEffects = visibleEffects.filter(function (e) { return e.type !== 'DROP_SHADOW'; });
       // A blurred mask group must sample the combined silhouette on Figma's pixel grid.
       if (_webTarget && _isContainer(n) && n.children.some(function (c) { return c.isMask && c.visible !== false; }) &&
@@ -1539,7 +1546,7 @@ async function _bakeEditableShadows(root, organize) {
   var images = [];
   async function walk(n) {
     if (_rasterByNode[n.id] || _isHidden(n)) return;
-    if ((n.effects || []).some(function (e) { return e.type === 'DROP_SHADOW' && e.visible !== false; })) images.push(await _bakeNodeShadow(n, root, organize));
+    if (!_webBackdrop(n) && (n.effects || []).some(function (e) { return e.type === 'DROP_SHADOW' && e.visible !== false; })) images.push(await _bakeNodeShadow(n, root, organize));
     if (n.type !== 'BOOLEAN_OPERATION' && n.children)
       for (var c = 0; c < n.children.length; c++) await walk(n.children[c]);
   }
@@ -3345,7 +3352,7 @@ function collectShapes(root, organize, rasterFillByNode, outlineOpenStrokes, ras
       for (var gi = 0; gi < ge.length; gi++) {
         var gef = ge[gi];
         if (gef.visible === false) continue;
-        if (gef.type === 'BACKGROUND_BLUR' && _editableBackdrops[n.id]) continue;
+        if (gef.type === 'BACKGROUND_BLUR' && (_webTarget || _editableBackdrops[n.id])) continue;
         // organize mode: a container's blur goes on its precomp, not down onto the children
         if (organize && isGroup) continue;
         if ((gef.type === 'LAYER_BLUR' || gef.type === 'BACKGROUND_BLUR') && (gef.radius || 0) > groupBlur) {
@@ -3835,7 +3842,7 @@ function _blurOf(n) {
       for (var i = 0; i < es.length; i++) {
         var e = es[i];
         if (e.visible === false) continue;
-        if (e.type === 'BACKGROUND_BLUR' && _editableBackdrops[p.id]) continue;
+        if (e.type === 'BACKGROUND_BLUR' && (_webTarget || _editableBackdrops[p.id])) continue;
         if ((e.type === 'LAYER_BLUR' || e.type === 'BACKGROUND_BLUR') && (e.radius || 0) > b) b = e.radius || 0;
       }
     } catch (er) {}
