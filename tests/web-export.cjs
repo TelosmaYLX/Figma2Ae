@@ -389,12 +389,12 @@ async function testBrowserRendering(entryHtml, screenshotPath) {
     const probe = ui.slice(ui.indexOf('async function checkWebFonts('), ui.indexOf('  window.onmessage ='));
     const missing = await evalJs(`(async () => {
       let result;
-      const parent = {postMessage(m){ result = m.pluginMessage.missing; }};
+      const parent = {postMessage(m){ result = m.pluginMessage; }};
       ${probe}
-      await checkWebFonts(['Arial','Segoe UI','F2A-Uninstalled-12345']);
+      await checkWebFonts(['Arial','Segoe UI','Microsoft YaHei','SimSun','F2A-Uninstalled-12345'], 7);
       return result;
     })()`);
-    assert.deepEqual(missing, ['F2A-Uninstalled-12345']);
+    assert.deepEqual(missing, {type: 'web-fonts-checked', missing: ['F2A-Uninstalled-12345'], requestId: 7});
     const inspection = await evalJs(`(async function(){
       await document.fonts.ready;
       await window.F2A.ready;

@@ -120,7 +120,7 @@ function mockFigma(root) {
 
 function harness(root, code = source) {
   const {figma, messages, calls} = mockFigma(root);
-  const context = vm.createContext({__html__: '', figma});
+  const context = vm.createContext({__html__: '', figma, setTimeout, clearTimeout});
   vm.runInContext(code, context);
   return {context, figma, messages, calls, async run(useNodes = true, rasterGroups = true, organize = true, rasterTexts = false, options = {}) {
     messages.length = 0;

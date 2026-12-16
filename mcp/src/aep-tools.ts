@@ -27,6 +27,7 @@ interface PacketImage {
 }
 
 interface ExportPacket {
+  name?: string;
   sourceId?: string;
   images?: PacketImage[];
   preserveImageFilters?: boolean;
@@ -34,15 +35,23 @@ interface ExportPacket {
   preserveSkew?: boolean;
 }
 
+function formatExportError(error: Error & {nodeId?: string}) {
+  const message = /Figma 操作超时/.test(error.message)
+    ? error.message + '（可能是旧版 F2A 中继进程仍在后台运行，请关闭 Figma 中的 F2A 插件并结束旧的 relay.cjs 进程后重试）'
+    : error.message;
+  return error.nodeId ? JSON.stringify({error: message, nodeId: error.nodeId}) : message;
+}
+
 function createImageCache(persist = false) {
   const persisted = new Map<string, CachedImageEntry>();
   const meta: Record<string, { ext: string; natW: number; natH: number }> = Object.create(null);
   let totalBytes = 0;
 
-  return {
+  const cache = {
     meta,
     hydrate(packet: ExportPacket) {
       const local = new Map<string, CachedImageEntry>();
+      let cachedHits = 0;
       for (const image of packet.images || []) {
         if (!image.data && image.cachedHash) {
           const hit = local.get(image.cachedHash) || persisted.get(image.cachedHash);
@@ -56,6 +65,7 @@ function createImageCache(persist = false) {
           if (!image.natW) image.natW = hit.natW;
           if (!image.natH) image.natH = hit.natH;
           delete image.cachedHash;
+          cachedHits++;
         } else if (image.data && image.imageHash && !image.shadowBase && !image.bicubic) {
           const entry: CachedImageEntry = {
             data: image.data,
@@ -71,9 +81,10 @@ function createImageCache(persist = false) {
           }
         }
       }
-      return packet;
+      return { packet, cachedHits, imageCount: (packet.images || []).length };
     },
   };
+  return cache;
 }
 
 interface ToolExtra {
@@ -136,7 +147,8 @@ export function registerAepTools(server: McpServer,
       const {exportWeb, exportWebBatch} = require(path.join(__dirname, '..', 'scripts', 'export-web.cjs'));
       const cacheKey = batch ? randomUUID() : undefined;
       const imageCache = createImageCache(batch);
-      const exportNodes = async (selectionIds?: string[]) => {
+      const exportNodes = async (selectionIds?: string[], label?: string) => {
+        const started = performance.now();
         const packet = await send('f2a_export_html', {
           textMode,
           selectionIds,
@@ -148,7 +160,10 @@ export function registerAepTools(server: McpServer,
         if (!packet) throw new Error('MCP 未收到 HTML 导出数据，请重启 F2A 中继并重新打开插件。');
         if (selectionIds?.length === 1 && packet.sourceId !== selectionIds[0])
           throw new Error('导出的画板与指定节点不一致，请更新 F2A 插件。');
-        return imageCache.hydrate(packet);
+        const hydrated = imageCache.hydrate(packet);
+        const figmaMs = Math.round(performance.now() - started);
+        console.error(`[F2A export_html] ${label || 'selection'} (${packet.sourceId || '-'}${packet.name ? ' ' + packet.name : ''}): figma=${figmaMs}ms images=${hydrated.imageCount} cached=${hydrated.cachedHits}`);
+        return hydrated.packet;
       };
       if (batch) {
         const ids = nodeIds || (await send('get_selection', {}, signal) as {selection: {id: string}[]}).selection.map(item => item.id);
@@ -159,7 +174,7 @@ export function registerAepTools(server: McpServer,
           async function* packets() {
             for (let index = 0; index < ids.length; index++) {
               progress.emit(index, ids.length, `正在导出画板 ${index + 1} / ${ids.length}…`);
-              yield await exportNodes([ids[index]]);
+              yield await exportNodes([ids[index]], `board ${index + 1}/${ids.length}`);
               progress.emit(index + 1, ids.length, `已完成画板 ${index + 1} / ${ids.length}`);
             }
           }
@@ -178,8 +193,7 @@ export function registerAepTools(server: McpServer,
       return {content: [{type: 'text', text: JSON.stringify({...result, layers: path.join(directory, 'layers.json')})}]};
     } catch (error) {
       const failure = error as Error & {nodeId?: string};
-      return {isError: true, content: [{type: 'text', text: failure.nodeId
-        ? JSON.stringify({error: failure.message, nodeId: failure.nodeId}) : failure.message}]};
+      return {isError: true, content: [{type: 'text', text: formatExportError(failure)}]};
     }
   });
 
@@ -208,9 +222,12 @@ export function registerAepTools(server: McpServer,
       const imageCache = createImageCache(false);
       progress.emit(0, 2, '正在从 Figma 导出选区…');
       const result = await progress.withHeartbeat(async () => {
-        const packet = imageCache.hydrate(await send('f2a_export_aep', {
+        const started = performance.now();
+        const hydrated = imageCache.hydrate(await send('f2a_export_aep', {
           textMode, aeVersion, duration, frameRate, preserveImageFilters, preserveBackgroundBlur, preserveSkew, imageCache: true,
         }, signal) as ExportPacket);
+        const packet = hydrated.packet;
+        console.error(`[F2A export_aep] (${packet?.name || '-'}): figma=${Math.round(performance.now() - started)}ms images=${hydrated.imageCount} cached=${hydrated.cachedHits}`);
         if (preserveImageFilters && !packet?.preserveImageFilters)
           throw new Error('当前 Figma 插件未启用图片调色导出，请重新运行新版 F2A。');
         if (preserveBackgroundBlur && !packet?.preserveBackgroundBlur)
@@ -226,7 +243,7 @@ export function registerAepTools(server: McpServer,
     } catch (error) {
       const failure = error as Error & {nodeId?: string};
       return { isError: true, content: [{
-        type: 'text', text: failure.nodeId ? JSON.stringify({ error: failure.message, nodeId: failure.nodeId }) : failure.message,
+        type: 'text', text: formatExportError(failure),
       }] };
     }
   });

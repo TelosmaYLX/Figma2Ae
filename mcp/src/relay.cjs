@@ -31,7 +31,7 @@ function start({port = 7367, commandTimeout = 60000, exportTimeout = 0, idleTime
     // Only the WebSocket is used by Figma. HTTP commands are local Node-to-Node calls.
     if (req.headers.origin) { reply(res, 403, {error:'Browser HTTP requests are not supported'}); return; }
     if (req.method === 'GET' && req.url === '/health') {
-      reply(res, 200, {service:'f2a-mcp', version:1, pid:process.pid, sessions:sessions.size, htmlParts:true}); return;
+      reply(res, 200, {service:'f2a-mcp', version:1, pid:process.pid, sessions:sessions.size, htmlParts:true, unlimitedExport:exportTimeout === 0}); return;
     }
     if (req.method === 'GET' && req.url === '/sessions') {
       reply(res, 200, {sessions:[...sessions.values()].map(({info}) => info)}); return;

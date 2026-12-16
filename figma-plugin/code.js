@@ -2626,6 +2626,7 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
     // standalone scope as the artwork, before detaching instances or changing clips.
     if (!options.skipReferences) {
       for (var ri = 0; ri < copies.length; ri++) {
+        figma.ui.postMessage({ type: 'progress', message: '正在渲染原图对照 ' + (ri + 1) + '/' + copies.length + '…' });
         var original = originals[ri], reference = _rasterMeta(copies[ri], copies[ri], false);
         try { reference.rasterBytes = await _exportRasterPng(reference); }
         catch (referenceError) { throw _layerError(original, '图层「' + original.name + '」原图导出失败：' + referenceError.message); }
@@ -2663,7 +2664,7 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
     _zMap = buildZMap(node);
     if (node.isMask === true) throw _layerError(node, '蒙版「' + node.name + '」缺少作用内容，请选择其所在分组');
     buildImportMaps(node);
-    if (_webTarget && !_outlineTexts && !_rasterTexts) await _checkWebFonts(cacheKey);
+    if (_webTarget && !_outlineTexts && !_rasterTexts) await _checkWebFonts(cacheKey, options.fontCheckTimeoutMs);
     // The SVG route cannot choose a different text representation per layer.
     if (!useNodes && (Object.keys(_maskSourceByNode).length || (!_rasterTexts && Object.keys(_exportNodesById).some(function (id) {
       var layer = _exportNodesById[id];
@@ -2671,6 +2672,7 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
     })))) {
       useNodes = true; _includeRootContainer = !!organize; buildImportMaps(node);
     }
+    figma.ui.postMessage({ type: 'progress', message: '正在提取图层与特效…' });
     _subtreeFlagsByNode = {};
     var blendBake = _mergeBlends ? await _bakeBlendStacks(node, !!organize) : { images: [], stats: null };
     var matchSourceRendering = options.matchSourceRendering === true;
@@ -3250,13 +3252,39 @@ function _hasOpenContour(geometry) {
 
 var _missingWebFonts = {};
 var _resolveWebFonts;
+var _webFontRequestSeq = 0;
+var _webFontRequestId = 0;
 var _webFontCache = { key: null, checked: Object.create(null), missing: Object.create(null) };
 var _webAutoLineHeightCache = { key: null, values: Object.create(null) };
 var _imageSizeCache = { key: null, sizes: Object.create(null) };
 function _missingFont(n) {
   return n.hasMissingFont || (_webTarget && _missingWebFonts[n.id]);
 }
-async function _checkWebFonts(cacheKey) {
+function _requestMissingWebFonts(families, timeoutMs) {
+  return new Promise(function (resolve) {
+    var reqId = ++_webFontRequestSeq;
+    var settled = false;
+    var timer = null;
+    function finish(missing, timedOut) {
+      if (settled) return;
+      settled = true;
+      if (timer && typeof clearTimeout === 'function') clearTimeout(timer);
+      if (_webFontRequestId === reqId) {
+        _resolveWebFonts = null;
+        _webFontRequestId = 0;
+      }
+      resolve({ missing: Array.isArray(missing) ? missing : [], timedOut: !!timedOut });
+    }
+    _webFontRequestId = reqId;
+    _resolveWebFonts = function (missing) { finish(missing, false); };
+    var limit = typeof timeoutMs === 'number' && timeoutMs > 0 ? timeoutMs : 10000;
+    if (typeof setTimeout === 'function') {
+      timer = setTimeout(function () { finish([], true); }, limit);
+    }
+    figma.ui.postMessage({type:'check-web-fonts', families:families, requestId:reqId});
+  });
+}
+async function _checkWebFonts(cacheKey, timeoutMs) {
   var layers = new Map();
   Object.keys(_exportNodesById).forEach(function (id) {
     var n = _exportNodesById[id];
@@ -3277,12 +3305,12 @@ async function _checkWebFonts(cacheKey) {
     }
     var unchecked = families.filter(function (family) { return !_webFontCache.checked[family]; });
     if (unchecked.length) {
-      var newlyMissing = await new Promise(function (resolve) {
-        _resolveWebFonts = resolve;
-        figma.ui.postMessage({type:'check-web-fonts', families:unchecked});
-      });
-      unchecked.forEach(function (family) { _webFontCache.checked[family] = true; });
-      newlyMissing.forEach(function (family) { _webFontCache.missing[family] = true; });
+      figma.ui.postMessage({ type: 'progress', message: '正在检测本地字体…' });
+      var probe = await _requestMissingWebFonts(unchecked, timeoutMs);
+      if (!probe.timedOut) {
+        unchecked.forEach(function (family) { _webFontCache.checked[family] = true; });
+        probe.missing.forEach(function (family) { _webFontCache.missing[family] = true; });
+      }
       _emitExportProgress(true);
     }
     families.forEach(function (family) {
@@ -3292,12 +3320,10 @@ async function _checkWebFonts(cacheKey) {
     });
     return;
   }
-  var missing = await new Promise(function (resolve) {
-    _resolveWebFonts = resolve;
-    figma.ui.postMessage({type:'check-web-fonts', families:families});
-  });
+  figma.ui.postMessage({ type: 'progress', message: '正在检测本地字体…' });
+  var result = await _requestMissingWebFonts(families, timeoutMs);
   _emitExportProgress(true);
-  missing.forEach(function (family) {
+  result.missing.forEach(function (family) {
     layers.get(family).forEach(function (id) { _missingWebFonts[id] = true; });
   });
 }
@@ -4453,8 +4479,12 @@ function _hasClientStorage() {
 
 figma.ui.onmessage = function (msg) {
   if (msg.type === 'web-fonts-checked' && _resolveWebFonts) {
-    _resolveWebFonts(msg.missing);
-    _resolveWebFonts = null;
+    if (msg.requestId == null || msg.requestId === _webFontRequestId) {
+      var resolveFonts = _resolveWebFonts;
+      _resolveWebFonts = null;
+      _webFontRequestId = 0;
+      resolveFonts(msg.missing);
+    }
     return;
   }
   if (typeof F2AMCP !== 'undefined' && F2AMCP.resume(msg)) {

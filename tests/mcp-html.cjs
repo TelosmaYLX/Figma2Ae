@@ -202,7 +202,28 @@ async function checkBatchTimeoutAndCaching() {
       assert.ok(flat.some(item => item.name === 'Missing Text' && item.kind === 'shape'), 'cached missing-font detection must outline missing text on every board');
       assert.ok(!flat.some(item => item.name === 'Missing Text' && item.kind === 'text'), 'cached missing-font detection must not keep missing text as live text');
     }
-    console.log('PASS: MCP HTML export unlimited timeout, progress notifications, reused font checks, and cross-board image caching');
+    // Verify socket disconnect during an active agent export clears busy state instead of deadlocking.
+    const dropDir = path.join(root, 'after-drop');
+    const origExportAsync = board1.exportAsync;
+    let releaseSlow;
+    board1.exportAsync = async opts => {
+      await new Promise(resolve => { releaseSlow = resolve; });
+      return origExportAsync.call(board1, opts);
+    };
+    const droppedCall = client.tool('export_html', {directory: path.join(root, 'dropped'), nodeIds: [board1.id]});
+    for (let i = 0; i < 40 && !releaseSlow; i++) await new Promise(r => setTimeout(r, 20));
+    assert.ok(releaseSlow, 'export should be in flight before disconnecting');
+    await plugin.close();
+    const droppedReply = await droppedCall;
+    assert.equal(droppedReply.isError, true);
+    assert.match(droppedReply.content[0].text, /断开/);
+    releaseSlow();
+    board1.exportAsync = origExportAsync;
+    await new Promise(r => setTimeout(r, 50));
+    // Reconnect a fresh socket via the UI's own connectMcp or verify UI unlocked aepBusy/export-aep button.
+    assert.equal(plugin.elements['export-aep'].disabled, false, 'UI must clear aepBusy after MCP socket disconnect');
+    plugin = null;
+    console.log('PASS: MCP HTML export unlimited timeout, progress notifications, reused font checks, cross-board image caching, and disconnect recovery');
   } finally {
     if (plugin) await plugin.close();
     await client.close();

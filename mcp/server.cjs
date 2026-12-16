@@ -44925,14 +44925,19 @@ var import_node_fs2 = require("node:fs");
 var import_node_path7 = __toESM(require("node:path"));
 var IMAGE_CACHE_MAX_BYTES = 256 * 1024 * 1024;
 var PROGRESS_HEARTBEAT_MS = 15e3;
+function formatExportError(error62) {
+  const message = /Figma 操作超时/.test(error62.message) ? error62.message + "\uFF08\u53EF\u80FD\u662F\u65E7\u7248 F2A \u4E2D\u7EE7\u8FDB\u7A0B\u4ECD\u5728\u540E\u53F0\u8FD0\u884C\uFF0C\u8BF7\u5173\u95ED Figma \u4E2D\u7684 F2A \u63D2\u4EF6\u5E76\u7ED3\u675F\u65E7\u7684 relay.cjs \u8FDB\u7A0B\u540E\u91CD\u8BD5\uFF09" : error62.message;
+  return error62.nodeId ? JSON.stringify({ error: message, nodeId: error62.nodeId }) : message;
+}
 function createImageCache(persist = false) {
   const persisted = /* @__PURE__ */ new Map();
   const meta3 = /* @__PURE__ */ Object.create(null);
   let totalBytes = 0;
-  return {
+  const cache = {
     meta: meta3,
     hydrate(packet) {
       const local = /* @__PURE__ */ new Map();
+      let cachedHits = 0;
       for (const image of packet.images || []) {
         if (!image.data && image.cachedHash) {
           const hit = local.get(image.cachedHash) || persisted.get(image.cachedHash);
@@ -44946,6 +44951,7 @@ function createImageCache(persist = false) {
           if (!image.natW) image.natW = hit.natW;
           if (!image.natH) image.natH = hit.natH;
           delete image.cachedHash;
+          cachedHits++;
         } else if (image.data && image.imageHash && !image.shadowBase && !image.bicubic) {
           const entry = {
             data: image.data,
@@ -44961,9 +44967,10 @@ function createImageCache(persist = false) {
           }
         }
       }
-      return packet;
+      return { packet, cachedHits, imageCount: (packet.images || []).length };
     }
   };
+  return cache;
 }
 function createProgressReporter(extra) {
   const token = extra._meta?.progressToken;
@@ -45014,7 +45021,8 @@ function registerAepTools(server2, send2) {
       const { exportWeb, exportWebBatch } = require(import_node_path7.default.join(__dirname, "..", "scripts", "export-web.cjs"));
       const cacheKey = batch ? (0, import_node_crypto2.randomUUID)() : void 0;
       const imageCache = createImageCache(batch);
-      const exportNodes = async (selectionIds) => {
+      const exportNodes = async (selectionIds, label) => {
+        const started = performance.now();
         const packet = await send2("f2a_export_html", {
           textMode,
           selectionIds,
@@ -45026,7 +45034,10 @@ function registerAepTools(server2, send2) {
         if (!packet) throw new Error("MCP \u672A\u6536\u5230 HTML \u5BFC\u51FA\u6570\u636E\uFF0C\u8BF7\u91CD\u542F F2A \u4E2D\u7EE7\u5E76\u91CD\u65B0\u6253\u5F00\u63D2\u4EF6\u3002");
         if (selectionIds?.length === 1 && packet.sourceId !== selectionIds[0])
           throw new Error("\u5BFC\u51FA\u7684\u753B\u677F\u4E0E\u6307\u5B9A\u8282\u70B9\u4E0D\u4E00\u81F4\uFF0C\u8BF7\u66F4\u65B0 F2A \u63D2\u4EF6\u3002");
-        return imageCache.hydrate(packet);
+        const hydrated = imageCache.hydrate(packet);
+        const figmaMs = Math.round(performance.now() - started);
+        console.error(`[F2A export_html] ${label || "selection"} (${packet.sourceId || "-"}${packet.name ? " " + packet.name : ""}): figma=${figmaMs}ms images=${hydrated.imageCount} cached=${hydrated.cachedHits}`);
+        return hydrated.packet;
       };
       if (batch) {
         const ids = nodeIds2 || (await send2("get_selection", {}, signal)).selection.map((item) => item.id);
@@ -45037,7 +45048,7 @@ function registerAepTools(server2, send2) {
           async function* packets() {
             for (let index = 0; index < ids.length; index++) {
               progress.emit(index, ids.length, `\u6B63\u5728\u5BFC\u51FA\u753B\u677F ${index + 1} / ${ids.length}\u2026`);
-              yield await exportNodes([ids[index]]);
+              yield await exportNodes([ids[index]], `board ${index + 1}/${ids.length}`);
               progress.emit(index + 1, ids.length, `\u5DF2\u5B8C\u6210\u753B\u677F ${index + 1} / ${ids.length}`);
             }
           }
@@ -45056,7 +45067,7 @@ function registerAepTools(server2, send2) {
       return { content: [{ type: "text", text: JSON.stringify({ ...result2, layers: import_node_path7.default.join(directory, "layers.json") }) }] };
     } catch (error62) {
       const failure2 = error62;
-      return { isError: true, content: [{ type: "text", text: failure2.nodeId ? JSON.stringify({ error: failure2.message, nodeId: failure2.nodeId }) : failure2.message }] };
+      return { isError: true, content: [{ type: "text", text: formatExportError(failure2) }] };
     }
   });
   server2.registerTool("export_aep", {
@@ -45082,7 +45093,8 @@ function registerAepTools(server2, send2) {
       const imageCache = createImageCache(false);
       progress.emit(0, 2, "\u6B63\u5728\u4ECE Figma \u5BFC\u51FA\u9009\u533A\u2026");
       const result2 = await progress.withHeartbeat(async () => {
-        const packet = imageCache.hydrate(await send2("f2a_export_aep", {
+        const started = performance.now();
+        const hydrated = imageCache.hydrate(await send2("f2a_export_aep", {
           textMode,
           aeVersion,
           duration: duration3,
@@ -45092,6 +45104,8 @@ function registerAepTools(server2, send2) {
           preserveSkew,
           imageCache: true
         }, signal));
+        const packet = hydrated.packet;
+        console.error(`[F2A export_aep] (${packet?.name || "-"}): figma=${Math.round(performance.now() - started)}ms images=${hydrated.imageCount} cached=${hydrated.cachedHits}`);
         if (preserveImageFilters && !packet?.preserveImageFilters)
           throw new Error("\u5F53\u524D Figma \u63D2\u4EF6\u672A\u542F\u7528\u56FE\u7247\u8C03\u8272\u5BFC\u51FA\uFF0C\u8BF7\u91CD\u65B0\u8FD0\u884C\u65B0\u7248 F2A\u3002");
         if (preserveBackgroundBlur && !packet?.preserveBackgroundBlur)
@@ -45108,7 +45122,7 @@ function registerAepTools(server2, send2) {
       const failure2 = error62;
       return { isError: true, content: [{
         type: "text",
-        text: failure2.nodeId ? JSON.stringify({ error: failure2.message, nodeId: failure2.nodeId }) : failure2.message
+        text: formatExportError(failure2)
       }] };
     }
   });

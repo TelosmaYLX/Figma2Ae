@@ -3793,7 +3793,7 @@ function start({ port = 7367, commandTimeout = 6e4, exportTimeout = 0, idleTimeo
       return;
     }
     if (req.method === "GET" && req.url === "/health") {
-      reply(res, 200, { service: "f2a-mcp", version: 1, pid: process.pid, sessions: sessions.size, htmlParts: true });
+      reply(res, 200, { service: "f2a-mcp", version: 1, pid: process.pid, sessions: sessions.size, htmlParts: true, unlimitedExport: exportTimeout === 0 });
       return;
     }
     if (req.method === "GET" && req.url === "/sessions") {

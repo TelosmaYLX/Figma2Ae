@@ -379,7 +379,11 @@
     };
     mcpSocket.onerror = function () { mcpStatus(false); };
     mcpSocket.onclose = function () {
-      mcpStatus(false);
+      var closedSocket = this;
+      if (mcpSocket === closedSocket) mcpStatus(false);
+      if (agentAep && agentAep.socket === closedSocket) {
+        endAgentAep(agentAep, new Error('MCP 连接已断开。'));
+      }
       if (!mcpRetryTimer) mcpRetryTimer = setTimeout(function () { mcpRetryTimer = null; connectMcp(); }, 1500);
     };
   }
@@ -1029,13 +1033,16 @@
     if (agentAep !== job) return;
     if (error && job.socket === mcpSocket)
       mcpSend({type:'result', id:job.id, error:error.message, nodeId:error.nodeId});
-    agentAep = aepPacket = imgAsm = null;
+    agentAep = aepPacket = imgAsm = localImageCache = null;
     aepMode = aepBusy = false;
     updateButton();
     say(error ? error.message : '选区已发送给 MCP。', error ? 'err' : 'ok', error && error.nodeId);
   }
   function finishAep() {
-    if (!aepPacket) return;
+    if (!aepPacket) {
+      if (agentAep) endAgentAep(agentAep, new Error('导出数据包不完整，请重试。'));
+      return;
+    }
     var packet = aepPacket, agent = agentAep, isWeb = agent ? agent.web : exportFormat === 'web', isPsd = !agent && exportFormat === 'psd'; aepPacket = null;
     var sendToPhotoshop = !agent && exportFormat === 'photoshop';
     var batch = isWeb && !agent ? webBatch : null, nextBoard = false;
@@ -1097,28 +1104,105 @@
   }
 
   // messages from code.js (main thread)
-  async function checkWebFonts(families) {
-    var ctx = document.createElement('canvas').getContext('2d');
-    function width(font) {
-      ctx.font = '64px ' + font;
-      return ctx.measureText('WiLm0123').width;
+  async function checkWebFonts(families, requestId) {
+    var missing = [];
+    try {
+      var list = Array.isArray(families) ? families : [];
+      var canvas = document.createElement('canvas');
+      var ctx = canvas && typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
+      if (ctx && typeof ctx.measureText === 'function') {
+        var latin = 'WiLm0123';
+        function width(font) {
+          ctx.font = '64px ' + font;
+          return ctx.measureText(latin).width;
+        }
+        var baseMono = width('monospace');
+        var baseSerif = width('serif');
+        var baseSans = width('sans-serif');
+        var cjkCanvas = null, cjkCtx = null, baseCjkSerif = null, baseCjkSans = null;
+        function renderCjkGlyph(font) {
+          if (!cjkCtx) {
+            cjkCanvas = document.createElement('canvas');
+            cjkCanvas.width = 48; cjkCanvas.height = 48;
+            cjkCtx = cjkCanvas && typeof cjkCanvas.getContext === 'function' ? cjkCanvas.getContext('2d') : null;
+          }
+          if (!cjkCtx || typeof cjkCtx.fillText !== 'function' || typeof cjkCtx.clearRect !== 'function' || typeof cjkCtx.getImageData !== 'function') return null;
+          cjkCtx.clearRect(0, 0, 48, 48);
+          cjkCtx.fillStyle = '#000';
+          cjkCtx.textBaseline = 'top';
+          cjkCtx.font = '36px ' + font;
+          cjkCtx.fillText('永', 4, 4);
+          return cjkCtx.getImageData(0, 0, 48, 48).data;
+        }
+        function pixelsEqual(a, b) {
+          if (!a || !b || a.length !== b.length) return false;
+          for (var k = 3; k < a.length; k += 4) {
+            if (a[k] !== b[k]) return false;
+          }
+          return true;
+        }
+        function hasCjkGlyph(face) {
+          if (typeof ctx.getImageData !== 'function' || typeof ctx.fillText !== 'function') return false;
+          if (!baseCjkSerif) {
+            baseCjkSerif = renderCjkGlyph('serif');
+            baseCjkSans = renderCjkGlyph('sans-serif');
+          }
+          if (!baseCjkSerif || !baseCjkSans) return false;
+          return !pixelsEqual(renderCjkGlyph(face + ', serif'), baseCjkSerif) ||
+                 !pixelsEqual(renderCjkGlyph(face + ', sans-serif'), baseCjkSans);
+        }
+        function probeLocalFace(family) {
+          if (typeof FontFace !== 'function') return Promise.resolve(false);
+          var candidates = [family, family + ' Regular'];
+          return new Promise(function (resolve) {
+            var settled = false, remaining = candidates.length;
+            var timer = typeof setTimeout === 'function' ? setTimeout(function () {
+              if (!settled) { settled = true; resolve(false); }
+            }, 2000) : null;
+            function done(ok) {
+              if (settled) return;
+              settled = true;
+              if (timer && typeof clearTimeout === 'function') clearTimeout(timer);
+              resolve(ok);
+            }
+            for (var i = 0; i < candidates.length; i++) {
+              try {
+                new FontFace('f2a-probe', 'local(' + JSON.stringify(candidates[i]) + ')').load().then(
+                  function () { done(true); },
+                  function () { if (--remaining === 0) done(false); }
+                );
+              } catch (_) {
+                if (--remaining === 0) done(false);
+              }
+            }
+          });
+        }
+        var available = await Promise.all(list.map(async function (family) {
+          try {
+            var name = String(family || '');
+            var face = JSON.stringify(name);
+            // CSS families can differ from the full face names accepted by local().
+            var wMono = width(face + ', monospace');
+            var wSerif = width(face + ', serif');
+            if (wMono === wSerif) return true;
+            if (wMono !== baseMono || wSerif !== baseSerif || width(face + ', sans-serif') !== baseSans) return true;
+            if (hasCjkGlyph(face)) return true;
+            return await probeLocalFace(name);
+          } catch (_) { return false; }
+        }));
+        missing = list.filter(function (_, i) { return !available[i]; });
+      }
+    } catch (_) {
+      missing = [];
     }
-    var available = await Promise.all(families.map(async function (family) {
-      var face = JSON.stringify(family);
-      // CSS families can differ from the full face names accepted by local().
-      if (width(face + ', monospace') === width(face + ', serif')) return true;
-      try {
-        await new FontFace('f2a-probe', 'local(' + face + ')').load();
-        return true;
-      } catch (_) { return false; }
-    }));
-    var missing = families.filter(function (_, i) { return !available[i]; });
-    parent.postMessage({pluginMessage:{type:'web-fonts-checked', missing:missing}}, '*');
+    var reply = {type:'web-fonts-checked', missing:missing};
+    if (requestId != null) reply.requestId = requestId;
+    parent.postMessage({pluginMessage:reply}, '*');
   }
   window.onmessage = function (event) {
     var msg = event.data.pluginMessage;
     if (!msg) return;
-    if (msg.type === 'check-web-fonts') { checkWebFonts(msg.families); return; }
+    if (msg.type === 'check-web-fonts') { checkWebFonts(msg.families, msg.requestId); return; }
     if (msg.tag === '@figwright/yield' && msg.kind === 'yield-request') {
       parent.postMessage({pluginMessage:{tag:msg.tag, kind:'yield-resume', id:msg.id, background:document.hidden === true}}, '*');
       return;

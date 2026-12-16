@@ -71,6 +71,18 @@ async function checkLocalFonts() {
   assert.ok(!h.messages.some(m => m.type === 'check-web-fonts'));
   h.figma.missingLocalFonts = [];
   assert.equal((await run('web')).ship.texts.length, 3);
+  // If the UI never replies to check-web-fonts, export must recover via timeout instead of deadlocking.
+  const origPost = h.figma.ui.postMessage;
+  h.figma.ui.postMessage = m => {
+    if (m.type === 'check-web-fonts') return;
+    origPost(m);
+  };
+  try {
+    const recovered = await h.run(true, false, true, false, {target: 'web', skipReferences: true, fontCheckTimeoutMs: 50});
+    assert.equal(recovered.ship.texts.length, 3);
+  } finally {
+    h.figma.ui.postMessage = origPost;
+  }
 }
 
 async function check() {
