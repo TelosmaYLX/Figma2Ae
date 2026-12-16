@@ -91,9 +91,11 @@ async function check(installed, {get = request} = {}) {
   let notes = typeof manifest.notes === 'string' ? manifest.notes.trim() : '';
   if (!notes) {
     try {
-      const body = await get(api + 'tags/v' + version, 'application/vnd.github.text+json', 1024 * 1024);
+      const body = await get(api + 'tags/v' + version, 'application/vnd.github+json', 1024 * 1024);
       const release = JSON.parse(body.toString('utf8'));
-      notes = (typeof release.body_text === 'string' ? release.body_text : release.body || '').trim();
+      // The default JSON media type keeps the raw Markdown body so the panel can render it.
+      notes = (typeof release.body === 'string' && release.body ? release.body
+        : (typeof release.body_text === 'string' ? release.body_text : '')).trim();
     } catch (error) {} // Older manifests use Release notes when the public API is available.
   }
   return {version, notes, sha256: manifest.sha256, url: downloads + 'download/v' + version + '/' + manifest.file};

@@ -10,6 +10,7 @@ const {once} = require('node:events');
 const {execFile} = require('node:child_process');
 const {promisify} = require('node:util');
 const aepServer = require('../scripts/aep-server.cjs');
+const {createDocument} = require('./fake-dom.cjs');
 
 const run = promisify(execFile);
 const root = path.resolve(__dirname, '..');
@@ -151,16 +152,15 @@ async function verifyFigmaBannerUi() {
 
   function mountUi(fetchImpl) {
     const elements = {}, timers = [];
+    const documentObj = createDocument();
     for (const m of html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)) {
-      elements[m[1]] = {
-        checked: /\bchecked\b/.test(m[0]),
-        disabled: /\bdisabled\b/.test(m[0]),
-        hidden: /\bhidden\b/.test(m[0]),
-        textContent: '',
-        className: '',
-        set innerHTML(_) { assert.fail('UI banner must never assign innerHTML'); }
-      };
+      const element = documentObj.createElement('div');
+      element.checked = /\bchecked\b/.test(m[0]);
+      element.disabled = /\bdisabled\b/.test(m[0]);
+      element.hidden = /\bhidden\b/.test(m[0]);
+      elements[m[1]] = element;
     }
+    documentObj.getElementById = id => elements[id] || null;
     elements['raster-scale'].value = '1';
     elements['text-mode'].value = 'vector';
     elements['native-image-masks'].value = 'separate';
@@ -171,7 +171,7 @@ async function verifyFigmaBannerUi() {
     const windowObj = {};
     const ctx = vm.createContext({
       window: windowObj,
-      document: {getElementById: id => elements[id] || null},
+      document: documentObj,
       Date: {now: () => clock},
       setTimeout(fn, delay) { const handle = {fn, delay, cleared: false}; timers.push(handle); return handle; },
       clearTimeout(handle) { if (handle) handle.cleared = true; },

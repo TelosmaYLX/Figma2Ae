@@ -8,6 +8,7 @@ const vm = require('node:vm');
 const {createHash} = require('node:crypto');
 const {EventEmitter} = require('node:events');
 const {check, install, runInstaller} = require('../client/updateRelease.js');
+const {createDocument, serializeChildren} = require('./fake-dom.cjs');
 
 async function verifyDetachedInstaller() {
   const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'f2a-installer-'));
@@ -33,8 +34,9 @@ async function verifyDetachedInstaller() {
 
 async function verifyPanel() {
   const source = await fs.readFile(path.join(__dirname, '../client/updatePanel.js'), 'utf8');
+  const markdownSource = await fs.readFile(path.join(__dirname, '../client/markdown.js'), 'utf8');
   const extension = path.resolve('F2A test install');
-  const changelog = '修复图片名称 <蒙版>\n改进 AEP 导出';
+  const changelog = '## 修复\n\n- 修复图片名称 <蒙版>\n- 改进 **AEP** 导出';
   const available = {version: '1.2.0', url: 'fixture.zip', notes: changelog};
   for (const {installedPackage, release} of [
     {installedPackage: false, release: available},
@@ -45,15 +47,18 @@ async function verifyPanel() {
     const update = !!release;
     const canInstall = installedPackage && update;
     const button = {hidden: true, textContent: '检查更新'}, notice = {hidden: true, open: false}, refresh = {disabled: false};
-    const version = {}, title = {}, notes = {set innerHTML(_) { assert.fail('Release notes must be plain text'); }};
+    const document = createDocument();
+    const version = document.createElement('span'), title = document.createElement('span');
+    const notes = document.createElement('div');
     const elements = {'mk-update': button, 'mk-refresh': refresh, 'mk-update-notice': notice, 'mk-version': version,
       'mk-update-title': title, 'mk-update-notes': notes};
     const reports = [], checks = [];
     let installations = 0, checkError;
-    vm.runInNewContext(source, {
+    const context = {
       window: {__adobe_cep__: {getSystemPath: () => extension}, MKReport: message => reports.push(message)},
       process: {platform: 'win32'},
-      document: {getElementById: id => elements[id]},
+      document: {getElementById: id => elements[id], createElement: document.createElement,
+        createTextNode: document.createTextNode},
       require(name) {
         if (name === 'path') return path;
         if (name === 'fs') return {
@@ -71,7 +76,10 @@ async function verifyPanel() {
           installations++;
         }};
       }
-    });
+    };
+    vm.runInNewContext(markdownSource, context);
+    assert.equal(typeof context.window.F2AMarkdown.render, 'function', 'The AE panel loads the Markdown renderer');
+    vm.runInNewContext(source, context);
     assert.equal(button.hidden, false, 'The update entry is visible in both package and source panels');
     assert.equal(version.textContent, 'v1.1.0');
     await new Promise(resolve => setImmediate(resolve));
@@ -80,10 +88,13 @@ async function verifyPanel() {
     assert.equal(notice.open, false);
     if (update) {
       assert.equal(title.textContent, 'v1.2.0 · 有可用更新');
-      assert.equal(notes.textContent, release.notes || '暂无发布说明。');
+      assert.equal(notes.textContent, release.notes ? '修复修复图片名称 <蒙版>改进 AEP 导出' : '暂无发布说明。');
+      assert.equal(serializeChildren(notes), release.notes
+        ? '<h2>修复</h2><ul><li><p>修复图片名称 &lt;蒙版&gt;</p></li><li><p>改进 <strong>AEP</strong> 导出</p></li></ul>'
+        : '<p>暂无发布说明。</p>');
       assert.match(reports[0], /发现新版 v1\.2\.0/);
     } else {
-      assert.equal(notes.textContent, undefined);
+      assert.equal(notes.textContent, '');
       assert.deepEqual(reports, []);
     }
     assert.equal(button.textContent, canInstall ? '更新到 1.2.0' : '检查更新');
@@ -156,7 +167,7 @@ async function verify() {
   const requested = [];
   const get = async (url, accept) => {
     requested.push(url);
-    assert.equal(accept, url === notesUrl ? 'application/vnd.github.text+json' : 'application/octet-stream');
+    assert.equal(accept, url === notesUrl ? 'application/vnd.github+json' : 'application/octet-stream');
     const reply = replies.get(url);
     if (reply instanceof Error) throw reply;
     if (!reply) throw Object.assign(new Error('Not found'), {status: 404});
@@ -175,11 +186,13 @@ async function verify() {
   assert.deepEqual(requested, [latest], 'A manifest that includes notes needs no GitHub API request');
   delete manifest.notes;
   manifest.file = 'F2A-Windows-x64.zip';
-  assert.equal((await check('1.9.0', options)).notes, 'Release notes\nLegacy path fix');
+  assert.equal((await check('1.9.0', options)).notes, '## Earlier release notes');
   delete release.body_text;
   const legacyUpdate = await check('1.9.0', options);
   assert.equal(legacyUpdate.url, downloads + 'download/v1.10.0/F2A-Windows-x64.zip');
   assert.equal(legacyUpdate.notes, release.body);
+  delete release.body;
+  assert.equal((await check('1.9.0', options)).notes, '');
   replies.set(notesUrl, Object.assign(new Error('API rate limit'), {status: 403}));
   const limited = await check('1.9.0', options);
   assert.equal(limited.url, legacyUpdate.url);

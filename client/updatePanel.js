@@ -20,6 +20,26 @@
   var updater = require(path.join(extension, 'client/updateRelease.js'));
   var pending = null;
   function report(message, failed) { window.MKReport(message, failed); }
+  function renderNotes(text) {
+    var renderer = window.F2AMarkdown;
+    if (renderer && typeof renderer.render === 'function') renderer.render(notes, text);
+    else notes.textContent = text;
+  }
+  if (notes && typeof notes.addEventListener === 'function') {
+    notes.addEventListener('click', function (event) {
+      var target = event && event.target;
+      while (target && target !== notes && !(target.tagName && String(target.tagName).toLowerCase() === 'a')) {
+        target = target.parentNode;
+      }
+      if (!target || target === notes) return;
+      var href = typeof target.getAttribute === 'function' ? target.getAttribute('href') : '';
+      if (!href || !/^(https?:\/\/|mailto:)/i.test(href)) return;
+      if (event.preventDefault) event.preventDefault();
+      if (window.cep && window.cep.util && typeof window.cep.util.openURLInDefaultBrowser === 'function') {
+        window.cep.util.openURLInDefaultBrowser(href);
+      }
+    });
+  }
   async function check(interactive) {
     button.disabled = true;
     button.textContent = '检查中…';
@@ -29,7 +49,7 @@
       notice.hidden = !update;
       if (update) {
         noticeTitle.textContent = 'v' + update.version + ' · 有可用更新';
-        notes.textContent = update.notes || '暂无发布说明。';
+        renderNotes(update.notes || '暂无发布说明。');
         if (interactive) notice.open = true;
         report('发现新版 v' + update.version + (canInstall ? '。' : '，源码版请通过 Git 更新。'));
       } else if (interactive) report('暂无可用更新。');
