@@ -27,6 +27,6 @@ if ($LASTEXITCODE -ne 0) { throw 'Cannot register F2A MCP in Codex.' }
 # Keep enough time for operations that report progress while Figma renders.
 $mcpText = [IO.File]::ReadAllText($mcpConfig)
 $mcpHeader = '(?m)^\[mcp_servers\.' + [regex]::Escape($Name) + '\]\r?$'
-$mcpText = [regex]::Replace($mcpText, $mcpHeader, ('$0' + "`nstartup_timeout_sec = 60`ntool_timeout_sec = 120"))
+$mcpText = [regex]::Replace($mcpText, $mcpHeader, ('$0' + "`nstartup_timeout_sec = 60`ntool_timeout_sec = 1800"))
 [IO.File]::WriteAllText($mcpConfig, $mcpText, (New-Object System.Text.UTF8Encoding $false))
 Write-Output 'F2A MCP configured. Reconnect MCP to use the Figma tools and ae_status for After Effects.'

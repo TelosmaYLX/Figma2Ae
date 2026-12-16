@@ -1,7 +1,120 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
+
+const IMAGE_CACHE_MAX_BYTES = 256 * 1024 * 1024;
+const PROGRESS_HEARTBEAT_MS = 15_000;
+
+interface CachedImageEntry {
+  data: string;
+  ext: string;
+  natW: number;
+  natH: number;
+}
+
+interface PacketImage {
+  data?: string;
+  ext?: string;
+  natW?: number;
+  natH?: number;
+  imageHash?: string;
+  cachedHash?: string;
+  sourceId?: string | null;
+  shadowBase?: unknown;
+  bicubic?: unknown;
+}
+
+interface ExportPacket {
+  sourceId?: string;
+  images?: PacketImage[];
+  preserveImageFilters?: boolean;
+  preserveBackgroundBlur?: boolean;
+  preserveSkew?: boolean;
+}
+
+function createImageCache(persist = false) {
+  const persisted = new Map<string, CachedImageEntry>();
+  const meta: Record<string, { ext: string; natW: number; natH: number }> = Object.create(null);
+  let totalBytes = 0;
+
+  return {
+    meta,
+    hydrate(packet: ExportPacket) {
+      const local = new Map<string, CachedImageEntry>();
+      for (const image of packet.images || []) {
+        if (!image.data && image.cachedHash) {
+          const hit = local.get(image.cachedHash) || persisted.get(image.cachedHash);
+          if (!hit) {
+            const error = new Error('图片缓存缺失，请重试导出。') as Error & { nodeId?: string };
+            if (image.sourceId) error.nodeId = image.sourceId;
+            throw error;
+          }
+          image.data = hit.data;
+          if (!image.ext) image.ext = hit.ext;
+          if (!image.natW) image.natW = hit.natW;
+          if (!image.natH) image.natH = hit.natH;
+          delete image.cachedHash;
+        } else if (image.data && image.imageHash && !image.shadowBase && !image.bicubic) {
+          const entry: CachedImageEntry = {
+            data: image.data,
+            ext: image.ext || 'png',
+            natW: image.natW || 0,
+            natH: image.natH || 0,
+          };
+          if (!local.has(image.imageHash)) local.set(image.imageHash, entry);
+          if (persist && !persisted.has(image.imageHash) && totalBytes + entry.data.length <= IMAGE_CACHE_MAX_BYTES) {
+            persisted.set(image.imageHash, entry);
+            meta[image.imageHash] = { ext: entry.ext, natW: entry.natW, natH: entry.natH };
+            totalBytes += entry.data.length;
+          }
+        }
+      }
+      return packet;
+    },
+  };
+}
+
+interface ToolExtra {
+  signal: AbortSignal;
+  _meta?: { progressToken?: string | number };
+  sendNotification?: (notification: { method: string; params: Record<string, unknown> }) => Promise<void>;
+}
+
+function createProgressReporter(extra: ToolExtra) {
+  const token = extra._meta?.progressToken;
+  const sendNotification = extra.sendNotification;
+  let current = 0;
+  let currentTotal: number | undefined;
+  let currentMessage: string | undefined;
+
+  const emit = (progress: number, total?: number, message?: string) => {
+    current = progress;
+    if (total !== undefined) currentTotal = total;
+    if (message !== undefined) currentMessage = message;
+    if (token == null || typeof sendNotification !== 'function') return;
+    const params: Record<string, unknown> = { progressToken: token, progress: current };
+    if (currentTotal !== undefined) params.total = currentTotal;
+    if (currentMessage) params.message = currentMessage;
+    void sendNotification({ method: 'notifications/progress', params }).catch(() => {});
+  };
+
+  async function withHeartbeat<T>(task: () => Promise<T>): Promise<T> {
+    if (token == null || typeof sendNotification !== 'function') return task();
+    const timer = setInterval(() => {
+      emit(current, currentTotal, currentMessage);
+    }, PROGRESS_HEARTBEAT_MS);
+    if (typeof timer.unref === 'function') timer.unref();
+    try {
+      return await task();
+    } finally {
+      clearInterval(timer);
+    }
+  }
+
+  return { emit, withHeartbeat };
+}
 
 export function registerAepTools(server: McpServer,
   send: (command: string, params: object, signal: AbortSignal) => Promise<unknown>) {
@@ -16,27 +129,52 @@ export function registerAepTools(server: McpServer,
       fit: z.enum(['width', 'fit']).default('width').describe('Scale to viewport width for scrolling pages, or fit the whole design.'),
     },
     annotations: { destructiveHint: false, readOnlyHint: false },
-  }, async ({directory, textMode, fit, batch, nodeIds}, {signal}) => {
+  }, async ({directory, textMode, fit, batch, nodeIds}, extra) => {
+    const {signal} = extra;
+    const progress = createProgressReporter(extra);
     try {
       const {exportWeb, exportWebBatch} = require(path.join(__dirname, '..', 'scripts', 'export-web.cjs'));
+      const cacheKey = batch ? randomUUID() : undefined;
+      const imageCache = createImageCache(batch);
       const exportNodes = async (selectionIds?: string[]) => {
-        const packet = await send('f2a_export_html', {textMode, selectionIds}, signal) as {sourceId?: string};
+        const packet = await send('f2a_export_html', {
+          textMode,
+          selectionIds,
+          cacheKey,
+          imageCache: true,
+          cachedImageMeta: batch ? imageCache.meta : undefined,
+        }, signal) as ExportPacket;
         signal.throwIfAborted();
         if (!packet) throw new Error('MCP 未收到 HTML 导出数据，请重启 F2A 中继并重新打开插件。');
         if (selectionIds?.length === 1 && packet.sourceId !== selectionIds[0])
           throw new Error('导出的画板与指定节点不一致，请更新 F2A 插件。');
-        return packet;
+        return imageCache.hydrate(packet);
       };
       if (batch) {
         const ids = nodeIds || (await send('get_selection', {}, signal) as {selection: {id: string}[]}).selection.map(item => item.id);
         if (!ids.length) throw new Error('请至少选择一个画板。');
-        async function* packets() {
-          for (const id of ids) yield await exportNodes([id]);
-        }
-        const result = await exportWebBatch(packets(), directory, {fit, signal});
+        const decodedCache = new Map();
+        progress.emit(0, ids.length, `准备导出 ${ids.length} 个画板…`);
+        const result = await progress.withHeartbeat(async () => {
+          async function* packets() {
+            for (let index = 0; index < ids.length; index++) {
+              progress.emit(index, ids.length, `正在导出画板 ${index + 1} / ${ids.length}…`);
+              yield await exportNodes([ids[index]]);
+              progress.emit(index + 1, ids.length, `已完成画板 ${index + 1} / ${ids.length}`);
+            }
+          }
+          return exportWebBatch(packets(), directory, {fit, signal, decodedCache});
+        });
         return {content: [{type: 'text', text: JSON.stringify(result)}]};
       }
-      const result = await exportWeb(await exportNodes(nodeIds), directory, {fit, signal});
+      progress.emit(0, 2, '正在从 Figma 导出选区…');
+      const result = await progress.withHeartbeat(async () => {
+        const packet = await exportNodes(nodeIds);
+        progress.emit(1, 2, '正在生成静态 HTML…');
+        const out = await exportWeb(packet, directory, {fit, signal});
+        progress.emit(2, 2, 'HTML 导出完成');
+        return out;
+      });
       return {content: [{type: 'text', text: JSON.stringify({...result, layers: path.join(directory, 'layers.json')})}]};
     } catch (error) {
       const failure = error as Error & {nodeId?: string};
@@ -60,19 +198,30 @@ export function registerAepTools(server: McpServer,
       preserveSkew: z.boolean().optional().describe('Override the panel option to preserve skewed images/texts with skew Nulls instead of rasterizing them flat.'),
     },
     annotations: { destructiveHint: true, readOnlyHint: false },
-  }, async ({ destination, textMode, aeVersion, duration, frameRate, preserveImageFilters, preserveBackgroundBlur, preserveSkew }, { signal }) => {
+  }, async ({ destination, textMode, aeVersion, duration, frameRate, preserveImageFilters, preserveBackgroundBlur, preserveSkew }, extra) => {
+    const { signal } = extra;
+    const progress = createProgressReporter(extra);
     try {
       const entry = path.join(__dirname, '..', 'scripts', 'export-aep.cjs');
       if (!existsSync(entry)) throw new Error('缺少 AEP 导出组件，请重新安装 F2A');
       const { publishAep } = require(entry);
-      const packet = await send('f2a_export_aep', { textMode, aeVersion, duration, frameRate, preserveImageFilters, preserveBackgroundBlur, preserveSkew }, signal);
-      if (preserveImageFilters && !(packet as {preserveImageFilters?: boolean})?.preserveImageFilters)
-        throw new Error('当前 Figma 插件未启用图片调色导出，请重新运行新版 F2A。');
-      if (preserveBackgroundBlur && !(packet as {preserveBackgroundBlur?: boolean})?.preserveBackgroundBlur)
-        throw new Error('当前 Figma 插件未启用背景模糊导出，请重新运行新版 F2A。');
-      if (preserveSkew && !(packet as {preserveSkew?: boolean})?.preserveSkew)
-        throw new Error('当前 Figma 插件未启用斜切变换导出，请重新运行新版 F2A。');
-      const result = await publishAep(packet, () => destination, { signal });
+      const imageCache = createImageCache(false);
+      progress.emit(0, 2, '正在从 Figma 导出选区…');
+      const result = await progress.withHeartbeat(async () => {
+        const packet = imageCache.hydrate(await send('f2a_export_aep', {
+          textMode, aeVersion, duration, frameRate, preserveImageFilters, preserveBackgroundBlur, preserveSkew, imageCache: true,
+        }, signal) as ExportPacket);
+        if (preserveImageFilters && !packet?.preserveImageFilters)
+          throw new Error('当前 Figma 插件未启用图片调色导出，请重新运行新版 F2A。');
+        if (preserveBackgroundBlur && !packet?.preserveBackgroundBlur)
+          throw new Error('当前 Figma 插件未启用背景模糊导出，请重新运行新版 F2A。');
+        if (preserveSkew && !packet?.preserveSkew)
+          throw new Error('当前 Figma 插件未启用斜切变换导出，请重新运行新版 F2A。');
+        progress.emit(1, 2, '正在生成 AEP 工程…');
+        const out = await publishAep(packet, () => destination, { signal });
+        progress.emit(2, 2, 'AEP 导出完成');
+        return out;
+      });
       return { content: [{ type: 'text', text: JSON.stringify(result) }] };
     } catch (error) {
       const failure = error as Error & {nodeId?: string};

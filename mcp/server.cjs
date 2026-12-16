@@ -7353,23 +7353,78 @@ var require_launcher = __commonJS({
 var require_bridge = __commonJS({
   "mcp/src/bridge.cjs"(exports2, module2) {
     "use strict";
+    var http = require("node:http");
     var { ensureRelay: ensureRelay2 } = require_launcher();
     var selectedSession = null;
+    function createAbortError(signal) {
+      if (signal?.reason instanceof Error) return signal.reason;
+      const error62 = new Error(typeof signal?.reason === "string" ? signal.reason : "The operation was aborted");
+      error62.name = "AbortError";
+      return error62;
+    }
+    function postRelay(port, route, body, signal) {
+      return new Promise((resolve6, reject) => {
+        if (signal?.aborted) {
+          reject(createAbortError(signal));
+          return;
+        }
+        const payload = body === void 0 ? null : Buffer.from(JSON.stringify(body), "utf8");
+        const headers = payload === null ? {} : {
+          "Content-Type": "application/json",
+          "Content-Length": payload.length
+        };
+        let settled = false;
+        const cleanup = () => {
+          if (signal) signal.removeEventListener("abort", onAbort);
+        };
+        const finish = (error62, value2) => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          if (error62) reject(error62);
+          else resolve6(value2);
+        };
+        const req = http.request({
+          hostname: "127.0.0.1",
+          port,
+          path: route,
+          method: payload === null ? "GET" : "POST",
+          headers
+        }, (res) => {
+          const chunks = [];
+          res.on("data", (chunk) => chunks.push(chunk));
+          res.on("end", () => {
+            try {
+              const result2 = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+              if (res.statusCode < 200 || res.statusCode >= 300) {
+                const error62 = new Error(result2.error || "HTTP " + res.statusCode);
+                error62.nodeId = result2.nodeId;
+                finish(error62);
+                return;
+              }
+              finish(null, result2);
+            } catch (error62) {
+              finish(error62);
+            }
+          });
+          res.on("error", finish);
+        });
+        req.setTimeout(0);
+        const onAbort = () => {
+          const error62 = createAbortError(signal);
+          req.destroy(error62);
+          finish(error62);
+        };
+        if (signal) signal.addEventListener("abort", onAbort, { once: true });
+        req.on("error", finish);
+        if (payload !== null) req.write(payload);
+        req.end();
+      });
+    }
     async function request(route, body, signal) {
       await new Promise((resolve6, reject) => ensureRelay2((error62) => error62 ? reject(error62) : resolve6()));
-      const response = await fetch("http://127.0.0.1:" + (process.env.F2A_MCP_PORT || 7367) + route, body === void 0 ? {} : {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-        signal
-      });
-      const result2 = await response.json();
-      if (!response.ok) {
-        const error62 = new Error(result2.error);
-        error62.nodeId = result2.nodeId;
-        throw error62;
-      }
-      return result2;
+      const port = Number(process.env.F2A_MCP_PORT || 7367);
+      return postRelay(port, route, body, signal);
     }
     async function status2() {
       return request("/sessions");
@@ -44865,8 +44920,82 @@ function registerSurehandTools(server2) {
 }
 
 // mcp/src/aep-tools.ts
+var import_node_crypto2 = require("node:crypto");
 var import_node_fs2 = require("node:fs");
 var import_node_path7 = __toESM(require("node:path"));
+var IMAGE_CACHE_MAX_BYTES = 256 * 1024 * 1024;
+var PROGRESS_HEARTBEAT_MS = 15e3;
+function createImageCache(persist = false) {
+  const persisted = /* @__PURE__ */ new Map();
+  const meta3 = /* @__PURE__ */ Object.create(null);
+  let totalBytes = 0;
+  return {
+    meta: meta3,
+    hydrate(packet) {
+      const local = /* @__PURE__ */ new Map();
+      for (const image of packet.images || []) {
+        if (!image.data && image.cachedHash) {
+          const hit = local.get(image.cachedHash) || persisted.get(image.cachedHash);
+          if (!hit) {
+            const error62 = new Error("\u56FE\u7247\u7F13\u5B58\u7F3A\u5931\uFF0C\u8BF7\u91CD\u8BD5\u5BFC\u51FA\u3002");
+            if (image.sourceId) error62.nodeId = image.sourceId;
+            throw error62;
+          }
+          image.data = hit.data;
+          if (!image.ext) image.ext = hit.ext;
+          if (!image.natW) image.natW = hit.natW;
+          if (!image.natH) image.natH = hit.natH;
+          delete image.cachedHash;
+        } else if (image.data && image.imageHash && !image.shadowBase && !image.bicubic) {
+          const entry = {
+            data: image.data,
+            ext: image.ext || "png",
+            natW: image.natW || 0,
+            natH: image.natH || 0
+          };
+          if (!local.has(image.imageHash)) local.set(image.imageHash, entry);
+          if (persist && !persisted.has(image.imageHash) && totalBytes + entry.data.length <= IMAGE_CACHE_MAX_BYTES) {
+            persisted.set(image.imageHash, entry);
+            meta3[image.imageHash] = { ext: entry.ext, natW: entry.natW, natH: entry.natH };
+            totalBytes += entry.data.length;
+          }
+        }
+      }
+      return packet;
+    }
+  };
+}
+function createProgressReporter(extra) {
+  const token = extra._meta?.progressToken;
+  const sendNotification = extra.sendNotification;
+  let current = 0;
+  let currentTotal;
+  let currentMessage;
+  const emit = (progress, total, message) => {
+    current = progress;
+    if (total !== void 0) currentTotal = total;
+    if (message !== void 0) currentMessage = message;
+    if (token == null || typeof sendNotification !== "function") return;
+    const params = { progressToken: token, progress: current };
+    if (currentTotal !== void 0) params.total = currentTotal;
+    if (currentMessage) params.message = currentMessage;
+    void sendNotification({ method: "notifications/progress", params }).catch(() => {
+    });
+  };
+  async function withHeartbeat(task) {
+    if (token == null || typeof sendNotification !== "function") return task();
+    const timer = setInterval(() => {
+      emit(current, currentTotal, currentMessage);
+    }, PROGRESS_HEARTBEAT_MS);
+    if (typeof timer.unref === "function") timer.unref();
+    try {
+      return await task();
+    } finally {
+      clearInterval(timer);
+    }
+  }
+  return { emit, withHeartbeat };
+}
 function registerAepTools(server2, send2) {
   server2.registerTool("export_html", {
     description: "Export Figma or OpenPencil layers as static HTML. Use batch for separate artboards with a pages.json manifest. Returns a page preview path and layer metadata.",
@@ -44878,27 +45007,52 @@ function registerAepTools(server2, send2) {
       fit: external_exports.enum(["width", "fit"]).default("width").describe("Scale to viewport width for scrolling pages, or fit the whole design.")
     },
     annotations: { destructiveHint: false, readOnlyHint: false }
-  }, async ({ directory, textMode, fit, batch, nodeIds: nodeIds2 }, { signal }) => {
+  }, async ({ directory, textMode, fit, batch, nodeIds: nodeIds2 }, extra) => {
+    const { signal } = extra;
+    const progress = createProgressReporter(extra);
     try {
       const { exportWeb, exportWebBatch } = require(import_node_path7.default.join(__dirname, "..", "scripts", "export-web.cjs"));
+      const cacheKey = batch ? (0, import_node_crypto2.randomUUID)() : void 0;
+      const imageCache = createImageCache(batch);
       const exportNodes = async (selectionIds) => {
-        const packet = await send2("f2a_export_html", { textMode, selectionIds }, signal);
+        const packet = await send2("f2a_export_html", {
+          textMode,
+          selectionIds,
+          cacheKey,
+          imageCache: true,
+          cachedImageMeta: batch ? imageCache.meta : void 0
+        }, signal);
         signal.throwIfAborted();
         if (!packet) throw new Error("MCP \u672A\u6536\u5230 HTML \u5BFC\u51FA\u6570\u636E\uFF0C\u8BF7\u91CD\u542F F2A \u4E2D\u7EE7\u5E76\u91CD\u65B0\u6253\u5F00\u63D2\u4EF6\u3002");
         if (selectionIds?.length === 1 && packet.sourceId !== selectionIds[0])
           throw new Error("\u5BFC\u51FA\u7684\u753B\u677F\u4E0E\u6307\u5B9A\u8282\u70B9\u4E0D\u4E00\u81F4\uFF0C\u8BF7\u66F4\u65B0 F2A \u63D2\u4EF6\u3002");
-        return packet;
+        return imageCache.hydrate(packet);
       };
       if (batch) {
         const ids = nodeIds2 || (await send2("get_selection", {}, signal)).selection.map((item) => item.id);
         if (!ids.length) throw new Error("\u8BF7\u81F3\u5C11\u9009\u62E9\u4E00\u4E2A\u753B\u677F\u3002");
-        async function* packets() {
-          for (const id of ids) yield await exportNodes([id]);
-        }
-        const result3 = await exportWebBatch(packets(), directory, { fit, signal });
+        const decodedCache = /* @__PURE__ */ new Map();
+        progress.emit(0, ids.length, `\u51C6\u5907\u5BFC\u51FA ${ids.length} \u4E2A\u753B\u677F\u2026`);
+        const result3 = await progress.withHeartbeat(async () => {
+          async function* packets() {
+            for (let index = 0; index < ids.length; index++) {
+              progress.emit(index, ids.length, `\u6B63\u5728\u5BFC\u51FA\u753B\u677F ${index + 1} / ${ids.length}\u2026`);
+              yield await exportNodes([ids[index]]);
+              progress.emit(index + 1, ids.length, `\u5DF2\u5B8C\u6210\u753B\u677F ${index + 1} / ${ids.length}`);
+            }
+          }
+          return exportWebBatch(packets(), directory, { fit, signal, decodedCache });
+        });
         return { content: [{ type: "text", text: JSON.stringify(result3) }] };
       }
-      const result2 = await exportWeb(await exportNodes(nodeIds2), directory, { fit, signal });
+      progress.emit(0, 2, "\u6B63\u5728\u4ECE Figma \u5BFC\u51FA\u9009\u533A\u2026");
+      const result2 = await progress.withHeartbeat(async () => {
+        const packet = await exportNodes(nodeIds2);
+        progress.emit(1, 2, "\u6B63\u5728\u751F\u6210\u9759\u6001 HTML\u2026");
+        const out = await exportWeb(packet, directory, { fit, signal });
+        progress.emit(2, 2, "HTML \u5BFC\u51FA\u5B8C\u6210");
+        return out;
+      });
       return { content: [{ type: "text", text: JSON.stringify({ ...result2, layers: import_node_path7.default.join(directory, "layers.json") }) }] };
     } catch (error62) {
       const failure2 = error62;
@@ -44918,19 +45072,37 @@ function registerAepTools(server2, send2) {
       preserveSkew: external_exports.boolean().optional().describe("Override the panel option to preserve skewed images/texts with skew Nulls instead of rasterizing them flat.")
     },
     annotations: { destructiveHint: true, readOnlyHint: false }
-  }, async ({ destination, textMode, aeVersion, duration: duration3, frameRate, preserveImageFilters, preserveBackgroundBlur, preserveSkew }, { signal }) => {
+  }, async ({ destination, textMode, aeVersion, duration: duration3, frameRate, preserveImageFilters, preserveBackgroundBlur, preserveSkew }, extra) => {
+    const { signal } = extra;
+    const progress = createProgressReporter(extra);
     try {
       const entry = import_node_path7.default.join(__dirname, "..", "scripts", "export-aep.cjs");
       if (!(0, import_node_fs2.existsSync)(entry)) throw new Error("\u7F3A\u5C11 AEP \u5BFC\u51FA\u7EC4\u4EF6\uFF0C\u8BF7\u91CD\u65B0\u5B89\u88C5 F2A");
       const { publishAep } = require(entry);
-      const packet = await send2("f2a_export_aep", { textMode, aeVersion, duration: duration3, frameRate, preserveImageFilters, preserveBackgroundBlur, preserveSkew }, signal);
-      if (preserveImageFilters && !packet?.preserveImageFilters)
-        throw new Error("\u5F53\u524D Figma \u63D2\u4EF6\u672A\u542F\u7528\u56FE\u7247\u8C03\u8272\u5BFC\u51FA\uFF0C\u8BF7\u91CD\u65B0\u8FD0\u884C\u65B0\u7248 F2A\u3002");
-      if (preserveBackgroundBlur && !packet?.preserveBackgroundBlur)
-        throw new Error("\u5F53\u524D Figma \u63D2\u4EF6\u672A\u542F\u7528\u80CC\u666F\u6A21\u7CCA\u5BFC\u51FA\uFF0C\u8BF7\u91CD\u65B0\u8FD0\u884C\u65B0\u7248 F2A\u3002");
-      if (preserveSkew && !packet?.preserveSkew)
-        throw new Error("\u5F53\u524D Figma \u63D2\u4EF6\u672A\u542F\u7528\u659C\u5207\u53D8\u6362\u5BFC\u51FA\uFF0C\u8BF7\u91CD\u65B0\u8FD0\u884C\u65B0\u7248 F2A\u3002");
-      const result2 = await publishAep(packet, () => destination, { signal });
+      const imageCache = createImageCache(false);
+      progress.emit(0, 2, "\u6B63\u5728\u4ECE Figma \u5BFC\u51FA\u9009\u533A\u2026");
+      const result2 = await progress.withHeartbeat(async () => {
+        const packet = imageCache.hydrate(await send2("f2a_export_aep", {
+          textMode,
+          aeVersion,
+          duration: duration3,
+          frameRate,
+          preserveImageFilters,
+          preserveBackgroundBlur,
+          preserveSkew,
+          imageCache: true
+        }, signal));
+        if (preserveImageFilters && !packet?.preserveImageFilters)
+          throw new Error("\u5F53\u524D Figma \u63D2\u4EF6\u672A\u542F\u7528\u56FE\u7247\u8C03\u8272\u5BFC\u51FA\uFF0C\u8BF7\u91CD\u65B0\u8FD0\u884C\u65B0\u7248 F2A\u3002");
+        if (preserveBackgroundBlur && !packet?.preserveBackgroundBlur)
+          throw new Error("\u5F53\u524D Figma \u63D2\u4EF6\u672A\u542F\u7528\u80CC\u666F\u6A21\u7CCA\u5BFC\u51FA\uFF0C\u8BF7\u91CD\u65B0\u8FD0\u884C\u65B0\u7248 F2A\u3002");
+        if (preserveSkew && !packet?.preserveSkew)
+          throw new Error("\u5F53\u524D Figma \u63D2\u4EF6\u672A\u542F\u7528\u659C\u5207\u53D8\u6362\u5BFC\u51FA\uFF0C\u8BF7\u91CD\u65B0\u8FD0\u884C\u65B0\u7248 F2A\u3002");
+        progress.emit(1, 2, "\u6B63\u5728\u751F\u6210 AEP \u5DE5\u7A0B\u2026");
+        const out = await publishAep(packet, () => destination, { signal });
+        progress.emit(2, 2, "AEP \u5BFC\u51FA\u5B8C\u6210");
+        return out;
+      });
       return { content: [{ type: "text", text: JSON.stringify(result2) }] };
     } catch (error62) {
       const failure2 = error62;
@@ -45031,13 +45203,13 @@ function registerAeMotionTools(server2, call, jsx) {
 }
 
 // mcp/src/ae-motion-reuse-tools.ts
-var import_node_crypto3 = require("node:crypto");
+var import_node_crypto4 = require("node:crypto");
 var import_promises7 = require("node:fs/promises");
 var import_node_os2 = __toESM(require("node:os"));
 var import_node_path9 = __toESM(require("node:path"));
 
 // mcp/src/motion-library.ts
-var import_node_crypto2 = require("node:crypto");
+var import_node_crypto3 = require("node:crypto");
 var import_promises6 = require("node:fs/promises");
 var import_node_os = __toESM(require("node:os"));
 var import_node_path8 = __toESM(require("node:path"));
@@ -45117,7 +45289,7 @@ var artifact = external_exports.object({
   slug: external_exports.string().optional()
 });
 function hash2(data) {
-  return (0, import_node_crypto2.createHash)("sha256").update(JSON.stringify(data), "utf8").digest("hex");
+  return (0, import_node_crypto3.createHash)("sha256").update(JSON.stringify(data), "utf8").digest("hex");
 }
 function libraryPath() {
   const local = process.env.LOCALAPPDATA ? import_node_path8.default.join(process.env.LOCALAPPDATA, "F2A") : import_node_path8.default.join(import_node_os.default.homedir(), ".f2a");
@@ -45176,7 +45348,7 @@ async function saveMotion(name, tags, data) {
   const clipData = clip.parse(data);
   const record2 = {
     schemaVersion: 1,
-    id: (0, import_node_crypto2.randomUUID)(),
+    id: (0, import_node_crypto3.randomUUID)(),
     name,
     tags,
     createdAt: (/* @__PURE__ */ new Date()).toISOString(),
@@ -45309,7 +45481,7 @@ function registerAeMotionReuseTools(server2, call, jsx) {
     annotations: { readOnlyHint: true }
   }, async (source, { signal }) => {
     const data = await snapshot({ ...source, includeStatic: true }, signal);
-    const id = (0, import_node_crypto3.randomUUID)();
+    const id = (0, import_node_crypto4.randomUUID)();
     recording = { id, snapshot: data, scope: source.scope };
     return result({
       recording_id: id,

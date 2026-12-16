@@ -67,7 +67,7 @@ function Register-Codex {
     # Keep enough time for operations that report progress while Figma renders.
     $text = [IO.File]::ReadAllText($codexPatch)
     $header = '(?m)^\[mcp_servers\.' + [regex]::Escape($Name) + '\]\r?$'
-    $text = [regex]::Replace($text, $header, ('$0' + "`nstartup_timeout_sec = 60`ntool_timeout_sec = 120"))
+    $text = [regex]::Replace($text, $header, ('$0' + "`nstartup_timeout_sec = 60`ntool_timeout_sec = 1800"))
     [IO.File]::WriteAllText($codexPatch, $text, (New-Object System.Text.UTF8Encoding $false))
     Write-Host "  已注册 MCP：$Name -> $entry"
 }

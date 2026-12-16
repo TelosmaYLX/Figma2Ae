@@ -353,7 +353,8 @@
   var toolButtons = { 'detach-instances': 'detach', 'convert-groups': 'group-to-frame', 'expand-groups': 'expand', 'delete-hidden': 'delete-hidden', 'mark-blends': 'mark-blends', 'clear-blends': 'clear-blends' };
   var mcpSocket = null, mcpRetryTimer = null, mcpExecuting = false, mcpAepParts = false, mcpHtmlParts = false;
   var agentAep = null;
-  var selectionIds = [], webBatch = null;
+  var selectionIds = [], webBatch = null, localImageCache = null;
+  var LOCAL_IMAGE_CACHE_MAX_BYTES = 128 * 1024 * 1024;
   var availableUpdate = null, updatingApp = false, updatePollTimer = null;
   window.f2aMcpReady = false;
   function mcpStatus(on) {
@@ -755,6 +756,9 @@
     }
     var params = message.params || {}, settings = exportSettings(true, message.command === 'f2a_export_html' ? 'web' : 'aep');
     if (settings.target === 'web' && params.selectionIds) settings.selectionIds = params.selectionIds;
+    if (typeof params.cacheKey === 'string' && params.cacheKey) settings.cacheKey = params.cacheKey;
+    if (params.imageCache === true) settings.imageCache = true;
+    if (params.cachedImageMeta && typeof params.cachedImageMeta === 'object') settings.cachedImageMeta = params.cachedImageMeta;
     if (typeof params.preserveImageFilters === 'boolean') settings.preserveImageFilters = params.preserveImageFilters;
     if (typeof params.preserveBackgroundBlur === 'boolean') settings.preserveBackgroundBlur = params.preserveBackgroundBlur;
     if (typeof params.preserveSkew === 'boolean') settings.preserveSkew = params.preserveSkew;
@@ -762,10 +766,11 @@
       settings.outlineTexts = params.textMode === 'vector';
       settings.rasterTexts = params.textMode === 'png';
     }
-    agentAep = {web:settings.target === 'web', id:message.id, socket:mcpSocket, parts:settings.target === 'web' ? mcpHtmlParts : mcpAepParts, aeVersion:params.aeVersion || $('aep-version').value,
+    agentAep = {web:settings.target === 'web', id:message.id, socket:mcpSocket, parts:settings.target === 'web' ? mcpHtmlParts : mcpAepParts,
+      imageCache:params.imageCache === true, aeVersion:params.aeVersion || $('aep-version').value,
       duration:params.duration != null ? Number(params.duration) : selectedNumber('aep-duration', 10),
       frameRate:params.frameRate != null ? Number(params.frameRate) : selectedNumber('aep-fps', 30)};
-    aepMode = aepBusy = true; aepPacket = imgAsm = null;
+    aepMode = aepBusy = true; aepPacket = imgAsm = localImageCache = null;
     message.params = settings;
     updateButton(); say('正在导出选区…');
     return true;
@@ -774,12 +779,15 @@
     exportFormat = format || (direct ? 'aep' : 'ae');
     var settings = exportSettings(direct, exportFormat);
     organize = settings.organize;
-    aepMode = direct; aepPacket = null; imgAsm = null;
+    aepMode = direct; aepPacket = null; imgAsm = null; localImageCache = Object.create(null);
     aepResultId = null; $('open-aep-folder').hidden = true; $('open-export-file').hidden = true; $('open-web-preview').hidden = true;
     exporting = true; updateButton();
     blendNotice = '';
+    settings.imageCache = true;
     if (webBatch) {
       settings.selectionIds = [webBatch.ids[webBatch.index]];
+      settings.cacheKey = webBatch.cacheKey;
+      settings.cachedImageMeta = webBatch.imageMeta;
       say('正在导出画板 ' + (webBatch.index + 1) + ' / ' + webBatch.ids.length + '…');
     } else say((organize || settings.precompLayers) ? '正在导出可编辑分组…' : '正在导出…');
     parent.postMessage({ pluginMessage: Object.assign({type:'ship-selection'}, settings) }, '*');
@@ -855,7 +863,9 @@
     webBatch = null;
     if (format === 'web' && $('web-batch').checked) {
       if (!selectionIds.length) { say('请重新选择画板。', 'err'); return; }
-      webBatch = {ids: selectionIds.slice(), index: 0, exportId: null};
+      webBatch = {ids: selectionIds.slice(), index: 0, exportId: null,
+        cacheKey: Date.now().toString(36) + '-' + Math.random().toString(36).slice(2),
+        imageCache: Object.create(null), imageMeta: Object.create(null), imageBytes: 0};
     }
     aepBusy = true; aepResultId = null; $('open-aep-folder').hidden = true; $('open-export-file').hidden = true; $('open-web-preview').hidden = true; updateButton();
     say(format === 'photoshop' ? '正在连接本地导出服务…' : (format === 'psd' ? '正在连接 PSD 导出服务…' : (format === 'web' ? '正在连接网页导出服务…' : '正在连接 AEP 导出服务…')));
@@ -1004,6 +1014,7 @@
   }
   function sendAgentAep(job, packet) {
     if (job.socket !== mcpSocket || job.socket.readyState !== 1) throw new Error('MCP 连接已断开。');
+    mcpSend({type:'progress', id:job.id});
     if (!job.parts) {
       mcpSend({type:'result', id:job.id, result:packet});
       return;
@@ -1040,7 +1051,12 @@
     say(sendToPhotoshop ? '正在将图层放入 Photoshop…' : status);
     var prepared = Promise.resolve();
     packet.images.forEach(function (image) {
-      if (image.shadowBase || image.bicubic) prepared = prepared.then(function () { return prepareImage(image); });
+      if (image.shadowBase || image.bicubic) prepared = prepared.then(function () {
+        if (agent && agent.socket === mcpSocket) mcpSend({type:'progress', id:agent.id});
+        return prepareImage(image).then(function () {
+          if (agent && agent.socket === mcpSocket) mcpSend({type:'progress', id:agent.id});
+        });
+      });
     });
     prepared.then(function () {
       if (agent) { sendAgentAep(agent, packet); return; }
@@ -1074,6 +1090,7 @@
         else if (sendToPhotoshop) say(err.message, 'err', err.nodeId);
         else say((isPsd ? 'PSD 导出失败：' : (isWeb ? 'HTML 导出失败：' : 'AEP 导出失败：')) + err.message, 'err', err.nodeId);
       }).then(function () {
+        localImageCache = null;
         if (nextBoard) beginExport(true, 'web');
         else if (!agent) { webBatch = null; aepMode = aepBusy = false; updateButton(); }
       });
@@ -1133,7 +1150,7 @@
         var failure = new Error(msg.message); failure.nodeId = msg.nodeId;
         endAgentAep(agentAep, failure); return;
       }
-      exporting = aepBusy = aepMode = false; webBatch = aepPacket = imgAsm = null;
+      exporting = aepBusy = aepMode = false; webBatch = aepPacket = imgAsm = localImageCache = null;
       cancelBridge(msg.message);
       say(msg.message, 'err', msg.nodeId);
     }
@@ -1141,6 +1158,7 @@
     var batch = bridgePending;
     if (msg.type === 'images-done') {
       if (aepMode) { finishAep(); return; }
+      localImageCache = null;
       if (batch) batch.prepared.then(function () {
         if (batch === bridgePending) sendBridge(batch, {type:'images-complete'}, true);
       });
@@ -1149,12 +1167,35 @@
     if (msg.type === 'image-chunk') {
       if (!aepMode && !batch) return;
       // reassemble ~1MB base64 string chunks (strings cross the sandbox cheaply)
-      if (msg.seq === 0) { imgAsm = { meta: msg.meta, parts: [] }; }
+      if (msg.seq === 0) { imgAsm = { meta: msg.meta, parts: [], cachedHash: msg.cachedHash || null }; }
       if (!imgAsm) return;
-      imgAsm.parts.push(msg.dataPart);
+      if (msg.dataPart) imgAsm.parts.push(msg.dataPart);
       say('正在接收图片 ' + (msg.index + 1) + '/' + msg.total + '（分片 ' + (msg.seq + 1) + '/' + msg.parts + '）…');
       if (msg.seq === msg.parts - 1) {
-        var img = imgAsm.meta; img.data = imgAsm.parts.join(''); imgAsm = null;
+        var img = imgAsm.meta, cachedHash = imgAsm.cachedHash;
+        img.data = imgAsm.parts.join('');
+        imgAsm = null;
+        var agentCaching = !!(agentAep && agentAep.imageCache);
+        if (!agentCaching) {
+          if (cachedHash) {
+            var restored = (localImageCache && localImageCache[cachedHash]) || (webBatch && webBatch.imageCache && webBatch.imageCache[cachedHash]);
+            if (typeof restored !== 'string') {
+              window.onmessage({data:{pluginMessage:{type:'error',message:'图片缓存缺失，请重试导出。',nodeId:img.sourceId || null}}});
+              return;
+            }
+            img.data = restored;
+            delete img.cachedHash;
+          } else if (img.imageHash && img.data && !img.shadowBase) {
+            if (!localImageCache) localImageCache = Object.create(null);
+            localImageCache[img.imageHash] = img.data;
+            if (webBatch && webBatch.imageCache && !webBatch.imageCache[img.imageHash] &&
+                webBatch.imageBytes + img.data.length <= LOCAL_IMAGE_CACHE_MAX_BYTES) {
+              webBatch.imageCache[img.imageHash] = img.data;
+              webBatch.imageMeta[img.imageHash] = {ext: img.ext || 'png', natW: img.natW || 0, natH: img.natH || 0};
+              webBatch.imageBytes += img.data.length;
+            }
+          }
+        }
         if (aepMode) { if (aepPacket) aepPacket.images.push(img); return; }
         function sendImage() {
           if (batch === bridgePending) sendBridge(batch, {type:'image', index:msg.index, total:msg.total, image:img});

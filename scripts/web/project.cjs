@@ -29,6 +29,7 @@ async function exportWebBatch(packets, directory, options = {}) {
         (!options.batchPages && files.includes('pages.json')))
       throw new Error('输出文件夹已有工程，请选择新的文件夹。');
     const seen = new Set(pages.map(p => JSON.stringify([p.fileKey, p.sourceId])));
+    const decodedCache = options.decodedCache instanceof Map ? options.decodedCache : new Map();
     const results = [];
     for await (const packet of packets) {
       options.signal?.throwIfAborted();
@@ -43,7 +44,7 @@ async function exportWebBatch(packets, directory, options = {}) {
       const old = await stat(target);
       if (old && (!options.batchPages || !old.isDirectory())) throw new Error('画板目录冲突：' + folder);
       const result = await publishWeb(packet, () => target, {
-        ...options, exactDirectory: true, createOnly: !options.batchPages, parentStage: stage,
+        ...options, decodedCache, exactDirectory: true, createOnly: !options.batchPages, parentStage: stage,
       });
       pages.push({sourceId, fileKey, name, folder, width: result.width, height: result.height, entry: folder + '/index.html'});
       results.push({...result, name, layers: path.join(target, 'layers.json')});

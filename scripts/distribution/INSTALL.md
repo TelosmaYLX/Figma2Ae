@@ -152,7 +152,7 @@ $f2a = "C:\Program Files (x86)\Common Files\Adobe\CEP\extensions\F2A"
 powershell -ExecutionPolicy Bypass -File "$f2a\scripts\install-mcp.ps1"
 ```
 
-脚本会先备份 `~\.codex\config.toml`，再执行 `codex mcp add f2a -- node "$f2a\mcp\server.cjs"`，并补上 `startup_timeout_sec = 60` / `tool_timeout_sec = 120`。
+脚本会先备份 `~\.codex\config.toml`，再执行 `codex mcp add f2a -- node "$f2a\mcp\server.cjs"`，并补上 `startup_timeout_sec = 60` / `tool_timeout_sec = 1800`。
 
 ### DSH Desktop
 
@@ -170,7 +170,7 @@ powershell -ExecutionPolicy Bypass -File "$f2a\scripts\install-mcp.ps1" -Client 
   "args": ["<F2A 安装目录>\\mcp\\server.cjs"],
   "cwd": "<F2A 安装目录>",
   "startupTimeoutSec": 60,
-  "toolTimeoutSec": 120
+  "toolTimeoutSec": 1800
 }
 ```
 
@@ -234,7 +234,7 @@ python -c "import numpy, PIL; print('ok')"
 | 装到 `Program Files` 后 pip 报「拒绝访问」/ 服务启动失败 | 该目录需管理员写权限：用管理员 PowerShell 装，或按 1.1 的 `icacls` 授一次写权限 |
 | 面板提示找不到 AEP 服务 | `.venv-aep` 依赖没装好；点一次面板「导出 AEP」会自动拉起服务，也可手动 `powershell -File "<安装目录>\scripts\start-aep-export.ps1"`，日志在 `<安装目录>\artifacts\aep-service\`（无写权限时在 `%LOCALAPPDATA%\F2A\logs\`） |
 | `install.cmd` 报 Node/Python 版本不符 | 需要 **x64** 的 Node 20+ 与 Python 3.11+（含 pip/venv/Tcl-Tk），装完重开终端再跑 |
-| MCP 连上了但工具调用超时 | 把该 MCP 的启动/调用超时调到 60s / 120s（脚本已自动写入 Codex 配置） |
+| MCP 连上了但工具调用超时 | 把该 MCP 的启动/调用超时调到 60s / 1800s（脚本已自动写入 Codex 配置） |
 | 像素校验报找不到 `before.png` | `save_screenshots` 的相对 `outDir` 是相对 **MCP 服务进程**的工作目录，可能不在你的 shell 目录；以返回的绝对 `path` 为准 |
 | 导出可编辑文字后字体不对 | 目标机器需装原设计字体；或在导出面板选「矢量形状（无需字体）」 |
 | 整理后画面有差异 | 技能会卡在像素门禁；让它继续排查（通常是裁剪开关、Z 序或 Auto Layout 位置被改动） |

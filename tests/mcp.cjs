@@ -69,7 +69,7 @@ async function connectPlugin(port, name, configure = () => {}) {
 
 function mcpClient(file, port) {
   const child = spawn(process.execPath,[file],{env:{...process.env,F2A_MCP_PORT:String(port)},stdio:['pipe','pipe','pipe'],windowsHide:true});
-  const pending = new Map(); let nextId=0, buffer='', stderr='';
+  const pending = new Map(), notifications = []; let nextId=0, buffer='', stderr='';
   child.stderr.on('data',data=>stderr+=data);
   child.stdout.on('data',data=>{
     buffer+=data;
@@ -78,6 +78,7 @@ function mcpClient(file, port) {
       if(!line)continue;
       const response=JSON.parse(line),job=pending.get(response.id);
       if(job){pending.delete(response.id);clearTimeout(job.timer);response.error?job.reject(new Error(JSON.stringify(response.error))):job.resolve(response.result);}
+      else if(response.method){notifications.push(response);}
     }
   });
   child.on('exit',()=>{for(const job of pending.values()){clearTimeout(job.timer);job.reject(new Error('MCP exited: '+stderr));}pending.clear();});
@@ -87,7 +88,7 @@ function mcpClient(file, port) {
       pending.set(id,{resolve,reject,timer});child.stdin.write(JSON.stringify({jsonrpc:'2.0',id,method,params})+'\n');
     });
   }
-  return {child,call, tool:(name,args={})=>call('tools/call',{name,arguments:args}),
+  return {child,notifications,call, tool:(name,args={},meta)=>call('tools/call',meta?{name,arguments:args,_meta:meta}:{name,arguments:args}),
     async init(){const result=await call('initialize',{protocolVersion:'2024-11-05',capabilities:{},clientInfo:{name:'F2A test',version:'1'}});child.stdin.write(JSON.stringify({jsonrpc:'2.0',method:'notifications/initialized'})+'\n');return result;},
     async close(){const exited=once(child,'exit');child.kill();await exited;}};
 }

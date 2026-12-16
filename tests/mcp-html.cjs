@@ -5,8 +5,8 @@ const {once} = require('node:events');
 const path = require('node:path');
 const {mcpClient, result} = require('./mcp.cjs');
 const {connectFixture} = require('./mcp-aep.cjs');
-const {mockFigma} = require('./export-options.cjs');
-const {fixtureScene, mockFixturePng} = require('./direct-aep.cjs');
+const {node, mockFigma} = require('./export-options.cjs');
+const {fixtureScene, mockFixturePng, png} = require('./direct-aep.cjs');
 const {start} = require('../mcp/relay.cjs');
 
 async function check(htmlParts) {
@@ -78,4 +78,141 @@ async function check(htmlParts) {
     await fs.rm(root, {recursive:true, force:true});
   }
 }
-check(true).then(() => check(false)).catch(error => {console.error(error); process.exitCode = 1;});
+async function checkBatchTimeoutAndCaching() {
+  const root = await fs.mkdtemp(path.join(require('node:os').tmpdir(), 'f2a-html-cache-'));
+  // Intentionally short commandTimeout: export commands must never trip the 60s/80ms relay timer.
+  const relay = start({port: 0, commandTimeout: 80});
+  await once(relay.server, 'listening');
+  const port = relay.server.address().port;
+  const client = mcpClient(path.resolve(__dirname, '../mcp/server.cjs'), port);
+  let plugin;
+  try {
+    const sharedPng = png(48, 32);
+    const sharedHash = 'shared-image-hash';
+    let getBytesCalls = 0;
+    let getSizeCalls = 0;
+    const fontChecks = [];
+    const makeBoard = (title, extraFont) => {
+      const picA = node('RECTANGLE', 'Shared Photo A', {
+        width: 48, height: 32,
+        absoluteBoundingBox: {x: 40, y: 80, width: 48, height: 32},
+        absoluteRenderBounds: {x: 40, y: 80, width: 48, height: 32},
+        absoluteTransform: [[1, 0, 40], [0, 1, 80]],
+        fills: [{type: 'IMAGE', imageHash: sharedHash, scaleMode: 'FILL'}],
+      });
+      const picB = node('RECTANGLE', 'Shared Photo B', {
+        width: 48, height: 32,
+        absoluteBoundingBox: {x: 100, y: 80, width: 48, height: 32},
+        absoluteRenderBounds: {x: 100, y: 80, width: 48, height: 32},
+        absoluteTransform: [[1, 0, 100], [0, 1, 80]],
+        fills: [{type: 'IMAGE', imageHash: sharedHash, scaleMode: 'FILL'}],
+      });
+      const textNormal = node('TEXT', 'Normal Text', {
+        characters: 'Hello', fontName: {family: 'Arial', style: 'Regular'}, fontSize: 16,
+        fills: [{type: 'SOLID', color: {r: 0, g: 0, b: 0}}],
+      });
+      const textMissing = node('TEXT', 'Missing Text', {
+        characters: 'Fancy', fontName: {family: 'Unavailable Font', style: 'Regular'}, fontSize: 18,
+        fills: [{type: 'SOLID', color: {r: 1, g: 0, b: 0}}],
+      });
+      const children = [picA, picB, textNormal, textMissing];
+      if (extraFont) {
+        children.push(node('TEXT', 'Extra Text', {
+          characters: 'Extra', fontName: {family: extraFont, style: 'Regular'}, fontSize: 16,
+          fills: [{type: 'SOLID', color: {r: 0, g: 0, b: 1}}],
+        }));
+      }
+      const frame = node('FRAME', title, {
+        width: 320, height: 240,
+        absoluteBoundingBox: {x: 20, y: 30, width: 320, height: 240},
+        absoluteRenderBounds: {x: 20, y: 30, width: 320, height: 240},
+        absoluteTransform: [[1, 0, 20], [0, 1, 30]],
+        children,
+      });
+      mockFigma(frame);
+      mockFixturePng(frame);
+      const origExport = frame.exportAsync;
+      frame.exportAsync = async opts => {
+        await new Promise(resolve => setTimeout(resolve, 120));
+        return origExport.call(frame, opts);
+      };
+      return frame;
+    };
+
+    const board1 = makeBoard('Board 1');
+    const board2 = makeBoard('Board 2');
+    const board3 = makeBoard('Board 3', 'Late Font');
+    const fixture = await connectFixture(port);
+    plugin = fixture.plugin;
+    const {figma} = plugin;
+    const page = figma.currentPage;
+    figma.getImageByHash = hash => {
+      assert.equal(hash, sharedHash);
+      return {
+        async getBytesAsync() { getBytesCalls++; return sharedPng; },
+        async getSizeAsync() { getSizeCalls++; return {width: 48, height: 32}; },
+      };
+    };
+    const {figma: flattenMock} = mockFigma(board1);
+    figma.flatten = flattenMock.flatten;
+    const origPost = figma.ui.postMessage;
+    figma.ui.postMessage = msg => {
+      if (msg && msg.type === 'check-web-fonts') {
+        fontChecks.push(Array.from(msg.families));
+        figma.ui.onmessage({
+          type: 'web-fonts-checked',
+          missing: msg.families.filter(f => f === 'Unavailable Font'),
+        });
+        return;
+      }
+      return origPost(msg);
+    };
+    for (const board of [board1, board2, board3]) {
+      page.appendChild(board);
+      plugin.nodes.set(board.id, board);
+    }
+    page.selection = [board1, board2, board3];
+    await client.init();
+
+    const outDir = path.join(root, 'batch-cached');
+    const batchRes = JSON.parse(result(await client.tool('export_html', {
+      directory: outDir, batch: true,
+    }, {progressToken: 'html-batch-token'})));
+    assert.equal(batchRes.pageCount, 3);
+    assert.deepEqual(batchRes.pages.map(p => p.sourceId), [board1.id, board2.id, board3.id]);
+    assert.equal(getBytesCalls, 1, 'shared image hash should only call getBytesAsync once across all 3 boards');
+    assert.equal(getSizeCalls, 1, 'shared image hash should only call getSizeAsync once across all 3 boards');
+    assert.deepEqual(fontChecks, [
+      ['Arial', 'Unavailable Font'],
+      ['Late Font'],
+    ], 'font detection must be reused across boards and only check unseen families');
+    const progressEvents = client.notifications.filter(n => n.method === 'notifications/progress' && n.params?.progressToken === 'html-batch-token');
+    assert.ok(progressEvents.length >= 4, 'MCP progress notifications should be emitted for batch HTML export');
+    for (const pageInfo of batchRes.pages) {
+      const assetsDir = path.join(pageInfo.directory, 'assets');
+      const assetFiles = (await fs.readdir(assetsDir)).filter(f => f !== 'reference.png');
+      assert.equal(assetFiles.length, 2, 'each board should still write both shared image layers');
+      for (const file of assetFiles) {
+        const written = await fs.readFile(path.join(assetsDir, file));
+        assert.deepEqual(written, sharedPng, 'cached image bytes written to disk must match original PNG');
+      }
+      const layers = JSON.parse(await fs.readFile(pageInfo.layers, 'utf8'));
+      const flat = [];
+      (function collect(list) { for (const item of list || []) { flat.push(item); collect(item.children); } })(layers.layers);
+      assert.ok(flat.some(item => item.name === 'Missing Text' && item.kind === 'shape'), 'cached missing-font detection must outline missing text on every board');
+      assert.ok(!flat.some(item => item.name === 'Missing Text' && item.kind === 'text'), 'cached missing-font detection must not keep missing text as live text');
+    }
+    console.log('PASS: MCP HTML export unlimited timeout, progress notifications, reused font checks, and cross-board image caching');
+  } finally {
+    if (plugin) await plugin.close();
+    await client.close();
+    relay.server.closeAllConnections();
+    await new Promise(resolve => relay.server.close(resolve));
+    await fs.rm(root, {recursive: true, force: true});
+  }
+}
+
+check(true)
+  .then(() => check(false))
+  .then(() => checkBatchTimeoutAndCaching())
+  .catch(error => {console.error(error); process.exitCode = 1;});

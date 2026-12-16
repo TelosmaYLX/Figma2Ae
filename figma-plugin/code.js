@@ -1765,7 +1765,18 @@ function _rasterCanvasBounds(b, padInk) {
   var pad = padInk ? 1 / _rasterScale : 0;
   return { x: left - pad, y: top - pad, w: width + 2 * pad, h: height + 2 * pad };
 }
+var _exportCommandId = null;
+var _lastExportProgressAt = 0;
+function _emitExportProgress(force) {
+  if (!_exportCommandId) return;
+  var now = Date.now();
+  if (!force && now - _lastExportProgressAt < 1000) return;
+  _lastExportProgressAt = now;
+  figma.ui.postMessage({ type: 'command_progress', commandId: _exportCommandId });
+}
+
 async function _exportRasterPng(im, sourceLuma) {
+  _emitExportProgress(true);
   if (_rasterScheduler) await _rasterScheduler.checkpoint();
   var n = im.rasterNode, b = n.absoluteRenderBounds || n.absoluteBoundingBox;
   var box = _rasterCanvasBounds(b, figma.__f2aOpenPencil && n.type === 'TEXT' && !im.reference);
@@ -1780,8 +1791,11 @@ async function _exportRasterPng(im, sourceLuma) {
   if (!needsFrame && !tiled && Math.abs(left - b.x) < 0.000001 && Math.abs(top - b.y) < 0.000001 &&
       Math.abs(width - b.width) < 0.000001 && Math.abs(height - b.height) < 0.000001 &&
       Math.ceil(b.width * _rasterRenderScale) === Math.round(width * _rasterRenderScale) &&
-      Math.ceil(b.height * _rasterRenderScale) === Math.round(height * _rasterRenderScale))
-    return n.exportAsync({ format: 'PNG', constraint: { type: 'SCALE', value: _rasterRenderScale } });
+      Math.ceil(b.height * _rasterRenderScale) === Math.round(height * _rasterRenderScale)) {
+    var directBytes = await n.exportAsync({ format: 'PNG', constraint: { type: 'SCALE', value: _rasterRenderScale } });
+    _emitExportProgress(true);
+    return directBytes;
+  }
   var frame = figma.createFrame();
   var parking = null;
   try {
@@ -1856,6 +1870,7 @@ async function _exportRasterPng(im, sourceLuma) {
     }
     var bytes = tiled ? await _rasterScheduler.renderTiles(pixelW, pixelH, render, plainImage) : await render(0, 0, pixelW, pixelH);
     _updateRasterBounds(im, { x: left, y: top, width: width, height: height });
+    _emitExportProgress(true);
     return bytes;
   } finally {
     if (parking) parking.remove();
@@ -2553,9 +2568,13 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
   }
   if (!sel || sel.length === 0) return failure(new Error('请至少选择一个图层或画框。'));
   _exporting = true;
+  _exportCommandId = commandId || null;
+  _lastExportProgressAt = 0;
+  _emitExportProgress(true);
   _exportSourceIds = {};
   _exportInstanceNodes = {};
   _contentBoundsByNode = {};
+  var cacheKey = typeof options.cacheKey === 'string' && options.cacheKey ? options.cacheKey : null;
   figma.ui.postMessage({ type: 'export-state', busy: true });
 
   var originals = sel.slice(), node, name, workspace = null, references = [];
@@ -2591,6 +2610,7 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
     if (originals.length === 1) await _copyVariableModes(originals[0], workspace);
     var copies = [];
     for (var ci0 = 0; ci0 < originals.length; ci0++) {
+      _emitExportProgress();
       var copy = originals[ci0].clone();
       try {
         workspace.appendChild(copy);
@@ -2615,8 +2635,10 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
         references.push(reference);
       }
     }
-    for (var ci0 = 0; ci0 < copies.length; ci0++)
+    for (var ci0 = 0; ci0 < copies.length; ci0++) {
+      _emitExportProgress();
       copies[ci0] = _detachExportInstances(originals[ci0], copies[ci0], options.enableClip === false);
+    }
     name = originals.length === 1 ? originals[0].name : 'Selection (' + originals.length + ')';
     node = copies.length === 1 ? copies[0] : figma.group(copies, workspace);
     if (copies.length > 1) { node.name = 'f2a Export'; _temporaryExportRoot = node; }
@@ -2641,7 +2663,7 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
     _zMap = buildZMap(node);
     if (node.isMask === true) throw _layerError(node, '蒙版「' + node.name + '」缺少作用内容，请选择其所在分组');
     buildImportMaps(node);
-    if (_webTarget && !_outlineTexts && !_rasterTexts) await _checkWebFonts();
+    if (_webTarget && !_outlineTexts && !_rasterTexts) await _checkWebFonts(cacheKey);
     // The SVG route cannot choose a different text representation per layer.
     if (!useNodes && (Object.keys(_maskSourceByNode).length || (!_rasterTexts && Object.keys(_exportNodesById).some(function (id) {
       var layer = _exportNodesById[id];
@@ -2669,12 +2691,12 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
       for (var rci0 = 0; rci0 < containers.length; rci0++) realContainerIds[containers[rci0].id] = true;
     }
     var texts = collectTexts(node, { x: 0, y: 0 }, node.id, !!organize, !!useNodes);
-    if ((_webTarget || options.target === 'psd') && texts.length) await _resolveWebTextAutoLineHeight(texts, workspace);
+    if ((_webTarget || options.target === 'psd') && texts.length) await _resolveWebTextAutoLineHeight(texts, workspace, cacheKey);
     var effects = collectEffects(node, { x: 0, y: 0 });
     var matchImageSampling = (matchSourceRendering || _webTarget || options.target === 'psd') &&
       _rasterOptions.imageCrops && !_bicubicExport;
     var keepImageCrop = _nativeImageMasks && (_webTarget || options.target === 'psd');
-    var images = await collectImages(node, node.id, !!organize, rasterFillByNode, matchImageSampling, keepImageCrop);
+    var images = await collectImages(node, node.id, !!organize, rasterFillByNode, matchImageSampling, keepImageCrop, cacheKey);
     images = images.concat(blendBake.images, shadowImages, maskImages);
     for (var rci = 0; rci < rasterCandidates.length; rci++) {
       var candidate = rasterCandidates[rci], rn = candidate.node;
@@ -2963,7 +2985,8 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
       shipMsg.rasterOrigin = { x: _rasterOrigin.x, y: _rasterOrigin.y };
     }
     figma.ui.postMessage(shipMsg);
-    await shipImages(images, commandId, options.deferHashImages === true);      // sequential, chunked — see shipImages for why
+    await shipImages(images, commandId, options.deferHashImages === true,
+      options.imageCache === true ? { cachedMeta: options.cachedImageMeta || null, cacheKey: cacheKey } : null);      // sequential, chunked — see shipImages for why
     if (images.length) figma.ui.postMessage({ type: 'images-done', exportCommandId: commandId });
   } catch (e) {
     var error = new Error('导出失败：' + (e && e.message ? e.message : e));
@@ -2993,6 +3016,7 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
     _preserveBackgroundBlur = false;
     _preserveSkew = false;
     _editableBackdrops = {};
+    _exportCommandId = null;
     _exporting = false;
     figma.ui.postMessage({ type: 'export-state', busy: false });
   }
@@ -3226,25 +3250,53 @@ function _hasOpenContour(geometry) {
 
 var _missingWebFonts = {};
 var _resolveWebFonts;
+var _webFontCache = { key: null, checked: Object.create(null), missing: Object.create(null) };
+var _webAutoLineHeightCache = { key: null, values: Object.create(null) };
+var _imageSizeCache = { key: null, sizes: Object.create(null) };
 function _missingFont(n) {
   return n.hasMissingFont || (_webTarget && _missingWebFonts[n.id]);
 }
-async function _checkWebFonts() {
+async function _checkWebFonts(cacheKey) {
   var layers = new Map();
   Object.keys(_exportNodesById).forEach(function (id) {
     var n = _exportNodesById[id];
     if (n.type !== 'TEXT' || n.hasMissingFont || !n.characters || (_ignoreHidden && _isHidden(n))) return;
     n.getStyledTextSegments(['fontName']).forEach(function (run) {
+      if (!run || !run.fontName || !run.fontName.family) return;
       var family = run.fontName.family;
       if (!layers.has(family)) layers.set(family, new Set());
       layers.get(family).add(id);
     });
   });
   if (!layers.size) return;
+  _emitExportProgress(true);
+  var families = Array.from(layers.keys());
+  if (cacheKey) {
+    if (_webFontCache.key !== cacheKey) {
+      _webFontCache = { key: cacheKey, checked: Object.create(null), missing: Object.create(null) };
+    }
+    var unchecked = families.filter(function (family) { return !_webFontCache.checked[family]; });
+    if (unchecked.length) {
+      var newlyMissing = await new Promise(function (resolve) {
+        _resolveWebFonts = resolve;
+        figma.ui.postMessage({type:'check-web-fonts', families:unchecked});
+      });
+      unchecked.forEach(function (family) { _webFontCache.checked[family] = true; });
+      newlyMissing.forEach(function (family) { _webFontCache.missing[family] = true; });
+      _emitExportProgress(true);
+    }
+    families.forEach(function (family) {
+      if (_webFontCache.missing[family]) {
+        layers.get(family).forEach(function (id) { _missingWebFonts[id] = true; });
+      }
+    });
+    return;
+  }
   var missing = await new Promise(function (resolve) {
     _resolveWebFonts = resolve;
-    figma.ui.postMessage({type:'check-web-fonts', families:Array.from(layers.keys())});
+    figma.ui.postMessage({type:'check-web-fonts', families:families});
   });
+  _emitExportProgress(true);
   missing.forEach(function (family) {
     layers.get(family).forEach(function (id) { _missingWebFonts[id] = true; });
   });
@@ -3730,11 +3782,17 @@ async function _imageNeedsSourceSampling(im, imageSizes, keepImageCrop) {
     Math.abs(x - Math.round(x)) > 1e-3 || Math.abs(y - Math.round(y)) > 1e-3;
 }
 
-async function collectImages(root, rootId, organize, rasterFillByNode, matchImageSampling, keepImageCrop) {
+async function collectImages(root, rootId, organize, rasterFillByNode, matchImageSampling, keepImageCrop, cacheKey) {
   // METADATA ONLY. Bytes are fetched later, ONE image at a time (shipImages) — holding every
   // photo in the plugin VM at once is what blew its memory cap.
   var out = [];
-  var imageSizes = Object.create(null);
+  var imageSizes;
+  if (cacheKey) {
+    if (_imageSizeCache.key !== cacheKey) _imageSizeCache = { key: cacheKey, sizes: Object.create(null) };
+    imageSizes = _imageSizeCache.sizes;
+  } else {
+    imageSizes = Object.create(null);
+  }
   var stack = [root];
   while (stack.length) {
     var n = stack.pop();
@@ -3749,6 +3807,7 @@ async function collectImages(root, rootId, organize, rasterFillByNode, matchImag
           var im = _imagePaintMeta(n, f, rootId, organize, false);
           if (matchImageSampling && !im.preserveSource && (im.scaleMode === 'FILL' || im.scaleMode === 'FIT') &&
               (!f.blendMode || f.blendMode === 'NORMAL') && await _imageNeedsSourceSampling(im, imageSizes, keepImageCrop)) {
+            _emitExportProgress();
             im = _rasterFillMeta(n, root, organize);
             im._node = n; // Keep the image placeholder in legacy SVG exports.
             im.paints = [f];
@@ -3780,14 +3839,19 @@ function _pngSize(bytes) {
   return null;
 }
 
-async function shipImages(images, commandId, deferHashImages) {
+async function shipImages(images, commandId, deferHashImages, imageCacheOptions) {
   if (!images.length) return;
   if (typeof figma.base64Encode !== 'function') {
     throw new Error('当前 Figma 版本不支持图片导出');
   }
   var CHUNK = 1024 * 1024;
+  var useImageCache = !!(imageCacheOptions && !deferHashImages);
+  var remoteCachedMeta = useImageCache && imageCacheOptions.cachedMeta ? imageCacheOptions.cachedMeta : null;
+  var sizeCache = (imageCacheOptions && imageCacheOptions.cacheKey && _imageSizeCache.key === imageCacheOptions.cacheKey)
+    ? _imageSizeCache.sizes : Object.create(null);
+  var localSentMeta = useImageCache ? Object.create(null) : null;
   for (var q = 0; q < images.length; q++) {
-    var im = images[q], b64 = '', ext = 'png', natW = 0, natH = 0;
+    var im = images[q], b64 = '', ext = 'png', natW = 0, natH = 0, cachedHash = null, imageHash = null;
     if (deferHashImages && !im.rasterBytes && !im.rasterNode) {
       var deferredMeta = { name: im.name, sourceId: im.sourceId || null, ext: 'png', x: im.x, y: im.y, w: im.w, h: im.h,
         cx: im.cx, cy: im.cy, cw: im.cw, ch: im.ch,
@@ -3812,6 +3876,8 @@ async function shipImages(images, commandId, deferHashImages) {
       if (_rasterScheduler) await _rasterScheduler.checkpoint();
       continue;
     }
+    _emitExportProgress();
+    var needsBicubic = _bicubicExport && !(im.preserveSource && !im.rasterScale);
     try {
       var bytes;
       if (im.rasterBytes) {
@@ -3829,12 +3895,36 @@ async function shipImages(images, commandId, deferHashImages) {
         b64 = figma.base64Encode(bytes);
         bytes = null;
       } else {
-        var img = figma.getImageByHash(im.hash);
-        bytes = await img.getBytesAsync();
-        ext = _ext(bytes);
-        try { var nat = await img.getSizeAsync(); natW = nat.width || 0; natH = nat.height || 0; } catch (es) {}
-        b64 = figma.base64Encode(bytes);
-        bytes = null;
+        var cachedInfo = (useImageCache && !needsBicubic && im.hash)
+          ? (localSentMeta[im.hash] || (remoteCachedMeta && remoteCachedMeta[im.hash]) || null)
+          : null;
+        if (cachedInfo) {
+          ext = cachedInfo.ext || 'png';
+          natW = cachedInfo.natW || 0;
+          natH = cachedInfo.natH || 0;
+          imageHash = im.hash;
+          cachedHash = im.hash;
+        } else {
+          var img = figma.getImageByHash(im.hash);
+          bytes = await img.getBytesAsync();
+          ext = _ext(bytes);
+          var cachedSize = (im.hash && sizeCache[im.hash]) || null;
+          if (cachedSize) {
+            natW = cachedSize.width || 0; natH = cachedSize.height || 0;
+          } else {
+            try {
+              var nat = await img.getSizeAsync();
+              natW = nat.width || 0; natH = nat.height || 0;
+              if (im.hash && natW > 0 && natH > 0) sizeCache[im.hash] = nat;
+            } catch (es) {}
+          }
+          b64 = figma.base64Encode(bytes);
+          bytes = null;
+          if (useImageCache && !needsBicubic && im.hash) {
+            imageHash = im.hash;
+            localSentMeta[im.hash] = { ext: ext, natW: natW, natH: natH };
+          }
+        }
       }
     } catch (e) { throw _layerError(im, '图片「' + im.name + '」导出失败：' + (e.message || e)); }
     var meta = { name: im.name, sourceId: im.sourceId || null, ext: ext, x: im.x, y: im.y, w: im.w, h: im.h,
@@ -3844,6 +3934,8 @@ async function shipImages(images, commandId, deferHashImages) {
                  opacity: im.opacity, rotation: im.rotation, flipY: im.flipY === true, matte: im.matte,
                  blend: im.blend || 'NORMAL', path: im.path || null, z: (im.z || 0), maskId: im.maskId || null,
                  hidden: !!im.hidden, reference: !!im.reference, shadow: !!im.shadow, shadowBase: im.shadowBase || null, mergedBlend: !!im.mergedBlend, external: !!im.external };
+    if (imageHash) meta.imageHash = imageHash;
+    if (cachedHash) meta.cachedHash = cachedHash;
     if (im.backgroundBlur) meta.backgroundBlur = im.backgroundBlur;
     if (im.singleLayer) meta.singleLayer = true;
     if (_useOriginalImages && im.hash && !im.rasterScale) meta.originalImage = true;
@@ -3858,10 +3950,19 @@ async function shipImages(images, commandId, deferHashImages) {
         if (gdx <= 1.0 && gdy <= 1.0 && gdx / im.cw <= 0.02 && gdy / im.ch <= 0.02) meta.matte = null;
       }
     }
-    if (_bicubicExport && !(im.preserveSource && !im.rasterScale)) {
+    if (needsBicubic) {
       var factor = im.rasterScale ? 0.5 : _rasterScale * (im.scaleMode === 'FIT'
         ? Math.min(im.cw / natW, im.ch / natH) : Math.max(im.cw / natW, im.ch / natH));
       meta.bicubic = { width: Math.max(1, Math.ceil(natW * factor)), height: Math.max(1, Math.ceil(natH * factor)) };
+    }
+    if (cachedHash) {
+      figma.ui.postMessage({
+        type: 'image-chunk', index: q, total: images.length, exportCommandId: commandId,
+        seq: 0, parts: 1, meta: meta, dataPart: '', cachedHash: cachedHash
+      });
+      if (commandId) figma.ui.postMessage({type:'command_progress', commandId:commandId});
+      if (_rasterScheduler) await _rasterScheduler.checkpoint();
+      continue;
     }
     var parts = Math.max(1, Math.ceil(b64.length / CHUNK));
     for (var pi = 0; pi < parts; pi++) {
@@ -4165,12 +4266,21 @@ function _rendersMultiline(n, fsz) {
   } catch (e) { return false; }
 }
 
-async function _resolveWebTextAutoLineHeight(texts, workspace) {
-  var cache = {};
+async function _resolveWebTextAutoLineHeight(texts, workspace, cacheKey) {
+  var cache;
+  if (cacheKey) {
+    if (_webAutoLineHeightCache.key !== cacheKey) {
+      _webAutoLineHeightCache = { key: cacheKey, values: Object.create(null) };
+    }
+    cache = _webAutoLineHeightCache.values;
+  } else {
+    cache = {};
+  }
   async function measure(family, style, fontSize) {
     if (!family || !fontSize || typeof figma.createText !== 'function' || typeof figma.loadFontAsync !== 'function') return null;
     var key = family + '\0' + (style || 'Regular') + '\0' + fontSize;
     if (Object.prototype.hasOwnProperty.call(cache, key)) return cache[key];
+    _emitExportProgress();
     var probe = null;
     try {
       var fn = { family: family, style: style || 'Regular' };

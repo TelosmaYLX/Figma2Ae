@@ -25,7 +25,7 @@ async function install(name = 'f2a', command = process.execPath) {
   const updated = {...previous, id:previous?.id || 'f2a-' + name + '-mcp', name:editor.MCP_PLUGIN_NAME,
     config:{...previous?.config, serverName:name, transport:'stdio', command,
       args:[path.join(root,'mcp/server.cjs')], cwd:root,
-      toolCallTimeoutMs:previous?.config?.toolCallTimeoutMs || 120000}};
+      toolCallTimeoutMs:Math.max(previous?.config?.toolCallTimeoutMs || 0, 1800000)}};
   delete updated.disabled;
   const backupDirectory = path.join(home,'backups/f2a');
   await fs.mkdir(backupDirectory,{recursive:true});

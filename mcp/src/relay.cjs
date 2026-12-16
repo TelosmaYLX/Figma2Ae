@@ -4,7 +4,7 @@ const http = require('node:http');
 const {randomUUID} = require('node:crypto');
 const {WebSocketServer, WebSocket} = require('ws');
 
-function start({port = 7367, commandTimeout = 60000, idleTimeout = 60000} = {}) {
+function start({port = 7367, commandTimeout = 60000, exportTimeout = 0, idleTimeout = 60000} = {}) {
   const sessions = new Map(), pending = new Map();
   let lastActivity = Date.now();
   function reply(res, status, body) {
@@ -20,7 +20,11 @@ function start({port = 7367, commandTimeout = 60000, idleTimeout = 60000} = {}) 
   }
   function arm(id, job) {
     clearTimeout(job.timer);
-    job.timer = setTimeout(() => settle(id, 'Figma 操作超时'), commandTimeout);
+    if (job.timeout > 0) {
+      job.timer = setTimeout(() => settle(id, 'Figma 操作超时'), job.timeout);
+    } else {
+      job.timer = null;
+    }
   }
   const server = http.createServer(async (req, res) => {
     lastActivity = Date.now();
@@ -45,8 +49,9 @@ function start({port = 7367, commandTimeout = 60000, idleTimeout = 60000} = {}) 
       const session = sessions.get(body.sessionId);
       if (!session || session.socket.readyState !== WebSocket.OPEN) throw new Error('F2A 文档已断开，请重新打开 Figma 中的 F2A');
       if (typeof body.command !== 'string') throw new Error('缺少 MCP 命令');
-      const id = randomUUID(), job = {res, socket:session.socket};
-      if (body.command === 'f2a_export_aep' || body.command === 'f2a_export_html') { job.parts = []; job.bytes = 0; }
+      const id = randomUUID(), isExport = body.command === 'f2a_export_aep' || body.command === 'f2a_export_html';
+      const job = {res, socket:session.socket, timeout: isExport ? exportTimeout : commandTimeout};
+      if (isExport) { job.parts = []; job.bytes = 0; }
       pending.set(id, job);
       arm(id, job);
       res.on('close', () => { clearTimeout(job.timer); pending.delete(id); });
@@ -98,6 +103,8 @@ function start({port = 7367, commandTimeout = 60000, idleTimeout = 60000} = {}) 
   }, Math.min(idleTimeout, 10000));
   idle.unref();
   server.on('close', () => { clearInterval(idle); sockets.close(); });
+  server.requestTimeout = 0;
+  server.headersTimeout = 0;
   server.listen(port, '127.0.0.1');
   return {server, sockets, sessions, pending};
 }

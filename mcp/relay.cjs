@@ -3764,7 +3764,7 @@ var require_ws = __commonJS({
 var http = require("node:http");
 var { randomUUID } = require("node:crypto");
 var { WebSocketServer, WebSocket } = require_ws();
-function start({ port = 7367, commandTimeout = 6e4, idleTimeout = 6e4 } = {}) {
+function start({ port = 7367, commandTimeout = 6e4, exportTimeout = 0, idleTimeout = 6e4 } = {}) {
   const sessions = /* @__PURE__ */ new Map(), pending = /* @__PURE__ */ new Map();
   let lastActivity = Date.now();
   function reply(res, status, body) {
@@ -3780,7 +3780,11 @@ function start({ port = 7367, commandTimeout = 6e4, idleTimeout = 6e4 } = {}) {
   }
   function arm(id, job) {
     clearTimeout(job.timer);
-    job.timer = setTimeout(() => settle(id, "Figma \u64CD\u4F5C\u8D85\u65F6"), commandTimeout);
+    if (job.timeout > 0) {
+      job.timer = setTimeout(() => settle(id, "Figma \u64CD\u4F5C\u8D85\u65F6"), job.timeout);
+    } else {
+      job.timer = null;
+    }
   }
   const server = http.createServer(async (req, res) => {
     lastActivity = Date.now();
@@ -3812,8 +3816,9 @@ function start({ port = 7367, commandTimeout = 6e4, idleTimeout = 6e4 } = {}) {
       const session = sessions.get(body.sessionId);
       if (!session || session.socket.readyState !== WebSocket.OPEN) throw new Error("F2A \u6587\u6863\u5DF2\u65AD\u5F00\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00 Figma \u4E2D\u7684 F2A");
       if (typeof body.command !== "string") throw new Error("\u7F3A\u5C11 MCP \u547D\u4EE4");
-      const id = randomUUID(), job = { res, socket: session.socket };
-      if (body.command === "f2a_export_aep" || body.command === "f2a_export_html") {
+      const id = randomUUID(), isExport = body.command === "f2a_export_aep" || body.command === "f2a_export_html";
+      const job = { res, socket: session.socket, timeout: isExport ? exportTimeout : commandTimeout };
+      if (isExport) {
         job.parts = [];
         job.bytes = 0;
       }
@@ -3889,6 +3894,8 @@ function start({ port = 7367, commandTimeout = 6e4, idleTimeout = 6e4 } = {}) {
     clearInterval(idle);
     sockets.close();
   });
+  server.requestTimeout = 0;
+  server.headersTimeout = 0;
   server.listen(port, "127.0.0.1");
   return { server, sockets, sessions, pending };
 }

@@ -717,7 +717,9 @@ function digest(value) {
   return createHash('sha256').update(value).digest('hex').slice(0, 20);
 }
 
-function buildWebModel(packet) {
+const DECODED_IMAGE_CACHE_MAX_BYTES = 256 * 1024 * 1024;
+
+function buildWebModel(packet, options = {}) {
   const data = normalize(packet);
   const warnings = [];
   const counts = {containers: 0, minimal: 0, shapes: 0, texts: 0, images: 0, masks: 0};
@@ -773,6 +775,8 @@ function buildWebModel(packet) {
 
   // Decode all images once and reserve clean filenames
   const decodedImages = new Map();
+  const decodedCache = options.decodedCache instanceof Map ? options.decodedCache : new Map();
+  let decodedCacheBytes = decodedCache.__bytes || 0;
   let referenceAsset = null;
   data.images.forEach((im, index) => {
     if (im.shadowBase) {
@@ -788,13 +792,26 @@ function buildWebModel(packet) {
     }
     if (im.imageFilters) gradeControls(im.imageFilters);
     const raw = String(im.data || '');
-    if (!raw || !/^[A-Za-z0-9+/]*={0,2}$/.test(raw) || raw.length % 4 !== 0) {
-      const error = new Error('图片「' + (im.name || 'image') + '」的 base64 数据无效');
-      error.nodeId = im.sourceId || null;
-      throw error;
+    const cacheKey = im.imageHash && !im.bicubic ? (im.imageHash + '\0' + ext) : null;
+    const cached = cacheKey ? decodedCache.get(cacheKey) : null;
+    let bytes, dims;
+    if (cached && cached.raw === raw) {
+      bytes = cached.bytes;
+      dims = cached.dims;
+    } else {
+      if (!raw || !/^[A-Za-z0-9+/]*={0,2}$/.test(raw) || raw.length % 4 !== 0) {
+        const error = new Error('图片「' + (im.name || 'image') + '」的 base64 数据无效');
+        error.nodeId = im.sourceId || null;
+        throw error;
+      }
+      bytes = Buffer.from(raw, 'base64');
+      dims = imageDimensions(bytes, ext);
+      if (cacheKey && decodedCacheBytes + bytes.length <= DECODED_IMAGE_CACHE_MAX_BYTES) {
+        decodedCache.set(cacheKey, {raw, bytes, dims});
+        decodedCacheBytes += bytes.length;
+        decodedCache.__bytes = decodedCacheBytes;
+      }
     }
-    const bytes = Buffer.from(raw, 'base64');
-    const dims = imageDimensions(bytes, ext);
     const natW = (dims && dims.width) || im.natW || im.cw || im.w || 1;
     const natH = (dims && dims.height) || im.natH || im.ch || im.h || 1;
     const stem = im.reference ? 'reference' : String(index).padStart(4, '0');
@@ -2165,7 +2182,7 @@ ${renderedHtml}${refImg}
 }
 
 function renderWebBundle(packet, options = {}) {
-  const model = buildWebModel(packet);
+  const model = buildWebModel(packet, options);
   return {
     html: buildIndexHtml(model, options),
     css: buildStyleCss(model),
