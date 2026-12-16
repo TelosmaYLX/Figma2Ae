@@ -68,7 +68,7 @@ async function check() {
     await assert.rejects(exportWebBatch(cancel(), fresh, {signal: controller.signal}), {name: 'AbortError'});
     assert.deepEqual(await snapshot(out), saved);
 
-    // Verify compact short-hash DOM IDs (no f2a- prefix on layers/defs) and indexed Windows-safe image asset names.
+    // Verify typed ASCII/pinyin short-hash DOM IDs (no f2a- prefix on layers/defs) and indexed Windows-safe image asset names.
     const namingDir = path.join(root, 'naming');
     const tinyPng = png(16, 16).toString('base64');
     const namedPacket = {
@@ -78,6 +78,10 @@ async function check() {
       nodes: [
         {...packet.nodes[0], id: 'n1', sourceId: '9:10', name: '顶部导航 / 按钮'},
         {...packet.nodes[0], id: 'n2', sourceId: '9:11', name: '2026主背景'},
+        {...packet.nodes[0], id: 'n3', sourceId: '9:13', name: 'Hero_卡片 Banner'},
+        {...packet.nodes[0], id: 'n4', sourceId: '9:14', name: 'CTA Button'},
+        {...packet.nodes[0], id: 'n5', sourceId: '9:15', name: '導航弹窗调色地图'},
+        {...packet.nodes[0], id: 'n6', sourceId: '9:16', name: '***'},
       ],
       texts: [
         {...packet.texts[0], id: 't1', sourceId: '9:12', name: '主标题'},
@@ -98,16 +102,24 @@ async function check() {
     const flatLayers = [];
     (function walk(list) { for (const item of list || []) { flatLayers.push(item); walk(item.children); } })(namedLayers.layers);
     assert.ok(flatLayers.every(item => !item.id.startsWith('f2a-')), 'layer DOM IDs should not carry f2a- prefix');
-    const navLayer = flatLayers.find(item => item.name === '顶部导航 / 按钮');
-    const numLayer = flatLayers.find(item => item.name === '2026主背景');
-    const titleLayer = flatLayers.find(item => item.name === '主标题');
-    assert.match(navLayer.id, /^顶部导航-按钮-[0-9a-f]{6}$/);
-    assert.match(numLayer.id, /^shape-2026主背景-[0-9a-f]{6}$/);
-    assert.match(titleLayer.id, /^主标题-[0-9a-f]{6}$/);
+    assert.ok(
+      flatLayers.every(item => /^(?:layer|group|shape|text|image)-(?:[A-Za-z0-9_-]+-)?[0-9a-f]{6}(?:-\d+)?$/.test(item.id)),
+      `expected typed ASCII/pinyin short-hash IDs, got: ${flatLayers.map(item => item.id).join(', ')}`,
+    );
+    const byName = name => flatLayers.find(item => item.name === name);
+    assert.match(byName('顶部导航 / 按钮').id, /^shape-dingbudaohang-anniu-[0-9a-f]{6}$/);
+    assert.match(byName('2026主背景').id, /^shape-2026-zhubeijing-[0-9a-f]{6}$/);
+    assert.match(byName('Hero_卡片 Banner').id, /^shape-Hero_kapian-Banner-[0-9a-f]{6}$/);
+    assert.match(byName('CTA Button').id, /^shape-CTA-Button-[0-9a-f]{6}$/);
+    assert.match(byName('導航弹窗调色地图').id, /^shape-daohangtanchuangtiaoseditu-[0-9a-f]{6}$/);
+    assert.match(byName('***').id, /^shape-[0-9a-f]{6}$/);
+    assert.match(byName('主标题').id, /^text-zhubiaoti-[0-9a-f]{6}$/);
+    assert.match(namedHtml, /data-layer-name="顶部导航 \/ 按钮"/);
+    assert.match(namedHtml, /data-layer-name="主标题"/);
     assert.doesNotMatch(namedHtml, /id="f2a-(?!stage")/);
     assert.doesNotMatch(namedCss, /#f2a-(?!stage\b)/);
     assert.match(namedHtml, /assets\/0000_主图ABCDEF 1 50\.png/);
-    console.log('PASS: static boards, manifest, collisions, batch rollback, short-hash IDs and indexed Windows-safe image names');
+    console.log('PASS: static boards, manifest, collisions, batch rollback, typed pinyin short-hash IDs and indexed Windows-safe image names');
   } finally {
     await fs.rm(root, {recursive: true, force: true});
   }
