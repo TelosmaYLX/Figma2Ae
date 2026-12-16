@@ -10,8 +10,9 @@ description: "面向日常设计工作的 F2A 通用设计技能。通过 F2A MC
 ## 适用与边界
 
 - **适用**：Figma 桌面版 + F2A 插件（面板显示「MCP 已就绪」）下的一般界面 / 平面设计：读稿、改稿、批量调整、样式与变量、组件与实例、图层整理命名、截图 / 切图 / PDF / 离线 HTML 交付。
-- **不适用**：After Effects 动效制作与 AEP 工程导出（使用 `f2a-motion-production` 与完整版 F2A）；面向 AEP 导出的深度图层整理（如已安装 `f2a-figma-layer-tidy`，转交该技能跑完整门禁）。
-- 本包是独立 Skill + MCP 包，**不是 F2A 安装 / 更新包**。Figma 面板中依赖 AE 面板或本地导出服务的按钮，只在已安装完整版 F2A 时可用；MCP 的 Figma 读写、图层工具、截图 / PDF 导出，以及本包自带运行时的 `export_html` 不依赖 After Effects。
+- **不适用**：After Effects 动效制作（使用 `f2a-motion-production`）；面向 AEP 导出的深度图层整理（如已安装 `f2a-figma-layer-tidy`，转交该技能跑完整门禁）。
+- **网关版（带完整 F2A）**：若技能包内带有 `F2A-Windows-x64/` 文件夹，那是可直接安装的**完整功能** F2A 运行时（AE 面板、AEP / PSD / HTML 导出、Photoshop、OpenPencil、完整 MCP 与内置技能）。按 [`references/gateway-runtime.md`](references/gateway-runtime.md) 安装或注册 MCP 后，上文所有 Figma / 导出 / AE 能力均可用。
+- **独立 Skill + MCP 版**：技能包不含 `F2A-Windows-x64/` 时，仅保证 Figma 侧读写、图层工具、截图 / PDF 与 `export_html`；面板中依赖 AE 面板或本地导出服务的按钮，只在已安装完整版 F2A 时可用。
 
 ## 硬约束（不可违反）
 
@@ -29,6 +30,7 @@ description: "面向日常设计工作的 F2A 通用设计技能。通过 F2A MC
 - **工具速查与参数要点**：[`references/mcp-tools-cheatsheet.md`](references/mcp-tools-cheatsheet.md)
 - **场景检查清单**：[`references/delivery-checklists.md`](references/delivery-checklists.md)
 - **HTML 导出校验脚本**：[`scripts/check_html_export.cjs`](scripts/check_html_export.cjs)（Node.js，零依赖）
+- **网关版随包完整 F2A 运行时**：[`references/gateway-runtime.md`](references/gateway-runtime.md)（仅当技能包内带有 `F2A-Windows-x64/` 文件夹时适用；安装、注册 MCP 与目录说明）
 
 ## 第 0 步：确认连接、选区与目标
 

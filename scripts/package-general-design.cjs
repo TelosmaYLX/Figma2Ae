@@ -51,7 +51,7 @@ const readme = `# F2A 通用设计 Skill + MCP（独立包 v${version}）
 | --- | --- |
 | \`install.cmd\`、\`install.ps1\` | 一键安装：选择 agent（Codex / DSH Desktop / 其他，可多选），复制 skill 并注册 \`f2a\` MCP |
 | \`scripts/install-mcp-dsh.cjs\` | DSH Desktop 的 MCP 注册，由安装脚本调用 |
-| \`skills/f2a-general-design/\` | 通用设计 skill：\`SKILL.md\`、\`references/\`（工具速查、场景检查清单）、\`scripts/check_html_export.cjs\` |
+| \`skills/f2a-general-design/\` | 通用设计 skill：\`SKILL.md\`、\`references/\`（工具速查、场景检查清单、网关版运行时说明）、\`scripts/check_html_export.cjs\` |
 | \`mcp/\` | F2A MCP 服务：\`server.cjs\`、\`relay.cjs\`、\`launcher.cjs\` |
 | \`figma-plugin/\` | F2A Figma 插件（完整面板与 MCP 支持）；本机已安装 F2A 时可忽略 |
 | \`scripts/\`、\`host/\`、\`client/\` | MCP \`export_html\` 所需的静态 HTML 导出运行时（\`export-web.cjs\`、\`web/*\`、\`aep/publish.cjs\`、\`aep/packet.cjs\`、\`svgParser.js\`、\`figmaImageGrade.js\` 等） |
