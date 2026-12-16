@@ -13,7 +13,7 @@ async function stat(file) {
 }
 
 function isAsset(name) {
-  return typeof name === 'string' && /^(?:\d{4,}|reference)\.(?:png|jpe?g|gif|webp)$/.test(name);
+  return typeof name === 'string' && /^(?:\d{4,}(?:_[^<>:"/\\|?*\x00-\x1f]+)?|reference)\.(?:png|jpe?g|gif|webp)$/i.test(name);
 }
 
 async function assetNames(folder) {

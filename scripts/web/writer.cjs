@@ -717,6 +717,31 @@ function digest(value) {
   return createHash('sha256').update(value).digest('hex').slice(0, 20);
 }
 
+function sanitizeDomSlug(name, fallback) {
+  let slug = String(name || '')
+    .trim()
+    .replace(/[^\p{L}\p{N}_-]+/gu, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32)
+    .replace(/[\uD800-\uDBFF]$/, '')
+    .replace(/-+$/, '');
+  if (!slug) return fallback;
+  if (/^(?:\d|-\d|--)/.test(slug)) slug = `${fallback}-${slug}`;
+  return slug;
+}
+
+function sanitizeAssetLabel(name, maxLength = 48) {
+  return String(name || '')
+    .replace(/[<>:"/\\|?*\x00-\x1f#%]/g, '')
+    .replace(/\.(?:png|jpe?g|gif|webp)$/i, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxLength)
+    .replace(/[\uD800-\uDBFF]$/, '')
+    .replace(/[. ]+$/, '');
+}
+
 const DECODED_IMAGE_CACHE_MAX_BYTES = 256 * 1024 * 1024;
 
 function buildWebModel(packet, options = {}) {
@@ -734,15 +759,36 @@ function buildWebModel(packet, options = {}) {
   let defSeq = 0;
 
   const occurrences = new Map();
+  const usedIds = new Set(['f2a-stage']);
+  function reserveId(base) {
+    let count = (occurrences.get(base) || 0) + 1;
+    let id = count === 1 ? base : `${base}-${count}`;
+    while (usedIds.has(id)) {
+      count++;
+      id = `${base}-${count}`;
+    }
+    occurrences.set(base, count);
+    usedIds.add(id);
+    return id;
+  }
   function stableId(kind, item, names) {
     const source = item.sourceId ? ['node', item.sourceId] : ['path', names];
-    const base = kind + '-' + digest(JSON.stringify(source));
-    const count = (occurrences.get(base) || 0) + 1;
-    occurrences.set(base, count);
-    return count === 1 ? base : base + '-' + count;
+    const slug = sanitizeDomSlug(item.name, kind);
+    const shortHash = digest(JSON.stringify(source)).slice(0, 6);
+    return reserveId(`${slug}-${shortHash}`);
   }
-  const nextId = prefix => prefix + (++seq);
-  const nextDef = (prefix = 'f2a-d') => prefix + (++defSeq);
+  const nextId = prefix => {
+    let id = prefix + (++seq);
+    while (usedIds.has(id)) id = prefix + (++seq);
+    usedIds.add(id);
+    return id;
+  };
+  const nextDef = (prefix = 'def-') => {
+    let id = prefix + (++defSeq);
+    while (usedIds.has(id)) id = prefix + (++defSeq);
+    usedIds.add(id);
+    return id;
+  };
 
   function fontFamilyWithAlias(family, style) {
     const fam = String(family || 'sans-serif').trim();
@@ -753,7 +799,7 @@ function buildWebModel(packet, options = {}) {
     if (fam && !/^(sans-serif|serif|monospace|system-ui)$/i.test(fam) && !/^regular$/i.test(sty)) {
       let alias = seenFontFaces.get(key);
       if (!alias) {
-        alias = `f2a-font-${seenFontFaces.size + 1}`;
+        alias = `font-${seenFontFaces.size + 1}`;
         seenFontFaces.set(key, alias);
         const famNoSpace = fam.replace(/\s+/g, '');
         const styNoSpace = sty.replace(/\s+/g, '');
@@ -814,7 +860,9 @@ function buildWebModel(packet, options = {}) {
     }
     const natW = (dims && dims.width) || im.natW || im.cw || im.w || 1;
     const natH = (dims && dims.height) || im.natH || im.ch || im.h || 1;
-    const stem = im.reference ? 'reference' : String(index).padStart(4, '0');
+    const seqNo = String(index).padStart(4, '0');
+    const assetLabel = im.reference ? '' : sanitizeAssetLabel(im.name);
+    const stem = im.reference ? 'reference' : (assetLabel ? `${seqNo}_${assetLabel}` : seqNo);
     const file = `assets/${stem}.${ext}`;
     assets.push({file, bytes});
     const record = {file, ext, bytes, base64: raw, natW, natH, item: im};
@@ -862,7 +910,7 @@ function buildWebModel(packet, options = {}) {
     const parent = parentOf(container);
     const bounds = compBounds(container);
     const pathNames = parent.pathNames.concat([container.name || 'Group']);
-    const domId = stableId(container.singleLayer ? 'f2a-minimal' : 'f2a-group', container, pathNames);
+    const domId = stableId(container.singleLayer ? 'layer' : 'group', container, pathNames);
     const ctx = {
       id: container.id,
       domId,
@@ -906,7 +954,7 @@ function buildWebModel(packet, options = {}) {
       const error = new Error('缺少 Figma 蒙版：' + maskId);
       throw error;
     }
-    const defId = nextDef('f2a-mask-');
+    const defId = nextDef('mask-');
     let luma = false;
     let inner = '';
     if (imageMask) {
@@ -934,7 +982,7 @@ function buildWebModel(packet, options = {}) {
       }
       const maskMatte = image.matte && !redundantImageCrop(image, nw, nh) ? image.matte : null;
       if (maskMatte) {
-        const clipId = nextDef('f2a-mclip-');
+        const clipId = nextDef('mclip-');
         let matteGeom;
         if (image.nodeMatrix && image.nodeMatrix.length === 6) {
           const matAttr = ` transform="matrix(${image.nodeMatrix.map(num).join(' ')})"`;
@@ -961,7 +1009,7 @@ function buildWebModel(packet, options = {}) {
         let fillValue = '#ffffff';
         if (luma) {
           if (def.gradient) {
-            const gid = nextDef('f2a-mgrad-');
+            const gid = nextDef('mgrad-');
             rootDefs.push(svgGradientDef(gid, def.gradient));
             fillValue = `url(#${gid})`;
           } else {
@@ -996,7 +1044,7 @@ function buildWebModel(packet, options = {}) {
   function wrapMaskIfNeeded(html, item, parentCtx, indent) {
     if (!item.maskId) return html;
     const {defId, mode} = createMaskDef(item.maskId, parentCtx);
-    const hostId = nextId('f2a-mh');
+    const hostId = nextId('mh-');
     const blend = BLEND_CSS[item.blend];
     const blendDecl = blend ? ` mix-blend-mode: ${blend};` : '';
     cssRules.push(
@@ -1036,7 +1084,7 @@ function buildWebModel(packet, options = {}) {
     if (!width || width <= 0) return '';
     let strokePaint;
     if (strokeGrad) {
-      const gid = nextDef('f2a-sg-');
+      const gid = nextDef('sg-');
       localDefs.push(svgGradientDef(gid, strokeGrad));
       strokePaint = `url(#${gid})`;
     } else {
@@ -1054,11 +1102,11 @@ function buildWebModel(packet, options = {}) {
 
     let stroked;
     if (align === 'INSIDE') {
-      const clipId = nextDef('f2a-ic-');
+      const clipId = nextDef('ic-');
       localDefs.push(`<clipPath id="${clipId}">${geometryTag(item, '', {applyRule: true, clipRule: true})}</clipPath>`);
       stroked = geometryTag(item, `${baseAttrs} stroke-width="${num(width * 2)}" clip-path="url(#${clipId})"`);
     } else if (align === 'OUTSIDE') {
-      const maskId = nextDef('f2a-om-');
+      const maskId = nextDef('om-');
       localDefs.push(
         `<mask id="${maskId}" maskUnits="userSpaceOnUse" x="${num(viewBox.x)}" y="${num(viewBox.y)}" width="${num(viewBox.w)}" height="${num(viewBox.h)}">` +
         `<rect x="${num(viewBox.x)}" y="${num(viewBox.y)}" width="${num(viewBox.w)}" height="${num(viewBox.h)}" fill="#ffffff"/>` +
@@ -1073,7 +1121,7 @@ function buildWebModel(packet, options = {}) {
 
   function renderShape(item, parentCtx, indent) {
     const pathNames = parentCtx.pathNames.concat([item.name || 'Shape']);
-    const domId = stableId('f2a-shape', item, pathNames);
+    const domId = stableId('shape', item, pathNames);
     counts.shapes++;
 
     // Chromium pixel-snaps CSS boxes to physical pixels (shifting fractional OR odd coords on
@@ -1140,7 +1188,7 @@ function buildWebModel(packet, options = {}) {
       if (op <= 0) return;
       let fillPaint;
       if (gradient) {
-        const gid = nextDef('f2a-fg-');
+        const gid = nextDef('fg-');
         localDefs.push(svgGradientDef(gid, gradient));
         fillPaint = `url(#${gid})`;
       } else if (color != null) {
@@ -1196,7 +1244,7 @@ function buildWebModel(packet, options = {}) {
 
     let svgFilterId = null;
     if (needsSvgEffectFilter(item)) {
-      const fid = nextDef('f2a-fx-');
+      const fid = nextDef('fx-');
       const filterDef = buildSvgEffectFilter(fid, item.fx || [], viewBox);
       if (filterDef) {
         localDefs.push(filterDef);
@@ -1227,7 +1275,7 @@ function buildWebModel(packet, options = {}) {
 
   function renderText(item, parentCtx, indent) {
     const pathNames = parentCtx.pathNames.concat([item.name || 'Text']);
-    const domId = stableId('f2a-text', item, pathNames);
+    const domId = stableId('text', item, pathNames);
     counts.texts++;
 
     const boxW = (typeof item.lw === 'number' && item.lw > 0) ? item.lw : item.w;
@@ -1364,16 +1412,16 @@ function buildWebModel(packet, options = {}) {
 
     let bodyHtml;
     if (layeredStroke) {
-      const stackId = nextId('f2a-ts');
-      const backId = nextId('f2a-tb');
-      const frontId = nextId('f2a-tf');
+      const stackId = nextId('ts-');
+      const backId = nextId('tb-');
+      const frontId = nextId('tf-');
       const sc = colorCss(item.stroke.color, item.stroke.opacity == null ? 1 : item.stroke.opacity);
       cssRules.push(`#${stackId} { position: relative; ${contentDecls.join(' ')} }`);
       cssRules.push(`#${backId} { position: absolute; inset: 0; color: transparent; -webkit-text-fill-color: transparent; -webkit-text-stroke: ${px(item.stroke.width * 2)} ${sc}; pointer-events: none; }`);
       cssRules.push(`#${frontId} { position: relative; display: ${wraps ? 'block' : 'inline-block'}; ${fillDecls.join(' ')} }`);
       bodyHtml = `<span id="${stackId}" class="f2a-text-stack"><span id="${backId}" class="f2a-text-stroke" aria-hidden="true">${buildInnerContent(true)}</span><span id="${frontId}" class="f2a-text-fill">${buildInnerContent(false)}</span></span>`;
     } else {
-      const contentId = nextId('f2a-tc');
+      const contentId = nextId('tc-');
       cssRules.push(`#${contentId} { ${contentDecls.concat(fillDecls).join(' ')} }`);
       bodyHtml = `<span id="${contentId}" class="f2a-text-content">${buildInnerContent(false)}</span>`;
     }
@@ -1391,7 +1439,7 @@ function buildWebModel(packet, options = {}) {
 
   function renderImage(item, index, parentCtx, indent) {
     const pathNames = parentCtx.pathNames.concat([item.name || 'Image']);
-    const domId = stableId('f2a-image', item, pathNames);
+    const domId = stableId('image', item, pathNames);
     const asset = decodedImages.get(index);
     counts.images++;
     const embedded = parentCtx.inBurn || item.blend === 'LINEAR_BURN';
@@ -1463,7 +1511,7 @@ function buildWebModel(packet, options = {}) {
 
       let body = imgTag;
       if (itemMatte) {
-        const clipId = nextDef('f2a-iclip-');
+        const clipId = nextDef('iclip-');
         let matteGeom;
         if (item.nodeMatrix && item.nodeMatrix.length === 6) {
           const matAttr = ` transform="matrix(${item.nodeMatrix.map(num).join(' ')})"`;
@@ -1482,7 +1530,7 @@ function buildWebModel(packet, options = {}) {
 
       let svgFilterId = null;
       if (needsSvgEffectFilter(item)) {
-        const fid = nextDef('f2a-fx-');
+        const fid = nextDef('fx-');
         const filterDef = buildSvgEffectFilter(fid, item.fx || [], viewBox);
         if (filterDef) {
           localDefs.push(filterDef);
@@ -1520,7 +1568,7 @@ function buildWebModel(packet, options = {}) {
     const {x, y, w, h} = paintBounds || meta.bounds;
     const left = x - ctx.x, top = y - ctx.y;
     const hostId = meta.id + '-burn';
-    const filterId = nextDef('f2a-burn-');
+    const filterId = nextDef('burn-');
     if (!burnBitmap) {
       const defs = rootDefs.slice(defsStart).map(def => def.match(/ id="([^"]+)"/)[1]);
       burnSources.push({hostId, filterId, w, h, defs, css: cssRules.slice(cssStart).join('\n')});
@@ -1604,7 +1652,7 @@ function buildWebModel(packet, options = {}) {
           const ownRendered = renderEntries({...childCtx, entries: ownEntries}, indent + '  ');
           const restEntries = childCtx.entries.filter(e => !ownSet.has(e));
           const restRendered = renderEntries({...childCtx, entries: restEntries}, indent + '    ');
-          const clipId = nextId('f2a-clip');
+          const clipId = nextId('clip-');
           cssRules.push(`#${clipId} { position: absolute; left: 0; top: 0; width: 100%; height: 100%; ${clipDecls.join(' ')} }`);
           innerHtml = `${ownRendered.html}\n${indent}  <div id="${clipId}" class="f2a-clip">\n${restRendered.html}\n${indent}  </div>`;
           innerMetas = ownRendered.metas.concat(restRendered.metas);

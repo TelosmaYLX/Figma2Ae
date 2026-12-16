@@ -4,7 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const {fixture} = require('./direct-aep.cjs');
+const {fixture, png} = require('./direct-aep.cjs');
 const {exportWeb, exportWebBatch} = require('../scripts/export-web.cjs');
 
 const read = file => fs.readFile(file, 'utf8');
@@ -67,7 +67,47 @@ async function check() {
     }
     await assert.rejects(exportWebBatch(cancel(), fresh, {signal: controller.signal}), {name: 'AbortError'});
     assert.deepEqual(await snapshot(out), saved);
-    console.log('PASS: static boards, manifest, collisions and batch rollback');
+
+    // Verify compact short-hash DOM IDs (no f2a- prefix on layers/defs) and indexed Windows-safe image asset names.
+    const namingDir = path.join(root, 'naming');
+    const tinyPng = png(16, 16).toString('base64');
+    const namedPacket = {
+      ...packet,
+      name: '命名测试页',
+      sourceId: '9:1',
+      nodes: [
+        {...packet.nodes[0], id: 'n1', sourceId: '9:10', name: '顶部导航 / 按钮'},
+        {...packet.nodes[0], id: 'n2', sourceId: '9:11', name: '2026主背景'},
+      ],
+      texts: [
+        {...packet.texts[0], id: 't1', sourceId: '9:12', name: '主标题'},
+      ],
+      images: [
+        {...packet.images[0], sourceId: '9:20', name: '主图:<A>/"B"\\C|D?E*F #1 50%.png', reference: false, data: tinyPng, ext: 'png', natW: 16, natH: 16},
+        {...packet.images[0], sourceId: '9:21', name: '***???', reference: false, data: tinyPng, ext: 'png', natW: 16, natH: 16},
+        {...packet.images[0], sourceId: '9:1', name: '命名测试页_原图对照', reference: true, data: tinyPng, ext: 'png', natW: 16, natH: 16},
+      ],
+      imageCount: 3,
+    };
+    const namedRes = await exportWeb(namedPacket, namingDir);
+    const namedHtml = await read(namedRes.entry);
+    const namedCss = await read(path.join(namingDir, 'style.css'));
+    const namedLayers = await json(path.join(namingDir, 'layers.json'));
+    const namedAssets = (await fs.readdir(path.join(namingDir, 'assets'))).sort();
+    assert.deepEqual(namedAssets, ['0000_主图ABCDEF 1 50.png', '0001.png', 'reference.png']);
+    const flatLayers = [];
+    (function walk(list) { for (const item of list || []) { flatLayers.push(item); walk(item.children); } })(namedLayers.layers);
+    assert.ok(flatLayers.every(item => !item.id.startsWith('f2a-')), 'layer DOM IDs should not carry f2a- prefix');
+    const navLayer = flatLayers.find(item => item.name === '顶部导航 / 按钮');
+    const numLayer = flatLayers.find(item => item.name === '2026主背景');
+    const titleLayer = flatLayers.find(item => item.name === '主标题');
+    assert.match(navLayer.id, /^顶部导航-按钮-[0-9a-f]{6}$/);
+    assert.match(numLayer.id, /^shape-2026主背景-[0-9a-f]{6}$/);
+    assert.match(titleLayer.id, /^主标题-[0-9a-f]{6}$/);
+    assert.doesNotMatch(namedHtml, /id="f2a-(?!stage")/);
+    assert.doesNotMatch(namedCss, /#f2a-(?!stage\b)/);
+    assert.match(namedHtml, /assets\/0000_主图ABCDEF 1 50\.png/);
+    console.log('PASS: static boards, manifest, collisions, batch rollback, short-hash IDs and indexed Windows-safe image names');
   } finally {
     await fs.rm(root, {recursive: true, force: true});
   }

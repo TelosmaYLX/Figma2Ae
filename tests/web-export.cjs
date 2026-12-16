@@ -614,7 +614,7 @@ async function testLinearBurn() {
   try {
     const {entry} = await exportWeb(packet, directory);
     const html = await fsp.readFile(entry, 'utf8');
-    assert.equal((html.match(/<filter id="f2a-burn-/g) || []).length, variants.length - 1);
+    assert.equal((html.match(/<filter id="burn-/g) || []).length, variants.length - 1);
     const css = await fsp.readFile(path.join(directory, 'style.css'), 'utf8');
     assert.doesNotMatch(css, /mix-blend-mode:\s*(?:plus-darker|color-burn)/);
     await withEdgePage(entry, width, height, async (cmd, evalJs) => {
@@ -1020,7 +1020,7 @@ async function testFidelitySuite() {
     assert.match(css, /line-height:\s*22px;/, 'AUTO line-height measured from Figma probe');
     assert.match(html, /class="f2a-text-stack"/, 'Gradient text + OUTSIDE stroke uses layered back-stroke');
     assert.match(html, /<radialGradient[^>]*gradientTransform="matrix\(/, 'Elliptical radial gradient uses affine gradientTransform');
-    assert.match(html, /<filter id="f2a-fx-[^"]*".*feComposite[^>]*operator="out"/, 'SVG shape INNER_SHADOW uses native SVG filter');
+    assert.match(html, /<filter id="fx-[^"]*".*feComposite[^>]*operator="out"/, 'SVG shape INNER_SHADOW uses native SVG filter');
     assert.match(html, /<path d="M230 220[^"]*"[^>]*\/><path d="M260 220[^"]*" fill-rule="evenodd"[^>]*\/>/, 'Per-path mixed NONZERO + EVENODD winding preserved');
     assert.match(html, /<g opacity="0\.5"><path d="M20 265[^"]*" fill="#ffffff"\/><path d="M80 265[^"]*" fill="#ffffff"\/><\/g>/, 'Separate fillGeometry regions emit separate <path>s with isolated group opacity');
 
@@ -1400,7 +1400,7 @@ async function check() {
     const maskRes = await exportWeb(maskBundle.packet, maskDir);
     assert.ok(maskRes.counts.masks >= 1 && maskRes.counts.images >= 1);
     const maskHtml = await fsp.readFile(maskRes.entry, 'utf8');
-    assert.match(maskHtml, /<mask id="f2a-mask-/);
+    assert.match(maskHtml, /<mask id="mask-/);
     assert.match(maskHtml, /<image href="data:image\//);
   } finally {
     await fsp.rm(maskDir, {recursive: true, force: true});
