@@ -140,6 +140,12 @@ function escapeHtml(value) {
     .replaceAll('"', '&quot;');
 }
 
+function normalizeTextLines(value) {
+  return String(value == null ? '' : value)
+    .replace(/\r\n?/g, '\n')
+    .replace(/[\u2028\u2029]/g, '\n');
+}
+
 function escapeCssComment(value) {
   return String(value == null ? '' : value).replaceAll('*/', '* /');
 }
@@ -888,7 +894,7 @@ function buildWebModel(packet, options = {}) {
     const weight = fontWeightFromStyle(sty);
     const fStyle = fontStyleFromStyle(sty);
     const key = `${fam}\0${sty}`;
-    if (fam && !/^(sans-serif|serif|monospace|system-ui)$/i.test(fam) && !/^regular$/i.test(sty)) {
+    if (fam && !/^(sans-serif|serif|monospace|system-ui)$/i.test(fam)) {
       let alias = seenFontFaces.get(key);
       if (!alias) {
         alias = `font-${seenFontFaces.size + 1}`;
@@ -1489,17 +1495,17 @@ function buildWebModel(packet, options = {}) {
           }
           if (seg.tracking) sd.push(`letter-spacing:${num(seg.tracking / 1000)}em`);
           if (seg.leading != null) sd.push(`line-height:${px(seg.leading)}`);
-          return `<span style="${escapeHtml(sd.join(';'))}">${escapeHtml(seg.characters)}</span>`;
+          return `<span style="${escapeHtml(sd.join(';'))}">${escapeHtml(normalizeTextLines(seg.characters))}</span>`;
         }).join('');
       }
       if (item.paragraphSpacing) {
-        const paras = String(item.characters || '').split(/\r?\n/);
+        const paras = String(item.characters || '').replace(/\r\n?/g, '\n').split(/[\n\u2029]/);
         return paras.map((line, i) => {
           const mb = i < paras.length - 1 ? ` style="margin-bottom:${px(item.paragraphSpacing)}"` : '';
-          return `<p class="f2a-p"${mb}>${escapeHtml(line) || '&nbsp;'}</p>`;
+          return `<p class="f2a-p"${mb}>${escapeHtml(line.replace(/\u2028/g, '\n')) || '&nbsp;'}</p>`;
         }).join('');
       }
-      return escapeHtml(item.characters || '');
+      return escapeHtml(normalizeTextLines(item.characters || ''));
     }
 
     let bodyHtml;
@@ -2142,6 +2148,7 @@ function buildMainJs(model, options = {}) {
   var viewport = document.querySelector('.f2a-viewport');
   var root = document.documentElement;
   var fitMode = root.getAttribute('data-fit') || 'fit';
+  var initialFit = fitMode;
 
   function updateScale() {
     if (!viewport || !stage) return 1;
@@ -2196,7 +2203,7 @@ ${gradingBlock}
 
     btn('1:1 像素', function (b) {
       var actual = fitMode !== 'actual';
-      setFitMode(actual ? 'actual' : 'fit');
+      setFitMode(actual ? 'actual' : initialFit);
       b.setAttribute('aria-pressed', String(actual));
     });
 

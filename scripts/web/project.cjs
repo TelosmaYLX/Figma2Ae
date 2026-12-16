@@ -7,7 +7,8 @@ const {publishBundle, resolveOutput, withStage, stat} = require('../aep/publish.
 const {writeWebBundle, digest} = require('./writer.cjs');
 
 function publishWeb(packet, destinationFor, options = {}) {
-  return publishBundle('web', packet, writeWebBundle, destinationFor, options);
+  const fitOptions = !options.exactDirectory && options.fit == null ? {fit: 'width', ...options} : options;
+  return publishBundle('web', packet, writeWebBundle, destinationFor, fitOptions);
 }
 
 function exportWeb(packet, directory, options = {}) {
@@ -44,6 +45,7 @@ async function exportWebBatch(packets, directory, options = {}) {
       const old = await stat(target);
       if (old && (!options.batchPages || !old.isDirectory())) throw new Error('画板目录冲突：' + folder);
       const result = await publishWeb(packet, () => target, {
+        ...(options.batchPages && options.fit == null ? {fit: 'width'} : null),
         ...options, decodedCache, exactDirectory: true, createOnly: !options.batchPages, parentStage: stage,
       });
       pages.push({sourceId, fileKey, name, folder, width: result.width, height: result.height, entry: folder + '/index.html'});

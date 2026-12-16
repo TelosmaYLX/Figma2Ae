@@ -250,10 +250,11 @@ function start(options = {}) {
           const session = body.batchId && exports.get(body.batchId);
           if (body.batchId && !session?.batch) throw new Error('画板导出已结束，请重新导出。');
           const batchPages = session ? session.batch : [];
+          const webOptions = {fit: 'width', ...options, ...(body.fit ? {fit: body.fit} : {})};
           const prepared = session
-            ? await exportWebBatch([body.packet], session.directory, {...options, batchPages})
-            : body.batch ? await publishWebPage(body.packet, choose, {...options, batchPages})
-              : await publishWeb(body.packet, choose, options);
+            ? await exportWebBatch([body.packet], session.directory, {...webOptions, batchPages})
+            : body.batch ? await publishWebPage(body.packet, choose, {...webOptions, batchPages})
+              : await publishWeb(body.packet, choose, webOptions);
           if (prepared.cancelled) return prepared;
           const exportId = body.batchId || randomUUID();
           exports.set(exportId, {directory: prepared.directory, file: prepared.entry, entry: prepared.entry,

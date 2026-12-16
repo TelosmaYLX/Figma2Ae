@@ -688,6 +688,7 @@ async function testServerAndUi(packet) {
     assert.equal(fs.existsSync(path.join(exported.directory, 'main.js')), true);
     assert.equal(fs.existsSync(path.join(exported.directory, 'animations.js')), false);
     assert.equal(fs.existsSync(path.join(exported.directory, 'layers.json')), true);
+    assert.match(fs.readFileSync(exported.entry, 'utf8'), /data-fit="width"/, '/export-web defaults to width fit for scrolling pages');
 
     const openDirRes = await fetch(base + '/open-directory', {
       method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({exportId: exported.exportId}),
@@ -745,6 +746,7 @@ async function testServerAndUi(packet) {
     assert.equal(last.exportId, first.exportId);
     assert.equal(last.pageCount, 2);
     assert.equal(last.entry, last.pages[0].entry);
+    assert.match(fs.readFileSync(last.entry, 'utf8'), /data-fit="width"/, 'batch /export-web defaults to width fit');
     assert.equal(fs.existsSync(path.join(last.directory, 'index.html')), false);
     assert.equal(last.directory, path.join(tempRoot, '画板导出'));
     assert.equal((await postBoard('1:4', first.exportId, false)).ok, false, 'closed batch cannot be reused');
@@ -755,6 +757,13 @@ async function testServerAndUi(packet) {
     assert.equal(fresh.pageCount, 1);
     const manifest = JSON.parse(await fsp.readFile(fresh.manifest, 'utf8'));
     assert.deepEqual(manifest.pages.map(p => p.sourceId), ['1:3'], 'a new export never merges a previous selection');
+
+    choices.push(path.join(tempRoot, '整页适配.html'));
+    const fitRes = await (await fetch(base + '/export-web', {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({packet, fit: 'fit'}),
+    })).json();
+    assert.match(fs.readFileSync(fitRes.entry, 'utf8'), /data-fit="fit"/, '/export-web honors explicit fit override');
 
     // Exercise actual figma-plugin/ui.html #export-web + #open-web-preview flow
     const html = fs.readFileSync(path.join(root, 'figma-plugin/ui.html'), 'utf8');
@@ -1299,6 +1308,137 @@ async function testFractionalDpiAlignment() {
   }
 }
 
+async function testTextWeightLineBreakAndFit() {
+  const {renderWebBundle} = require('../scripts/web/writer.cjs');
+  const packet = {
+    name: '文本与缩放回归',
+    sourceId: '90:1',
+    svg: '<svg width="640" height="400" xmlns="http://www.w3.org/2000/svg"></svg>',
+    nodes: [],
+    images: [],
+    texts: [
+      {
+        id: 't-reg', sourceId: '90:2', name: '常规字重与软换行',
+        x: 20, y: 20, w: 500, h: 80, lw: 500, lh: 80, cx: 270, cy: 60,
+        box: true, autoResize: 'HEIGHT', align: 'LEFT', vAlign: 'TOP',
+        family: 'MiSans', style: 'Regular', fontSize: 24, leading: 40,
+        color: [0.1, 0.1, 0.1], fillOpacity: 1,
+        characters: '第一行地址 24 号\u2028Second Line Address',
+      },
+      {
+        id: 't-rich', sourceId: '90:3', name: '富文本换行',
+        x: 20, y: 120, w: 500, h: 80, lw: 500, lh: 80, cx: 270, cy: 160,
+        box: true, autoResize: 'HEIGHT', align: 'LEFT', vAlign: 'TOP',
+        family: 'MiSans', style: 'Regular', fontSize: 20, leading: 30,
+        color: [0.1, 0.1, 0.1], fillOpacity: 1,
+        characters: 'A\u2028B\u2029C',
+        segs: [
+          {family: 'MiSans', style: 'Regular', fontSize: 20, leading: 30, color: [0, 0, 0], characters: 'A\u2028'},
+          {family: 'MiSans', style: 'Medium', fontSize: 20, leading: 30, color: [0, 0, 0], characters: 'B\u2029C'},
+        ],
+      },
+      {
+        id: 't-para', sourceId: '90:4', name: '段间距与软换行',
+        x: 20, y: 220, w: 500, h: 160, lw: 500, lh: 160, cx: 270, cy: 300,
+        box: true, autoResize: 'HEIGHT', align: 'LEFT', vAlign: 'TOP',
+        family: 'MiSans', style: 'Regular', fontSize: 20, leading: 30,
+        paragraphSpacing: 12,
+        color: [0.1, 0.1, 0.1], fillOpacity: 1,
+        characters: '段一A\u2028段一B\n段二\u2029段三',
+      },
+    ],
+  };
+
+  const bundle = renderWebBundle(packet, {fit: 'width'});
+  assert.match(bundle.css, /@font-face\s*\{\s*font-family:\s*"font-\d+";\s*font-weight:\s*400;\s*font-style:\s*normal;\s*src:[^}]*local\("MiSans Regular"\)[^}]*local\("MiSans-Regular"\)/,
+    'Emits local() alias for Regular font style so non-standard OS/2 weight fonts resolve accurately');
+  assert.doesNotMatch(bundle.html, /[\u2028\u2029]/, 'Normalizes Unicode U+2028/U+2029 line/paragraph separators out of HTML');
+  assert.ok(bundle.html.includes('第一行地址 24 号\nSecond Line Address'), 'Plain text U+2028 converts to newline');
+  assert.ok(bundle.html.includes('>A\n</span>') && bundle.html.includes('>B\nC</span>'), 'Rich text segment U+2028/U+2029 convert to newlines');
+  assert.ok(
+    bundle.html.includes('<p class="f2a-p" style="margin-bottom:12px">段一A\n段一B</p><p class="f2a-p" style="margin-bottom:12px">段二</p><p class="f2a-p">段三</p>'),
+    'paragraphSpacing splits on hard breaks (\\n, U+2029) while keeping soft breaks (U+2028) inside the same paragraph',
+  );
+  assert.match(bundle.html, /data-fit="width"/);
+
+  if (fs.existsSync(EDGE_EXE)) {
+    const outDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'f2a-web-textfix-'));
+    const profile = await fsp.mkdtemp(path.join(os.tmpdir(), 'f2a-web-textfix-edge-'));
+    let child, socket;
+    try {
+      const res = await exportWeb(packet, outDir, {fit: 'width'});
+      child = spawn(EDGE_EXE, [
+        '--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
+        '--remote-debugging-port=0', '--remote-allow-origins=*', '--user-data-dir=' + profile, 'about:blank',
+      ], {windowsHide: true, stdio: 'ignore'});
+      let port;
+      for (let i = 0; i < 100; i++) {
+        try { port = (await fsp.readFile(path.join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0]; break; }
+        catch { await new Promise(r => setTimeout(r, 100)); }
+      }
+      const targets = await (await fetch('http://127.0.0.1:' + port + '/json')).json();
+      socket = new WebSocket(targets.find(t => t.type === 'page').webSocketDebuggerUrl);
+      await new Promise((r, j) => { socket.onopen = r; socket.onerror = j; });
+      let seq = 0;
+      const pending = new Map(), events = new Map();
+      socket.onmessage = e => {
+        const m = JSON.parse(e.data);
+        if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
+        else if (events.has(m.method)) events.get(m.method)(m);
+      };
+      const cmd = async (method, params = {}) => {
+        const id = ++seq;
+        const done = new Promise(r => pending.set(id, r));
+        socket.send(JSON.stringify({id, method, params}));
+        const r = await done;
+        if (r.error) throw new Error(JSON.stringify(r.error));
+        return r.result;
+      };
+      await cmd('Page.enable');
+      await cmd('DOM.enable');
+      await cmd('CSS.enable');
+      await cmd('Emulation.setDeviceMetricsOverride', {width: 640, height: 400, deviceScaleFactor: 1, mobile: false});
+      const loaded = new Promise(r => events.set('Page.loadEventFired', r));
+      await cmd('Page.navigate', {url: pathToFileURL(res.entry).href});
+      await loaded;
+
+      const checkState = (await cmd('Runtime.evaluate', {
+        expression: `(async function(){
+          await document.fonts.ready;
+          const span = window.F2A.layer('常规字重与软换行').querySelector('.f2a-text-content');
+          const range = document.createRange();
+          range.selectNodeContents(span);
+          const rects = Array.from(range.getClientRects()).filter(r => r.width > 0 && r.height > 0);
+          const btn = Array.from(document.querySelectorAll('.f2a-inspector button')).find(b => b.textContent === '1:1 像素');
+          const fitBefore = document.documentElement.getAttribute('data-fit');
+          btn.click();
+          const fitActual = document.documentElement.getAttribute('data-fit');
+          btn.click();
+          const fitAfter = document.documentElement.getAttribute('data-fit');
+          return {spanId: span.id, lineCount: rects.length, fitBefore, fitActual, fitAfter};
+        })()`,
+        awaitPromise: true, returnByValue: true,
+      })).result.value;
+      assert.equal(checkState.lineCount, 2, 'U+2028 soft line break renders as 2 distinct lines in browser: ' + JSON.stringify(checkState));
+      assert.deepEqual([checkState.fitBefore, checkState.fitActual, checkState.fitAfter], ['width', 'actual', 'width'],
+        'Inspector 1:1 toggle restores initial width fit mode');
+
+      const doc = await cmd('DOM.getDocument', {depth: -1});
+      const q = await cmd('DOM.querySelector', {nodeId: doc.root.nodeId, selector: '#' + checkState.spanId});
+      const fonts = (await cmd('CSS.getPlatformFontsForNode', {nodeId: q.nodeId})).fonts || [];
+      const mi = fonts.find(f => /misans/i.test(f.familyName || '') || /misans/i.test(f.postScriptName || ''));
+      if (mi) {
+        assert.match(mi.postScriptName || '', /regular/i, 'MiSans Regular resolves to MiSans-Regular, not MiSans-Medium: ' + JSON.stringify(fonts));
+      }
+    } finally {
+      if (socket) socket.close();
+      if (child) child.kill();
+      await fsp.rm(outDir, {recursive: true, force: true}).catch(() => {});
+      await fsp.rm(profile, {recursive: true, force: true}).catch(() => {});
+    }
+  }
+}
+
 async function check() {
   const scene = buildDemoScene();
   const h = harness(scene);
@@ -1410,6 +1550,7 @@ async function check() {
   // underline/ellipsis, gradient+stroke back-layer, elliptical radial gradient, SVG inner shadow,
   // mixed 4-corner radii, mixed evenodd/nonzero vector paths, and offset reference bounds) in real Edge!
   await testFidelitySuite();
+  await testTextWeightLineBreakAndFit();
   await testFractionalDpiAlignment();
   await testSolidMasks();
   await testLinearBurn();
