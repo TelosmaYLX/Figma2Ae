@@ -701,6 +701,7 @@ async function testClientAndRunnerAndExport() {
     }, { documentId: 'tab-1' }, { resolveHeadlessShadows: true, throwOnError: true });
 
     assert.ok(exported && exported.packet);
+    assert.equal(exported.packet.pageName, scene.page.name);
     // Deduplication check: 2 IMAGE nodes share 'hash-banner', so eval calls should be 1 (main) + 1 (hash) + 1 (reference) = 3!
     const evalCalls = mock.calls.filter(c => c.command === 'eval');
     assert.equal(evalCalls.length, 3, 'Expected 3 staged eval RPCs (extract + 1 unique image hash + 1 reference), got ' + evalCalls.length);
@@ -732,6 +733,8 @@ async function testClientAndRunnerAndExport() {
       target:'ae', selectionIds:['1:10','1:11'], rasterVectorShapes:true, rasterScale:2,
       skipReferences:true, rasterize:{imageCrops:false},
     }, {documentId:'tab-1'}, {throwOnError:true});
+    assert.equal(rasterShapes.packet.name, scene.page.name);
+    assert.equal(rasterShapes.packet.pageName, scene.page.name);
     assert.equal(rasterShapes.packet.images.find(im => im.sourceId === '1:10').rasterScale, 2);
     assert.equal(rasterShapes.packet.images.find(im => im.sourceId === '1:11').rasterScale, null);
     assert.equal(rasterShapes.packet.nodes.some(n => n.sourceId === '1:10'), false);
@@ -790,6 +793,7 @@ async function testClientAndRunnerAndExport() {
     assert.equal(cliPacket.format, 'packet');
     const savedPacket = JSON.parse(await fsp.readFile(cliPacketPath, 'utf8'));
     assert.equal(savedPacket.name, 'Main Banner');
+    assert.equal(savedPacket.pageName, scene.page.name);
 
     // CLI --format ae against mock AE bridge
     const aeMsgs = [];

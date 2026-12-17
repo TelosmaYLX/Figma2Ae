@@ -5,7 +5,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const {fixture, png} = require('./direct-aep.cjs');
-const {exportWeb, exportWebBatch} = require('../scripts/export-web.cjs');
+const {exportWeb, exportWebBatch, publishWebPage} = require('../scripts/export-web.cjs');
 
 const read = file => fs.readFile(file, 'utf8');
 const json = async file => JSON.parse(await read(file));
@@ -119,7 +119,19 @@ async function check() {
     assert.doesNotMatch(namedHtml, /id="f2a-(?!stage")/);
     assert.doesNotMatch(namedCss, /#f2a-(?!stage\b)/);
     assert.match(namedHtml, /assets\/0000_主图ABCDEF 1 50\.png/);
-    console.log('PASS: static boards, manifest, collisions, batch rollback, typed pinyin short-hash IDs and indexed Windows-safe image names');
+
+    // Verify batch HTML publishWebPage suggests the current page name and falls back cleanly.
+    const suggestedNames = [];
+    const pickCancelled = async name => { suggestedNames.push(name); return null; };
+    assert.deepEqual(await publishWebPage({...packet, pageName: '首页改版'}, pickCancelled), {cancelled: true});
+    assert.deepEqual(await publishWebPage({...packet, pageName: '  首页 / <v2>.html  '}, pickCancelled), {cancelled: true});
+    assert.deepEqual(await publishWebPage({...packet, pageName: ''}, pickCancelled), {cancelled: true});
+    assert.deepEqual(await publishWebPage({...packet, pageName: '   '}, pickCancelled), {cancelled: true});
+    assert.deepEqual(await publishWebPage({...packet, pageName: '...'}, pickCancelled), {cancelled: true});
+    assert.deepEqual(await publishWebPage({...packet, pageName: '.html'}, pickCancelled), {cancelled: true});
+    assert.deepEqual(await publishWebPage({...packet}, pickCancelled), {cancelled: true});
+    assert.deepEqual(suggestedNames, ['首页改版', '首页 _ _v2_', '画板导出', '画板导出', '画板导出', '画板导出', '画板导出']);
+    console.log('PASS: static boards, manifest, collisions, batch rollback, typed pinyin short-hash IDs, indexed Windows-safe image names and page-name batch defaults');
   } finally {
     await fs.rm(root, {recursive: true, force: true});
   }

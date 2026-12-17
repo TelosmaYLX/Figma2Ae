@@ -537,6 +537,7 @@ function createRunner(client, runnerOptions = {}) {
 
       const packet = {
         name: cleanShip.name,
+        pageName: cleanShip.pageName || null,
         sourceId: cleanShip.sourceId,
         fileKey: cleanShip.fileKey,
         frame: cleanShip.frame,

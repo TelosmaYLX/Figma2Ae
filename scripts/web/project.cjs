@@ -61,7 +61,9 @@ async function exportWebBatch(packets, directory, options = {}) {
 }
 
 async function publishWebPage(packet, destinationFor, options) {
-  const destination = await destinationFor('画板导出');
+  const pageName = typeof packet?.pageName === 'string' ? packet.pageName.trim() : '';
+  const defaultName = aeFilename(pageName.replace(/\.html?$/i, ''), '画板导出', 100);
+  const destination = await destinationFor(defaultName);
   if (!destination) return {cancelled: true};
   const {directory} = await resolveOutput('web', destination);
   return exportWebBatch([packet], directory, options);

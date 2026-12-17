@@ -2519,6 +2519,25 @@ function _disableExportClipping(root, changed) {
   for (var p = root.parent; p && p.type !== 'PAGE'; p = p.parent) disable(p);
 }
 
+function _exportPageName(nodes) {
+  var page = null;
+  if (nodes && nodes.length) {
+    for (var i = 0; i < nodes.length && !page; i++) {
+      var cur = nodes[i];
+      while (cur && cur.type !== 'PAGE') cur = cur.parent;
+      if (cur && typeof cur.name === 'string') {
+        var trimmed = cur.name.trim();
+        if (trimmed) page = trimmed;
+      }
+    }
+  }
+  if (!page && figma.currentPage && typeof figma.currentPage.name === 'string') {
+    var current = figma.currentPage.name.trim();
+    if (current) page = current;
+  }
+  return page;
+}
+
 async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks, rasterGroups, rasterTexts, options, commandId) {
   function failure(error) {
     if (commandId) throw error;
@@ -2640,7 +2659,8 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
       _emitExportProgress();
       copies[ci0] = _detachExportInstances(originals[ci0], copies[ci0], options.enableClip === false);
     }
-    name = originals.length === 1 ? originals[0].name : 'Selection (' + originals.length + ')';
+    var pageName = _exportPageName(originals);
+    name = originals.length === 1 ? originals[0].name : (pageName || ('Selection (' + originals.length + ')'));
     node = copies.length === 1 ? copies[0] : figma.group(copies, workspace);
     if (copies.length > 1) { node.name = 'f2a Export'; _temporaryExportRoot = node; }
     var mergedScopes = {};
@@ -2968,7 +2988,10 @@ async function exportSelectionSVG(useNodes, organize, ignoreHidden, convertMasks
       frameSize.width = Math.max(1, frameSize.width);
       frameSize.height = Math.max(1, frameSize.height);
     }
-    var shipMsg = { type: 'ship', name: _stripStarPrefix(rootName || name) || 'Figma',
+    var shipName = (rootName ? _stripStarPrefix(rootName) : '') ||
+      (originals.length === 1 ? _stripStarPrefix(name) : name) || 'Figma';
+    var shipMsg = { type: 'ship', name: shipName,
+                    pageName: pageName || null,
                     exportCommandId: commandId,
                     svg: svg, texts: texts, effects: effects, frame: frameSize,
                     newComp: newComp,

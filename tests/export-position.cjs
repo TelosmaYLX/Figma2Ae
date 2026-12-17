@@ -164,6 +164,64 @@ async function check(name, fn) {
     await assert.rejects(()=>h.context._exportRasterPass(im),/forced PNG failure/);
     assert.equal(lead.visible,true);assert.equal(lead.opacity,.6);assert.equal(glow.blendMode,'SOFT_LIGHT');
   });
+
+  await check('multi-frame export defaults to the page name while single-frame and [root] exports keep their frame name', async () => {
+    const makeBoard = (title, x) => node('FRAME', title, {
+      width: 100, height: 60,
+      absoluteBoundingBox: rect(x, 0, 100, 60),
+      absoluteRenderBounds: rect(x, 0, 100, 60),
+      absoluteTransform: [[1, 0, x], [0, 1, 0]],
+      fills: [{type: 'SOLID', color: {r: 0.2, g: 0.4, b: 0.8}}],
+      fillGeometry: [{data: 'M0 0H100V60H0Z', windingRule: 'NONZERO'}],
+      children: [],
+    });
+    const first = makeBoard('首页', 0);
+    const second = makeBoard('详情页', 140);
+    const page = node('PAGE', '落地页改版', {children: [first, second]});
+    const h = harness(first);
+    second.exportAsync = first.exportAsync;
+    second.clone = first.clone;
+    h.figma.currentPage.name = '当前页';
+    h.figma.currentPage.selection = [first];
+    const single = await h.run(true, false, false, false, {target: 'web'});
+    assert.equal(single.ship.name, '首页');
+    assert.equal(single.ship.pageName, '落地页改版');
+
+    h.figma.currentPage.selection = [first, second];
+    const multiAep = await h.run(true, false, false, false, {target: 'aep'});
+    assert.equal(multiAep.ship.name, '落地页改版');
+    assert.equal(multiAep.ship.pageName, '落地页改版');
+    const multiWeb = await h.run(true, false, false, false, {target: 'web'});
+    assert.equal(multiWeb.ship.name, '落地页改版');
+    assert.equal(multiWeb.ship.pageName, '落地页改版');
+
+    const rootItemA = node('RECTANGLE', '按钮A', {width: 20, height: 10, absoluteBoundingBox: rect(10, 10, 20, 10), absoluteRenderBounds: rect(10, 10, 20, 10), absoluteTransform: [[1, 0, 10], [0, 1, 10]], fills: [{type: 'SOLID', color: {r: 1, g: 0, b: 0}}], fillGeometry: [{data: 'M0 0H20V10H0Z', windingRule: 'NONZERO'}]});
+    const rootItemB = node('RECTANGLE', '按钮B', {width: 20, height: 10, absoluteBoundingBox: rect(40, 10, 20, 10), absoluteRenderBounds: rect(40, 10, 20, 10), absoluteTransform: [[1, 0, 40], [0, 1, 10]], fills: [{type: 'SOLID', color: {r: 0, g: 1, b: 0}}], fillGeometry: [{data: 'M0 0H20V10H0Z', windingRule: 'NONZERO'}]});
+    const markedRoot = node('FRAME', '[root] 弹窗', {width: 200, height: 120, children: [rootItemA, rootItemB], absoluteBoundingBox: rect(0, 0, 200, 120), absoluteRenderBounds: rect(0, 0, 200, 120), absoluteTransform: [[1, 0, 0], [0, 1, 0]]});
+    markedRoot.parent = page;
+    rootItemA.exportAsync = rootItemB.exportAsync = first.exportAsync;
+    rootItemA.clone = rootItemB.clone = first.clone;
+    h.figma.currentPage.selection = [rootItemA, rootItemB];
+    const withRoot = await h.run(true, false, false, false, {target: 'ae'});
+    assert.equal(withRoot.ship.name, '弹窗', '[root] frame name takes precedence over page name');
+    assert.equal(withRoot.ship.pageName, '落地页改版');
+
+    const otherBoard = makeBoard('独立画框', 0);
+    const otherPage = node('PAGE', '另一个页面', {children: [otherBoard]});
+    otherBoard.exportAsync = first.exportAsync;
+    otherBoard.clone = first.clone;
+    h.figma.getNodeByIdAsync = async id => (id === otherBoard.id ? otherBoard : null);
+    const byId = await h.run(true, false, false, false, {target: 'web', selectionIds: [otherBoard.id]});
+    assert.equal(byId.ship.name, '独立画框');
+    assert.equal(byId.ship.pageName, otherPage.name);
+
+    page.name = '   ';
+    h.figma.currentPage.name = '   ';
+    h.figma.currentPage.selection = [first, second];
+    const fallback = await h.run(true, false, false, false, {target: 'aep'});
+    assert.equal(fallback.ship.name, 'Selection (2)');
+    assert.equal(fallback.ship.pageName, null);
+  });
   for(const result of checked) console.log((result.passed?'PASS: ':'FAIL: ')+result.name+(result.error?'\n'+result.error:''));
   if(process.argv[2]) {
     const crypto=require('node:crypto'),file=path.resolve(process.argv[2]);

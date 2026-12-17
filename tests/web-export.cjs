@@ -662,12 +662,13 @@ async function testServerAndUi(packet) {
   const tempRoot = await fsp.mkdtemp(path.join(os.tmpdir(), 'f2a-web-srv-'));
   const openedDirs = [];
   const openedPreviews = [];
+  const pickedNames = [];
   const choices = [path.join(tempRoot, '导出网页'), path.join(tempRoot, '导出网页.html'), path.join(tempRoot, '导出网页', 'index.html'), null];
   const server = startServer({
     port: 0,
     quiet: true,
     tempRoot,
-    chooseWebDestination: async () => choices.shift(),
+    chooseWebDestination: async opts => { pickedNames.push(opts.name); return choices.shift(); },
     openDirectory: async dir => { openedDirs.push(dir); },
     openPreview: async file => { openedPreviews.push(file); },
   });
@@ -735,25 +736,27 @@ async function testServerAndUi(packet) {
     assert.equal(cancelled.cancelled, true);
 
     assert.equal(health.webBatch, true);
-    choices.push(path.join(tempRoot, '画板导出.html'));
-    const postBoard = (id, batchId, more) => fetch(base + '/export-web', {
+    choices.push(path.join(tempRoot, '活动页.html'));
+    const postBoard = (id, batchId, more, extra) => fetch(base + '/export-web', {
       method: 'POST', headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({packet: {...packet, sourceId: id}, batch: true, batchId, more}),
+      body: JSON.stringify({packet: {...packet, sourceId: id, ...extra}, batch: true, batchId, more}),
     });
-    const first = await (await postBoard('1:2', null, true)).json();
+    const first = await (await postBoard('1:2', null, true, {pageName: '活动页'})).json();
     assert.ok(first.exportId);
-    const last = await (await postBoard('1:3', first.exportId, false)).json();
+    assert.equal(pickedNames.at(-1), '活动页', 'batch /export-web uses pageName as default folder name');
+    const last = await (await postBoard('1:3', first.exportId, false, {pageName: '活动页'})).json();
     assert.equal(last.exportId, first.exportId);
     assert.equal(last.pageCount, 2);
     assert.equal(last.entry, last.pages[0].entry);
     assert.match(fs.readFileSync(last.entry, 'utf8'), /data-fit="width"/, 'batch /export-web defaults to width fit');
     assert.equal(fs.existsSync(path.join(last.directory, 'index.html')), false);
-    assert.equal(last.directory, path.join(tempRoot, '画板导出'));
+    assert.equal(last.directory, path.join(tempRoot, '活动页'));
     assert.equal((await postBoard('1:4', first.exportId, false)).ok, false, 'closed batch cannot be reused');
     assert.equal((await postBoard('1:5', exported.exportId, false)).ok, false, 'single page is not a batch');
 
     choices.push(path.join(tempRoot, '画板导出.html'));
     const fresh = await (await postBoard('1:3', null, false)).json();
+    assert.equal(pickedNames.at(-1), '画板导出', 'batch /export-web falls back to 画板导出 when pageName is absent');
     assert.equal(fresh.pageCount, 1);
     const manifest = JSON.parse(await fsp.readFile(fresh.manifest, 'utf8'));
     assert.deepEqual(manifest.pages.map(p => p.sourceId), ['1:3'], 'a new export never merges a previous selection');
@@ -802,7 +805,7 @@ async function testServerAndUi(packet) {
             posts.push(message);
             if (message.type !== 'ship-selection') return;
             assert.equal(message.target, 'web');
-            window.onmessage({data: {pluginMessage: {...packet, type: 'ship', sourceId: message.selectionIds?.[0], imageCount: 0}}});
+            window.onmessage({data: {pluginMessage: {...packet, type: 'ship', pageName: '登录流程', sourceId: message.selectionIds?.[0], imageCount: 0}}});
             window.onmessage({data: {pluginMessage: {type: 'export-state', busy: false}}});
           },
         },
@@ -822,7 +825,7 @@ async function testServerAndUi(packet) {
 
     const separate = await runUi(true, true);
     const requests = separate.requests.filter(r => r.url.endsWith('/export-web')).map(r => JSON.parse(r.options.body));
-    assert.deepEqual(requests.map(r => [r.packet.sourceId, r.batchId, r.more]), [['2:1',null,true],['2:2','web-1',false]]);
+    assert.deepEqual(requests.map(r => [r.packet.sourceId, r.packet.pageName, r.batchId, r.more]), [['2:1','登录流程',null,true],['2:2','登录流程','web-1',false]]);
     assert.equal(separate.elements['open-web-preview'].hidden, false);
     const ok = await runUi(true);
     const exportReq = ok.requests.find(r => r.url.endsWith('/export-web'));

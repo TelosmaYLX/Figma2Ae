@@ -1303,7 +1303,7 @@
         return;
       }
       if (aepMode) {
-        aepPacket = {name: msg.name, sourceId: msg.sourceId, fileKey: msg.fileKey, frame: msg.frame, svg: msg.svg, nodes: msg.nodes, texts: msg.texts,
+        aepPacket = {name: msg.name, pageName: msg.pageName || null, sourceId: msg.sourceId, fileKey: msg.fileKey, frame: msg.frame, svg: msg.svg, nodes: msg.nodes, texts: msg.texts,
           effects: msg.effects, shift: msg.shift, containers: msg.containers, organize: msg.organize,
           preserveImageFilters: msg.preserveImageFilters === true, preserveBackgroundBlur: msg.preserveBackgroundBlur === true,
           preserveSkew: msg.preserveSkew === true,
