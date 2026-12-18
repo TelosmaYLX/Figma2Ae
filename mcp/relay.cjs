@@ -3764,27 +3764,63 @@ var require_ws = __commonJS({
 var http = require("node:http");
 var { randomUUID } = require("node:crypto");
 var { WebSocketServer, WebSocket } = require_ws();
-function start({ port = 7367, commandTimeout = 6e4, exportTimeout = 0, idleTimeout = 6e4 } = {}) {
-  const sessions = /* @__PURE__ */ new Map(), pending = /* @__PURE__ */ new Map();
+function start({ port = 7367, commandTimeout = 6e4, pingTimeout = 5e3, exportTimeout = 0, idleTimeout = 6e4, heartbeatInterval = 15e3, probeTimeout = 1500 } = {}) {
+  const sessions = /* @__PURE__ */ new Map(), pending = /* @__PURE__ */ new Map(), probes = /* @__PURE__ */ new Map();
   let lastActivity = Date.now();
   function reply(res, status, body) {
     res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
     res.end(JSON.stringify(body));
+  }
+  function sendCancel(socket, id) {
+    if (socket && socket.readyState === WebSocket.OPEN) {
+      try {
+        socket.send(JSON.stringify({ type: "cancel", id }));
+      } catch {
+      }
+    }
   }
   function settle(id, error, result, nodeId) {
     const job = pending.get(id);
     if (!job) return;
     clearTimeout(job.timer);
     pending.delete(id);
+    if (job.session) job.session.activeCommands.delete(id);
     if (!job.res.destroyed) reply(job.res, error ? 400 : 200, error ? { error, nodeId } : { result });
   }
   function arm(id, job) {
     clearTimeout(job.timer);
     if (job.timeout > 0) {
-      job.timer = setTimeout(() => settle(id, "Figma \u64CD\u4F5C\u8D85\u65F6"), job.timeout);
+      job.timer = setTimeout(() => {
+        sendCancel(job.socket, id);
+        settle(id, job.isPing ? "Figma \u64CD\u4F5C\u8D85\u65F6\uFF08ping\uFF09" : "Figma \u64CD\u4F5C\u8D85\u65F6");
+      }, job.timeout);
     } else {
       job.timer = null;
     }
+  }
+  function probeSession(session) {
+    if (!session || session.socket.readyState !== WebSocket.OPEN) return Promise.resolve(null);
+    if (!session.capabilities.probe) return Promise.resolve(session.info);
+    return new Promise((resolve) => {
+      const probeId = randomUUID();
+      const finish = (entry) => {
+        const record = probes.get(probeId);
+        if (!record) return;
+        clearTimeout(record.timer);
+        probes.delete(probeId);
+        resolve(entry);
+      };
+      const timer = setTimeout(() => {
+        const busy = session.activeCommands.size > 0;
+        finish({ ...session.info, responsive: false, busy });
+      }, probeTimeout);
+      probes.set(probeId, { socket: session.socket, session, timer, finish });
+      try {
+        session.socket.send(JSON.stringify({ type: "probe", id: probeId }));
+      } catch {
+        finish(null);
+      }
+    });
   }
   const server = http.createServer(async (req, res) => {
     lastActivity = Date.now();
@@ -3797,7 +3833,8 @@ function start({ port = 7367, commandTimeout = 6e4, exportTimeout = 0, idleTimeo
       return;
     }
     if (req.method === "GET" && req.url === "/sessions") {
-      reply(res, 200, { sessions: [...sessions.values()].map(({ info }) => info) });
+      const entries = (await Promise.all([...sessions.values()].map(probeSession))).filter(Boolean);
+      reply(res, 200, { sessions: entries });
       return;
     }
     if (req.method !== "POST" || req.url !== "/command") {
@@ -3816,19 +3853,27 @@ function start({ port = 7367, commandTimeout = 6e4, exportTimeout = 0, idleTimeo
       const session = sessions.get(body.sessionId);
       if (!session || session.socket.readyState !== WebSocket.OPEN) throw new Error("F2A \u6587\u6863\u5DF2\u65AD\u5F00\uFF0C\u8BF7\u91CD\u65B0\u6253\u5F00 Figma \u4E2D\u7684 F2A");
       if (typeof body.command !== "string") throw new Error("\u7F3A\u5C11 MCP \u547D\u4EE4");
-      const id = randomUUID(), isExport = body.command === "f2a_export_aep" || body.command === "f2a_export_html";
-      const job = { res, socket: session.socket, timeout: isExport ? exportTimeout : commandTimeout };
+      const id = randomUUID();
+      const isExport = body.command === "f2a_export_aep" || body.command === "f2a_export_html";
+      const isPing = body.command === "ping";
+      const timeout = isExport ? exportTimeout : isPing ? commandTimeout > 0 ? Math.min(commandTimeout, pingTimeout) : pingTimeout : commandTimeout;
+      const job = { res, socket: session.socket, session, timeout, isPing };
       if (isExport) {
         job.parts = [];
         job.bytes = 0;
       }
       pending.set(id, job);
+      session.activeCommands.add(id);
       arm(id, job);
       res.on("close", () => {
-        clearTimeout(job.timer);
+        const active = pending.get(id);
+        if (!active) return;
+        clearTimeout(active.timer);
         pending.delete(id);
+        session.activeCommands.delete(id);
+        sendCancel(active.socket, id);
       });
-      session.socket.send(JSON.stringify({ type: "command", id, command: body.command, params: { ...body.params, commandId: id } }));
+      session.socket.send(JSON.stringify({ type: "command", id, command: body.command, params: { ...body.params, commandId: id }, timeoutMs: timeout }));
     } catch (error) {
       reply(res, 400, { error: error.message });
     }
@@ -3841,14 +3886,34 @@ function start({ port = 7367, commandTimeout = 6e4, exportTimeout = 0, idleTimeo
   });
   sockets.on("connection", (socket) => {
     const sessionId = randomUUID();
+    socket._alive = true;
+    socket.on("pong", () => {
+      socket._alive = true;
+      lastActivity = Date.now();
+    });
     socket.on("message", (bytes) => {
+      socket._alive = true;
       lastActivity = Date.now();
       try {
         const message = JSON.parse(bytes.toString());
         if (message.type === "hello") {
+          const existing = sessions.get(sessionId);
           const info = { id: sessionId, name: String(message.name || "Figma"), fileKey: message.fileKey || null, pageId: message.pageId || null, pageName: message.pageName || null };
-          sessions.set(sessionId, { socket, info });
-          socket.send(JSON.stringify({ type: "ready", sessionId, aepParts: true, htmlParts: true }));
+          const capabilities = {
+            cancel: message.cancel !== void 0 ? !!message.cancel : !!(existing && existing.capabilities.cancel),
+            probe: message.probe !== void 0 ? !!message.probe : !!(existing && existing.capabilities.probe)
+          };
+          sessions.set(sessionId, { socket, info, capabilities, activeCommands: existing ? existing.activeCommands : /* @__PURE__ */ new Set() });
+          socket.send(JSON.stringify({ type: "ready", sessionId, aepParts: true, htmlParts: true, cancel: true, probe: true }));
+        } else if (message.type === "probe-reply") {
+          const record = probes.get(message.id);
+          if (!record || record.socket !== socket) return;
+          const busy = !!message.busy;
+          const entry = { ...record.session.info, responsive: true, busy };
+          if (busy && message.activeCommand) entry.activeCommand = String(message.activeCommand);
+          if (busy && typeof message.activeMs === "number") entry.activeMs = message.activeMs;
+          if (typeof message.queueDepth === "number" && message.queueDepth > 0) entry.queueDepth = message.queueDepth;
+          record.finish(entry);
         } else if (message.type === "result" || message.type === "progress" || message.type === "aep-part") {
           const job = pending.get(message.id);
           if (!job || job.socket !== socket) return;
@@ -3883,6 +3948,7 @@ function start({ port = 7367, commandTimeout = 6e4, exportTimeout = 0, idleTimeo
     socket.on("error", () => socket.terminate());
     socket.on("close", () => {
       sessions.delete(sessionId);
+      for (const [probeId, record] of probes) if (record.socket === socket) record.finish(null);
       for (const [id, job] of pending) if (job.socket === socket) settle(id, "F2A \u6587\u6863\u5DF2\u65AD\u5F00");
     });
   });
@@ -3890,8 +3956,25 @@ function start({ port = 7367, commandTimeout = 6e4, exportTimeout = 0, idleTimeo
     if (!sockets.clients.size && !pending.size && Date.now() - lastActivity >= idleTimeout) server.close();
   }, Math.min(idleTimeout, 1e4));
   idle.unref();
+  const heartbeat = heartbeatInterval > 0 ? setInterval(() => {
+    for (const socket of sockets.clients) {
+      if (socket.readyState !== WebSocket.OPEN) continue;
+      if (!socket._alive) {
+        socket.terminate();
+        continue;
+      }
+      socket._alive = false;
+      try {
+        socket.ping();
+      } catch {
+        socket.terminate();
+      }
+    }
+  }, heartbeatInterval) : null;
+  if (heartbeat) heartbeat.unref();
   server.on("close", () => {
     clearInterval(idle);
+    if (heartbeat) clearInterval(heartbeat);
     sockets.close();
   });
   server.requestTimeout = 0;

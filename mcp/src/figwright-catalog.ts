@@ -47,7 +47,7 @@ import {getMetadataTool} from '../vendor/figwright/packages/mcp/src/tools/get-me
 import {getMotionContextTool} from '../vendor/figwright/packages/mcp/src/tools/get-motion-context.js';
 import {getMotionStylesTool} from '../vendor/figwright/packages/mcp/src/tools/get-motion-styles.js';
 import {getNodeMotionTool} from '../vendor/figwright/packages/mcp/src/tools/get-node-motion.js';
-import {getNodeTool} from '../vendor/figwright/packages/mcp/src/tools/get-node.js';
+import {getNodeWithOptionsTool} from './figwright-get-node.js';
 import {getNodesInfoTool} from '../vendor/figwright/packages/mcp/src/tools/get-nodes-info.js';
 import {getPagesTool} from '../vendor/figwright/packages/mcp/src/tools/get-pages.js';
 import {getReactionsTool} from '../vendor/figwright/packages/mcp/src/tools/get-reactions.js';
@@ -158,7 +158,7 @@ export const figwrightTools = [
   {spec:getMotionContextTool, name:'get_motion_context'},
   {spec:getMotionStylesTool, name:'get_motion_styles'},
   {spec:getNodeMotionTool, name:'get_node_motion'},
-  {spec:getNodeTool, name:'get_node'},
+  {spec:getNodeWithOptionsTool, name:'get_node'},
   {spec:getNodesInfoTool, name:'get_design_nodes'},
   {spec:getPagesTool, name:'get_pages'},
   {spec:getReactionsTool, name:'get_prototype_reactions'},

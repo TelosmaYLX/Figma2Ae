@@ -36,6 +36,7 @@ import {readFile} from 'node:fs/promises';
 import {status, selectSession, sendCommandToFigma} from './src/bridge.cjs';
 import {ensureRelay} from './launcher.cjs';
 import {registerLayerTools} from './src/layer-tools.ts';
+import {registerDesignTools, OVERRIDDEN_UPSTREAM_TOOLS} from './src/design-tools.ts';
 import {registerFigwrightTools, withFigwrightArgs} from './src/figwright-tools.ts';
 import {registerSurehandTools} from './src/surehand-tools.ts';
 import {registerAepTools} from './src/aep-tools.ts';
@@ -58,14 +59,18 @@ const instructions = [
   'Discover more Surehand tools with ae_tools and ae_call.',
 ].join(' ');
 const server = new McpServer({name:'F2A',version:'1.0.0'}, {instructions});
+const _rawServerTool = server.tool.bind(server);
+(server as any).tool = (name: string, ...rest: any[]) => OVERRIDDEN_UPSTREAM_TOOLS.has(name) ? undefined : (_rawServerTool as any)(name, ...rest);
 ${tools.replace('- Always join the appropriate channel first with \\`join_channel()\\`', '- A single open F2A document connects automatically.')}
+(server as any).tool = _rawServerTool;
 server.tool('get_f2a_status', 'List Figma documents with F2A open; a single document is selected automatically by other tools.', {}, async () => ({content:[{type:'text',text:JSON.stringify(await status())}]}));
 server.tool('join_channel', 'Select an open F2A document by session ID, file key or unique name. Omit channel to select the only open document.', {channel:z.string().default('')}, async ({channel}) => {
   try { return {content:[{type:'text',text:JSON.stringify(await selectSession(channel))}]}; }
   catch(error) { return {isError:true,content:[{type:'text',text:error.message}]}; }
 });
-// F2A's own layer commands (group / ungroup / z-order / bulk rename / clip content / batch).
+// F2A's own layer & enhanced design commands (group / ungroup / z-order / bulk rename / clip content / batch / create_tree).
 const send = withFigwrightArgs(sendCommandToFigma);
+registerDesignTools(server, send);
 registerLayerTools(server, send);
 registerFigwrightTools(server, send);
 registerAepTools(server, sendCommandToFigma);
@@ -83,9 +88,10 @@ server.connect(new StdioServerTransport()).catch(error => {console.error(error);
   const plugin = await fs.readFile(path.join(vendor,'plugin.js'),'utf8');
   const handlers = (between(plugin, '// Helper function for progress updates', '// Show UI') + plugin.slice(plugin.indexOf('// Handle commands from UI')))
     .replace(between(plugin, '// Initialize settings on load', 'function uniqBy'), '');
-  // F2A layer commands are appended inside the same closure so they share `figma`, `handleCommand`
+  // F2A layer & design commands are appended inside the same closure so they share `figma`, `handleCommand`
   // and the queue, and so upstream vendor/plugin.js stays unmodified.
   const layerCommands = await fs.readFile(path.join(mcp,'src/layer-commands.js'),'utf8');
+  const designCommands = await fs.readFile(path.join(mcp,'src/design-commands.js'),'utf8');
   // The Figma sandbox scans comments for dynamic module syntax before parsing. Strip ordinary
   // dependency comments through esbuild's lexer. Licenses ship as separate files.
   const api = await esbuild.build({absWorkingDir:root, bundle:true, write:false, format:'iife', globalName:'F2AMCPBundle', target:'es2020', minifyWhitespace:true, legalComments:'none', metafile:true, alias:sharedAlias,
@@ -94,6 +100,7 @@ import '../vendor/figwright/packages/plugin/src/shims.ts';
 import {createFigwrightCommands, figwrightWrites, resumeHostYield} from './figwright-commands.ts';
 const figwrightCommands = createFigwrightCommands(figma);
 ${handlers}
+${designCommands}
 ${layerCommands}
 for (const name of figwrightWrites) F2A_BATCH_COMMANDS[name] = true;
 export const execute = f2aExecute;

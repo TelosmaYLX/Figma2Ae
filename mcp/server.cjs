@@ -37567,16 +37567,330 @@ function registerLayerTools(server2, send2) {
   );
   server2.tool(
     "batch",
-    'Run several write commands in one call, in order. Each op is {tool, params} where tool is any write command (create_frame, move_node, rename_node, reparent_nodes, set_visible, set_layout_mode, ...). An id argument of "$N" means "the node id op N created (0-based)", so one call can create a frame, fill it, and name it. There is NO rollback: Figma has no transaction for plugins, so ops already applied stay applied and the result lists every op with its own result, plus failedIndex and rolledBack:false on failure. Ops are not validated upfront \u2014 a bad op fails when it runs. Returns JSON {ok, applied, total, results, failedIndex?, error?}.',
+    'Run several write commands in one call, in order. Each op is {tool, params} where tool is any write command (create_frame, create_text, create_tree, clone_node, move_node, rename_node, reparent_nodes, set_visible, set_layout_mode, ...). An id argument of "$N" means "the node id op N created (0-based)". Defaults to compact results ({index, tool, ok, id?, name?, count?, refs?, children?}) to avoid oversized payloads; pass verbose:true to include the full per-op result object. When stopOnError is true (default), explicit fonts in create_text/create_tree/set_text_properties/set_text_range are pre-loaded in parallel upfront (disable with preflightFonts:false) so missing fonts fail cleanly at applied:0. Pass cleanupOnError:true to automatically remove newly created scene nodes if a later op fails (existing-node edits still cannot be rolled back; rolledBack is true only if all applied ops were cleaned up). Returns JSON {ok, applied, total, results, failedIndex?, error?, rolledBack, cleanedUp?, preflightFailed?}.',
     {
       ops: external_exports.array(external_exports.object({ tool: external_exports.string(), params: external_exports.record(external_exports.string(), external_exports.unknown()).optional() })).min(1).describe("Ordered write ops"),
-      stopOnError: external_exports.boolean().optional().describe("Stop at the first failure (default true)")
+      stopOnError: external_exports.boolean().optional().describe("Stop at the first failure (default true)"),
+      verbose: external_exports.boolean().optional().describe("Return full per-op result objects instead of compact summaries (default false)"),
+      cleanupOnError: external_exports.boolean().optional().describe("Remove scene nodes created earlier in this batch if an op fails (default false)"),
+      preflightFonts: external_exports.boolean().optional().describe("Pre-validate and load explicit fonts before running ops when stopOnError is true (default true)")
     },
-    async ({ ops, stopOnError }) => {
+    async ({ ops, stopOnError, verbose, cleanupOnError, preflightFonts }) => {
       try {
-        return layerJson(await send2("batch", { ops, stopOnError }));
+        return layerJson(await send2("batch", { ops, stopOnError, verbose, cleanupOnError, preflightFonts }));
       } catch (error62) {
         return failed("batch", error62);
+      }
+    }
+  );
+}
+
+// mcp/src/design-tools.ts
+function describeError2(error62) {
+  return error62 instanceof Error ? error62.message : String(error62);
+}
+function jsonReply(value2) {
+  return { content: [{ type: "text", text: JSON.stringify(value2) }] };
+}
+function failed2(tool, error62) {
+  return { isError: true, content: [{ type: "text", text: `${tool}: ${describeError2(error62)}` }] };
+}
+var rgbaSchema = external_exports.object({
+  r: external_exports.number().min(0).max(1).describe("Red component (0-1)"),
+  g: external_exports.number().min(0).max(1).describe("Green component (0-1)"),
+  b: external_exports.number().min(0).max(1).describe("Blue component (0-1)"),
+  a: external_exports.number().min(0).max(1).optional().describe("Alpha component (0-1; 0 is transparent)")
+});
+var colorSchema = external_exports.union([
+  rgbaSchema,
+  external_exports.string().describe("Hex color (#RGB, #RRGGBB, or #RRGGBBAA)")
+]);
+var cornerRadiusSchema = external_exports.union([
+  external_exports.number().min(0),
+  external_exports.tuple([external_exports.number().min(0), external_exports.number().min(0), external_exports.number().min(0), external_exports.number().min(0)]),
+  external_exports.object({
+    topLeft: external_exports.number().min(0).optional(),
+    topRight: external_exports.number().min(0).optional(),
+    bottomRight: external_exports.number().min(0).optional(),
+    bottomLeft: external_exports.number().min(0).optional()
+  })
+]);
+var paddingSchema = external_exports.union([
+  external_exports.number().min(0),
+  external_exports.array(external_exports.number().min(0)).min(1).max(4),
+  external_exports.object({
+    top: external_exports.number().min(0).optional(),
+    right: external_exports.number().min(0).optional(),
+    bottom: external_exports.number().min(0).optional(),
+    left: external_exports.number().min(0).optional()
+  })
+]);
+var OVERRIDDEN_UPSTREAM_TOOLS = /* @__PURE__ */ new Set([
+  "create_frame",
+  "create_rectangle",
+  "create_text",
+  "set_corner_radius",
+  "set_fill_color",
+  "set_stroke_color",
+  "clone_node"
+]);
+function registerDesignTools(server2, send2) {
+  server2.tool(
+    "create_frame",
+    "Create a frame in Figma with optional inline auto-layout, fills/strokes, cornerRadius, clipping, opacity and sizing. Appends to parentId before applying FILL/HUG sizing. Pass fills:[] or fillColor:null (or fillColor with a:0) for a transparent frame. Auto-layout padding defaults to 0.",
+    {
+      x: external_exports.number().optional().describe("X position (default 0)"),
+      y: external_exports.number().optional().describe("Y position (default 0)"),
+      width: external_exports.number().optional().describe("Width of the frame (default 100)"),
+      height: external_exports.number().optional().describe("Height of the frame (default 100)"),
+      name: external_exports.string().optional().describe("Optional name for the frame"),
+      parentId: external_exports.string().optional().describe("Optional parent node ID to append the frame to"),
+      index: external_exports.number().int().min(0).optional().describe("Optional child index inside parent"),
+      fillColor: colorSchema.nullable().optional().describe("Fill color in RGBA or #hex; pass null or a:0 for no fill"),
+      fills: external_exports.array(external_exports.record(external_exports.string(), external_exports.unknown())).optional().describe("Explicit Figma fills array (pass [] for transparent frame)"),
+      strokeColor: colorSchema.nullable().optional().describe("Stroke color in RGBA or #hex"),
+      strokes: external_exports.array(external_exports.record(external_exports.string(), external_exports.unknown())).optional().describe("Explicit Figma strokes array"),
+      strokeWeight: external_exports.number().min(0).optional().describe("Stroke weight"),
+      strokeAlign: external_exports.enum(["INSIDE", "OUTSIDE", "CENTER"]).optional().describe("Stroke alignment"),
+      cornerRadius: cornerRadiusSchema.optional().describe("Uniform radius, [tl,tr,br,bl], or {topLeft,topRight,bottomRight,bottomLeft}"),
+      clipsContent: external_exports.boolean().optional().describe("Clip overflowing children (Figma default true)"),
+      opacity: external_exports.number().min(0).max(1).optional().describe("Layer opacity (0-1)"),
+      blendMode: external_exports.string().optional().describe("Blend mode"),
+      visible: external_exports.boolean().optional().describe("Layer visibility"),
+      effects: external_exports.array(external_exports.record(external_exports.string(), external_exports.unknown())).optional().describe("Effects array (shadows/blurs)"),
+      layoutMode: external_exports.enum(["NONE", "HORIZONTAL", "VERTICAL"]).optional().describe("Auto-layout mode"),
+      layoutWrap: external_exports.enum(["NO_WRAP", "WRAP"]).optional().describe("Auto-layout wrap mode"),
+      padding: paddingSchema.optional().describe("Padding shorthand: number, [v,h], [t,r,b,l], or {top,right,bottom,left}"),
+      paddingTop: external_exports.number().min(0).optional().describe("Top padding (default 0)"),
+      paddingRight: external_exports.number().min(0).optional().describe("Right padding (default 0)"),
+      paddingBottom: external_exports.number().min(0).optional().describe("Bottom padding (default 0)"),
+      paddingLeft: external_exports.number().min(0).optional().describe("Left padding (default 0)"),
+      primaryAxisAlignItems: external_exports.enum(["MIN", "MAX", "CENTER", "SPACE_BETWEEN"]).optional().describe("Primary axis alignment"),
+      counterAxisAlignItems: external_exports.enum(["MIN", "MAX", "CENTER", "BASELINE"]).optional().describe("Counter axis alignment"),
+      itemSpacing: external_exports.number().optional().describe("Spacing between auto-layout children (default 0)"),
+      counterAxisSpacing: external_exports.number().optional().describe("Row/column gap when layoutWrap is WRAP"),
+      layoutSizingHorizontal: external_exports.enum(["FIXED", "HUG", "FILL"]).optional().describe("Horizontal sizing (applied after appendChild so FILL works directly)"),
+      layoutSizingVertical: external_exports.enum(["FIXED", "HUG", "FILL"]).optional().describe("Vertical sizing (applied after appendChild so FILL works directly)"),
+      layoutAlign: external_exports.enum(["INHERIT", "STRETCH"]).optional().describe("Child cross-axis alignment"),
+      layoutGrow: external_exports.number().min(0).optional().describe("Child flex grow"),
+      layoutPositioning: external_exports.enum(["AUTO", "ABSOLUTE"]).optional().describe("Auto-layout child positioning")
+    },
+    async (args) => {
+      try {
+        const result2 = await send2("create_frame", args);
+        return {
+          content: [{
+            type: "text",
+            text: `Created frame "${result2.name}" with ID: ${result2.id}. Use the ID as the parentId to appendChild inside this frame.`
+          }]
+        };
+      } catch (error62) {
+        return failed2("create_frame", error62);
+      }
+    }
+  );
+  server2.tool(
+    "create_rectangle",
+    "Create a rectangle in Figma with optional inline fills, strokes, cornerRadius, opacity and auto-layout sizing.",
+    {
+      x: external_exports.number().optional().describe("X position (default 0)"),
+      y: external_exports.number().optional().describe("Y position (default 0)"),
+      width: external_exports.number().describe("Width of the rectangle"),
+      height: external_exports.number().describe("Height of the rectangle"),
+      name: external_exports.string().optional().describe("Optional name for the rectangle"),
+      parentId: external_exports.string().optional().describe("Optional parent node ID to append the rectangle to"),
+      index: external_exports.number().int().min(0).optional().describe("Optional child index inside parent"),
+      fillColor: colorSchema.nullable().optional().describe("Fill color in RGBA or #hex; pass null or a:0 for no fill"),
+      fills: external_exports.array(external_exports.record(external_exports.string(), external_exports.unknown())).optional().describe("Explicit Figma fills array"),
+      strokeColor: colorSchema.nullable().optional().describe("Stroke color in RGBA or #hex"),
+      strokes: external_exports.array(external_exports.record(external_exports.string(), external_exports.unknown())).optional().describe("Explicit Figma strokes array"),
+      strokeWeight: external_exports.number().min(0).optional().describe("Stroke weight"),
+      strokeAlign: external_exports.enum(["INSIDE", "OUTSIDE", "CENTER"]).optional().describe("Stroke alignment"),
+      cornerRadius: cornerRadiusSchema.optional().describe("Corner radius"),
+      opacity: external_exports.number().min(0).max(1).optional().describe("Layer opacity"),
+      blendMode: external_exports.string().optional().describe("Blend mode"),
+      visible: external_exports.boolean().optional().describe("Layer visibility"),
+      effects: external_exports.array(external_exports.record(external_exports.string(), external_exports.unknown())).optional().describe("Effects array"),
+      layoutSizingHorizontal: external_exports.enum(["FIXED", "HUG", "FILL"]).optional().describe("Horizontal sizing in auto-layout parent"),
+      layoutSizingVertical: external_exports.enum(["FIXED", "HUG", "FILL"]).optional().describe("Vertical sizing in auto-layout parent"),
+      layoutAlign: external_exports.enum(["INHERIT", "STRETCH"]).optional().describe("Child cross-axis alignment"),
+      layoutGrow: external_exports.number().min(0).optional().describe("Child flex grow"),
+      layoutPositioning: external_exports.enum(["AUTO", "ABSOLUTE"]).optional().describe("Auto-layout child positioning")
+    },
+    async (args) => {
+      try {
+        const result2 = await send2("create_rectangle", args);
+        return {
+          content: [{ type: "text", text: `Created rectangle "${JSON.stringify(result2)}"` }]
+        };
+      } catch (error62) {
+        return failed2("create_rectangle", error62);
+      }
+    }
+  );
+  server2.tool(
+    "create_text",
+    "Create a text element in Figma with inline fontFamily/fontStyle/fontName, color, alignment, sizing and auto-layout child props. Awaits font loading and character assignment before returning.",
+    {
+      x: external_exports.number().optional().describe("X position (default 0)"),
+      y: external_exports.number().optional().describe("Y position (default 0)"),
+      text: external_exports.string().describe("Text content"),
+      fontFamily: external_exports.string().optional().describe('Font family (default "Inter", e.g. "Noto Sans SC", "PingFang SC")'),
+      fontStyle: external_exports.string().optional().describe('Font style name (e.g. "Regular", "Medium", "Bold"); overrides fontWeight mapping'),
+      fontName: external_exports.object({ family: external_exports.string(), style: external_exports.string().optional() }).optional().describe("Font family/style pair"),
+      fontSize: external_exports.number().positive().optional().describe("Font size (default 14, decimals allowed)"),
+      fontWeight: external_exports.number().optional().describe("Numeric font weight (100-900) used when fontStyle is omitted"),
+      fontColor: colorSchema.nullable().optional().describe("Text color in RGBA or #hex (default black)"),
+      color: colorSchema.nullable().optional().describe("Alias for fontColor"),
+      fills: external_exports.array(external_exports.record(external_exports.string(), external_exports.unknown())).optional().describe("Explicit Figma fills array"),
+      lineHeight: external_exports.union([external_exports.number(), external_exports.literal("AUTO"), external_exports.object({ unit: external_exports.enum(["PIXELS", "PERCENT", "AUTO"]), value: external_exports.number().optional() })]).optional().describe('Line height in px, "AUTO", or Figma LineHeight object'),
+      letterSpacing: external_exports.union([external_exports.number(), external_exports.object({ unit: external_exports.enum(["PIXELS", "PERCENT"]), value: external_exports.number() })]).optional().describe("Letter spacing in px or Figma LetterSpacing object"),
+      textAlignHorizontal: external_exports.enum(["LEFT", "CENTER", "RIGHT", "JUSTIFIED"]).optional().describe("Horizontal text alignment"),
+      textAlignVertical: external_exports.enum(["TOP", "CENTER", "BOTTOM"]).optional().describe("Vertical text alignment"),
+      textAutoResize: external_exports.enum(["NONE", "WIDTH_AND_HEIGHT", "HEIGHT", "TRUNCATE"]).optional().describe("Text box auto-resize behavior"),
+      textCase: external_exports.enum(["ORIGINAL", "UPPER", "LOWER", "TITLE", "SMALL_CAPS", "SMALL_CAPS_FORCED"]).optional().describe("Text casing"),
+      textDecoration: external_exports.enum(["NONE", "UNDERLINE", "STRIKETHROUGH"]).optional().describe("Text decoration"),
+      textTruncation: external_exports.enum(["DISABLED", "ENDING"]).optional().describe("Ellipsis truncation"),
+      maxLines: external_exports.number().int().positive().nullable().optional().describe("Max visible lines when textTruncation is ENDING"),
+      width: external_exports.number().positive().optional().describe("Optional text box width"),
+      height: external_exports.number().positive().optional().describe("Optional text box height"),
+      opacity: external_exports.number().min(0).max(1).optional().describe("Layer opacity"),
+      name: external_exports.string().optional().describe("Layer name (defaults to text content)"),
+      parentId: external_exports.string().optional().describe("Optional parent node ID to append the text to"),
+      index: external_exports.number().int().min(0).optional().describe("Optional child index inside parent"),
+      layoutSizingHorizontal: external_exports.enum(["FIXED", "HUG", "FILL"]).optional().describe("Horizontal sizing in auto-layout parent"),
+      layoutSizingVertical: external_exports.enum(["FIXED", "HUG", "FILL"]).optional().describe("Vertical sizing in auto-layout parent"),
+      layoutAlign: external_exports.enum(["INHERIT", "STRETCH"]).optional().describe("Child cross-axis alignment"),
+      layoutGrow: external_exports.number().min(0).optional().describe("Child flex grow"),
+      layoutPositioning: external_exports.enum(["AUTO", "ABSOLUTE"]).optional().describe("Auto-layout child positioning")
+    },
+    async (args) => {
+      try {
+        const result2 = await send2("create_text", args);
+        return {
+          content: [{
+            type: "text",
+            text: `Created text "${result2.name}" with ID: ${result2.id} (${result2.width}x${result2.height}, characters: ${JSON.stringify(result2.characters)})`
+          }]
+        };
+      } catch (error62) {
+        return failed2("create_text", error62);
+      }
+    }
+  );
+  server2.tool(
+    "set_corner_radius",
+    "Set uniform or per-corner radius on a Figma node. Safely handles partial corners (figma.mixed) without crashing postMessage.",
+    {
+      nodeId: external_exports.string().describe("The ID of the node to modify"),
+      radius: external_exports.union([
+        external_exports.number().min(0),
+        external_exports.tuple([external_exports.number().min(0), external_exports.number().min(0), external_exports.number().min(0), external_exports.number().min(0)])
+      ]).optional().describe("Corner radius value or [topLeft, topRight, bottomRight, bottomLeft]"),
+      corners: external_exports.array(external_exports.boolean()).length(4).optional().describe("Optional array of 4 booleans [topLeft, topRight, bottomRight, bottomLeft] selecting corners to round"),
+      topLeftRadius: external_exports.number().min(0).optional().describe("Optional explicit top-left radius"),
+      topRightRadius: external_exports.number().min(0).optional().describe("Optional explicit top-right radius"),
+      bottomRightRadius: external_exports.number().min(0).optional().describe("Optional explicit bottom-right radius"),
+      bottomLeftRadius: external_exports.number().min(0).optional().describe("Optional explicit bottom-left radius")
+    },
+    async (args) => {
+      try {
+        const result2 = await send2("set_corner_radius", args);
+        return {
+          content: [{
+            type: "text",
+            text: `Set corner radius of node "${result2.name}" (${JSON.stringify(result2)})`
+          }]
+        };
+      } catch (error62) {
+        return failed2("set_corner_radius", error62);
+      }
+    }
+  );
+  server2.tool(
+    "set_fill_color",
+    "Set a solid fill color on a Figma node (preserves alpha 0 cleanly).",
+    {
+      nodeId: external_exports.string().describe("The ID of the node to modify"),
+      r: external_exports.number().min(0).max(1).describe("Red component (0-1)"),
+      g: external_exports.number().min(0).max(1).describe("Green component (0-1)"),
+      b: external_exports.number().min(0).max(1).describe("Blue component (0-1)"),
+      a: external_exports.number().min(0).max(1).optional().describe("Alpha component (0-1, default 1; 0 is preserved)")
+    },
+    async ({ nodeId, r, g, b, a }) => {
+      try {
+        const alpha = a !== void 0 ? a : 1;
+        const result2 = await send2("set_fill_color", { nodeId, color: { r, g, b, a: alpha } });
+        return {
+          content: [{ type: "text", text: `Set fill color of node "${result2.name}" to RGBA(${r}, ${g}, ${b}, ${alpha})` }]
+        };
+      } catch (error62) {
+        return failed2("set_fill_color", error62);
+      }
+    }
+  );
+  server2.tool(
+    "set_stroke_color",
+    "Set a solid stroke color and weight on a Figma node (preserves alpha 0 and weight 0 cleanly).",
+    {
+      nodeId: external_exports.string().describe("The ID of the node to modify"),
+      r: external_exports.number().min(0).max(1).describe("Red component (0-1)"),
+      g: external_exports.number().min(0).max(1).describe("Green component (0-1)"),
+      b: external_exports.number().min(0).max(1).describe("Blue component (0-1)"),
+      a: external_exports.number().min(0).max(1).optional().describe("Alpha component (0-1, default 1; 0 is preserved)"),
+      weight: external_exports.number().min(0).optional().describe("Stroke weight (default 1)")
+    },
+    async ({ nodeId, r, g, b, a, weight }) => {
+      try {
+        const alpha = a !== void 0 ? a : 1;
+        const strokeWeight = weight !== void 0 ? weight : 1;
+        const result2 = await send2("set_stroke_color", { nodeId, color: { r, g, b, a: alpha }, weight: strokeWeight });
+        return {
+          content: [{ type: "text", text: `Set stroke color of node "${result2.name}" to RGBA(${r}, ${g}, ${b}, ${alpha}) with weight ${strokeWeight}` }]
+        };
+      } catch (error62) {
+        return failed2("set_stroke_color", error62);
+      }
+    }
+  );
+  server2.tool(
+    "clone_node",
+    'Clone an existing node in Figma, optionally renaming, reparenting, positioning, returning a child name->id map, and applying lightweight descendant overrides in one call. In overrides, keys match descendant layer names or relative paths ("Parent/Child"); string values replace TEXT characters (auto-loading fonts), and object values support {text/characters, visible, opacity, fillColor/fills, strokeColor/strokes, fontSize, name}. Returns JSON {id, nodeId, name, x, y, width, height, parentId, appliedOverrides?, unmatchedOverrides?, children?, descendants?}.',
+    {
+      nodeId: external_exports.string().describe("The ID of the node to clone"),
+      x: external_exports.number().optional().describe("New X position for the clone"),
+      y: external_exports.number().optional().describe("New Y position for the clone"),
+      name: external_exports.string().optional().describe("Optional new name for the cloned root"),
+      parentId: external_exports.string().optional().describe("Optional parent node ID (defaults to original parent)"),
+      index: external_exports.number().int().min(0).optional().describe("Optional child index in parent"),
+      overrides: external_exports.record(
+        external_exports.string(),
+        external_exports.union([external_exports.string(), external_exports.record(external_exports.string(), external_exports.unknown())])
+      ).optional().describe('Map of descendant name or "Parent/Child" path -> new text string or {text, visible, opacity, fillColor, fills, strokeColor, strokes, fontSize, name}'),
+      includeChildren: external_exports.boolean().optional().describe("Return children name->id map and descendants list (default false)")
+    },
+    async (args) => {
+      try {
+        return jsonReply(await send2("clone_node", args));
+      } catch (error62) {
+        return failed2("clone_node", error62);
+      }
+    }
+  );
+  server2.tool(
+    "create_tree",
+    "Declaratively create a whole nested UI subtree (FRAME/TEXT/RECTANGLE/ELLIPSE/LINE/POLYGON/STAR/VECTOR/SVG/INSTANCE/GROUP) in one round trip. Pre-validates and loads all fonts upfront before creating any node, and automatically removes the root on error so no partial leftovers remain. Inside create_tree, FRAME defaults to transparent (fills:[]) and padding 0, and supports inline layoutMode, padding (number | [v,h] | [t,r,b,l]), itemSpacing, fills/fillColor (RGBA or #hex), strokes/strokeColor, cornerRadius, effects, fontFamily/fontStyle, layoutSizingHorizontal/Vertical (applied after appendChild), ref tags, and recursive children. Returns JSON {ok, id, nodeId, name, type, count, refs?, nodes?}.",
+    {
+      tree: external_exports.record(external_exports.string(), external_exports.unknown()).describe("Root node spec with optional recursive children array"),
+      parentId: external_exports.string().optional().describe("Parent node ID to append the created root into (defaults to current page)"),
+      index: external_exports.number().int().min(0).optional().describe("Optional insertion index in parent"),
+      includeMap: external_exports.boolean().optional().describe("Include full list of all created nodes {id, name, path, type} (default false; nodes with `ref` are always returned in `refs`)")
+    },
+    async (args) => {
+      try {
+        return jsonReply(await send2("create_tree", args));
+      } catch (error62) {
+        return failed2("create_tree", error62);
       }
     }
   );
@@ -40389,6 +40703,20 @@ var getNodeTool = {
   kind: "read"
 };
 
+// mcp/vendor/figwright/packages/plugin/src/serializer.ts
+var RESULT_LIMIT_LABEL = `${(TOOL_RESULT_LIMIT_BYTES / 1024 / 1024).toFixed(1)} MB`;
+
+// mcp/src/figwright-get-node.ts
+var getNodeWithOptionsTool = {
+  ...getNodeTool,
+  description: 'Return one node by id with its subtree. By default returns full fidelity (identical to upstream get_node). Pass compact:true for a lightweight layout/text inspection view (id, name, type, x/y/width/height, characters, fontSize/fontName, auto-layout, cornerRadius, children) without paints/effects/variables; pass depth (0 = node only) to cap recursion; or pass fields (e.g. ["x","y","width","height","characters","layout","fills"]) to project specific properties.',
+  inputSchema: getNodeTool.inputSchema.extend({
+    compact: external_exports.boolean().optional().describe("Return lightweight layout/text view without paints, effects, or variable bindings"),
+    depth: external_exports.number().int().min(0).optional().describe("Maximum child depth to include (0 = node only, no children)"),
+    fields: external_exports.array(external_exports.string()).min(1).optional().describe("Specific fields to include per node (id, name, type, and children/childCount/truncated are always preserved)")
+  })
+};
+
 // mcp/vendor/figwright/packages/mcp/src/tools/get-nodes-info.ts
 var GET_NODES_INFO_TOOL_NAME = "get_nodes_info";
 var getNodesInfoTool = {
@@ -41604,7 +41932,7 @@ var figwrightTools = [
   { spec: getMotionContextTool, name: "get_motion_context" },
   { spec: getMotionStylesTool, name: "get_motion_styles" },
   { spec: getNodeMotionTool, name: "get_node_motion" },
-  { spec: getNodeTool, name: "get_node" },
+  { spec: getNodeWithOptionsTool, name: "get_node" },
   { spec: getNodesInfoTool, name: "get_design_nodes" },
   { spec: getPagesTool, name: "get_pages" },
   { spec: getReactionsTool, name: "get_prototype_reactions" },
@@ -45642,6 +45970,8 @@ var instructions = [
   "Discover more Surehand tools with ae_tools and ae_call."
 ].join(" ");
 var server = new McpServer({ name: "F2A", version: "1.0.0" }, { instructions });
+var _rawServerTool = server.tool.bind(server);
+server.tool = (name, ...rest) => OVERRIDDEN_UPSTREAM_TOOLS.has(name) ? void 0 : _rawServerTool(name, ...rest);
 server.tool(
   "get_document_info",
   "Get detailed information about the current Figma document",
@@ -47996,6 +48326,7 @@ server.tool(
     }
   }
 );
+server.tool = _rawServerTool;
 server.tool("get_f2a_status", "List Figma documents with F2A open; a single document is selected automatically by other tools.", {}, async () => ({ content: [{ type: "text", text: JSON.stringify(await (0, import_bridge.status)()) }] }));
 server.tool("join_channel", "Select an open F2A document by session ID, file key or unique name. Omit channel to select the only open document.", { channel: external_exports.string().default("") }, async ({ channel }) => {
   try {
@@ -48005,6 +48336,7 @@ server.tool("join_channel", "Select an open F2A document by session ID, file key
   }
 });
 var send = withFigwrightArgs(import_bridge.sendCommandToFigma);
+registerDesignTools(server, send);
 registerLayerTools(server, send);
 registerFigwrightTools(server, send);
 registerAepTools(server, import_bridge.sendCommandToFigma);

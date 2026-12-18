@@ -373,14 +373,23 @@
         mcpHtmlParts = !!message.htmlParts;
         mcpStatus(true); return;
       }
+      if (message.type === 'cancel') {
+        parent.postMessage({pluginMessage:{type:'mcp-cancel', id:message.id}}, '*'); return;
+      }
+      if (message.type === 'probe') {
+        parent.postMessage({pluginMessage:{type:'mcp-probe', id:message.id}}, '*'); return;
+      }
       if (message.type !== 'command') return;
       if ((message.command === 'f2a_export_aep' || message.command === 'f2a_export_html') && !beginAgentAep(message)) return;
-      parent.postMessage({pluginMessage:{type:'mcp-command', id:message.id, command:message.command, params:message.params}}, '*');
+      parent.postMessage({pluginMessage:{type:'mcp-command', id:message.id, command:message.command, params:message.params, timeoutMs:message.timeoutMs}}, '*');
     };
     mcpSocket.onerror = function () { mcpStatus(false); };
     mcpSocket.onclose = function () {
       var closedSocket = this;
-      if (mcpSocket === closedSocket) mcpStatus(false);
+      if (mcpSocket === closedSocket) {
+        mcpStatus(false);
+        parent.postMessage({pluginMessage:{type:'mcp-cancel-all'}}, '*');
+      }
       if (agentAep && agentAep.socket === closedSocket) {
         endAgentAep(agentAep, new Error('MCP 连接已断开。'));
       }
@@ -1208,7 +1217,8 @@
       return;
     }
     if (msg.type === 'settings-loaded') { applyPanelSettings(msg.settings); return; }
-    if (msg.type === 'mcp-info') { mcpSend({type:'hello', name:msg.name, fileKey:msg.fileKey, pageId:msg.pageId, pageName:msg.pageName}); return; }
+    if (msg.type === 'mcp-info') { mcpSend({type:'hello', name:msg.name, fileKey:msg.fileKey, pageId:msg.pageId, pageName:msg.pageName, cancel:true, probe:true}); return; }
+    if (msg.type === 'mcp-probe-reply') { mcpSend({type:'probe-reply', id:msg.id, busy:!!msg.busy, activeCommand:msg.activeCommand || null, activeMs:msg.activeMs || 0, queueDepth:msg.queueDepth || 0}); return; }
     if (msg.type === 'mcp-result') {
       if (agentAep && agentAep.id === msg.id) {
         var error = new Error(msg.error || '请重新打开 Figma 中的 F2A。');

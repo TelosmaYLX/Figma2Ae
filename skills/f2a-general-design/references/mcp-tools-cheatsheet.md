@@ -18,7 +18,7 @@
 | --- | --- |
 | `get_metadata` | 无参数。当前页结构概览（节点 id、名称、类型、尺寸、子节点），大文档首选 |
 | `get_design_context` | 选区或 `nodeId` 的设计上下文（布局 / 文字 / 填充 / 效果 / 变量 / 组件覆盖）。`nodeId` 省略即选区；`detail`: minimal / compact / full（默认 full）；`depth` 限制层级；`dedupeComponents` 默认 true |
-| `get_node` / `get_design_nodes` | 单节点完整字段 / 多节点（`nodeIds`） |
+| `get_node` / `get_design_nodes` | 单节点完整字段（可选 `compact:true` 轻量布局/文案视图、`depth` 限深、`fields` 指定字段）/ 多节点（`nodeIds`） |
 | `get_nodes_info` / `get_node_info` | 旧接口的批量 / 单节点信息 |
 | `get_document` / `get_pages` | 整页完整树（很重，慎用）/ 页面列表 |
 | `get_design_styles` / `get_variable_defs` / `get_fonts` | 本地样式（填充 / 文字 / 效果 / 网格）/ 变量集合与模式 / 当前页字体 |
@@ -34,7 +34,9 @@
 ## 2. 写入门禁与批处理
 
 - 写工具各自对应一次 Figma 撤销步骤；参数里的节点 ID 可粘贴 Figma 链接。
-- **`batch`**：`{"ops":[{"tool":"rename_node","params":{"nodeId":"1:2","name":"标题"}}, ...],"stopOnError":true}`（或类似结构，按工具实际 schema）。按顺序执行；`"$N"` 引用第 N 条（0 基）创建的节点 / 样式 / 变量 ID。**没有回滚**：某条失败后停在那里，返回逐条结果、`failedIndex`、`rolledBack:false`；成功的前序操作仍生效。Figma 中整次批处理是一个撤销步骤。
+- **`batch`**：`{"ops":[{"tool":"rename_node","params":{"nodeId":"1:2","name":"标题"}}, ...],"stopOnError":true}`。按顺序执行；`"$N"` 引用第 N 条（0 基）创建的节点 / 样式 / 变量 ID。默认精简回包（`{index, tool, ok, id?, name?, count?, refs?, children?}`），需完整返回体时传 `verbose:true`。`stopOnError:true` 时默认前置并发校验显式字体（`preflightFonts:false` 可关），字重不存在直接 `applied:0` 失败不留残片；可选 `cleanupOnError:true` 在失败时自动删除本批新建节点（对已有节点的修改仍无事务回滚）。Figma 中整次批处理是一个撤销步骤。
+- **`create_tree`**：声明式一次创建整棵嵌套子树（`FRAME`/`TEXT`/`RECTANGLE`/`ELLIPSE`/`VECTOR`/`SVG`/`INSTANCE`/`GROUP` 等），支持内联布局、`padding`、`fills`/`fillColor`（支持 `#hex` 与 RGBA）、`cornerRadius`、`fontFamily`/`fontStyle`、`ref` 标记与递归 `children`；前置校验字体并在出错时自动移除根节点不留残片。
+- **`clone_node`**：支持 `name`、`parentId`、`index`、`includeChildren:true`（返回子节点名→ID 映射）与 `overrides`（按子图层名或 `"父/子"` 路径直接覆写文案、显隐、颜色、透明度等）。
 - 更新插件或 MCP 后，在 Figma 里重新运行 F2A 才会加载新命令。
 
 ## 3. Figma 基础读写（上游工具）
@@ -57,7 +59,7 @@
 - 外观 / 布局：`set_fills`、`set_strokes`、`set_effects`、`set_blend_mode`、`set_complex_stroke`、`set_opacity`、`set_arc`、`set_layout_props`、`set_auto_layout`、`set_layout_grids`、`set_padding`、`set_item_spacing`、`set_axis_align`、`set_layout_mode`、`align_nodes`、`set_constraints`、`move_nodes`、`resize_nodes`、`rotate_nodes`、`flip_nodes`、`set_position`。
 - 文本 / 图片 / 矢量：`set_text`、`set_text_path`、`set_text_properties`、`set_text_range`、`find_replace_text`、`set_vector`、`get_vector`、`boolean_nodes`、`outline_stroke`、`flatten_nodes`、`import_image`、`import_svg`、`import_style`、`import_variable`、`set_design_image_fill`。
 - 组件 / 样式 / 变量：`create_component`、`create_instance`、`create_component_instance`、`combine_as_variants`、`create_variable`、`create_variable_collection`、`edit_component_property`、`delete_component_property`、`set_instance_properties`、`get_instance_overrides`、`set_instance_overrides`、`apply_style_to_node`、`update_paint_style`、`update_text_style`、`update_effect_style`、`update_variable_collection`、`delete_style`、`rename_variable`、`bind_variable_to_node`、`bind_variable_to_paint`、`set_variable_value`、`set_node_variable_mode`、`set_variable_code_syntax`。
-- 图层工具（F2A 自研）：`group_nodes`、`ungroup_nodes`、`reorder_nodes`、`reparent_nodes`、`batch_rename_nodes`、`set_visible`、`set_locked`、`set_clips_content`、`search_nodes`、`detach_instances`、`expand_containers`、`mark_blend_modes`、`clear_blend_modes`、`batch`。
+- 图层与建树工具（F2A 自研）：`create_tree`、`group_nodes`、`ungroup_nodes`、`reorder_nodes`、`reparent_nodes`、`batch_rename_nodes`、`set_visible`、`set_locked`、`set_clips_content`、`search_nodes`、`detach_instances`、`expand_containers`、`mark_blend_modes`、`clear_blend_modes`、`batch`。
 - 页面 / 流：`add_page`、`delete_page`、`rename_page`、`navigate_to_page`、`update_flows`。
 - 导出类：`get_screenshot`、`save_screenshots`、`save_image_fills`、`export_pdf`、`export_video`（取决于当前 Figma 是否提供动画 API）；F2A 另有 `export_html`、`export_aep`。
 - 原型 / 动效（Figma Motion）：`set_reactions`、`remove_reactions`、`get_prototype_reactions`、`apply_animation_style`、`remove_animation_style`、`apply_manual_keyframe_track`、`remove_manual_keyframe_track`、`set_timeline_duration`、`get_node_motion`、`get_motion_context`、`get_motion_styles`。

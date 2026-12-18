@@ -92,8 +92,8 @@ async function check() {
     });
     const tools = (await client.call('tools/list')).tools;
     const names = new Set(tools.map(t=>t.name));
-    assert.equal(tools.filter(tool => !tool.name.startsWith('ae_')).length,169);
-    assert.ok(names.has('mark_blend_modes') && names.has('clear_blend_modes'));
+    assert.equal(tools.filter(tool => !tool.name.startsWith('ae_')).length,171);
+    assert.ok(names.has('mark_blend_modes') && names.has('clear_blend_modes') && names.has('create_tree'));
     assert.equal(names.size,tools.length);
     for(const name of plugin.main.F2AMCP.commands) assert.ok(names.has(name),'unadvertised handler '+name);
     for(const name of ['get_design_context','get_vector','get_variable_defs','set_auto_layout','create_paint_style','apply_manual_keyframe_track','export_video','expand_containers']) assert.ok(names.has(name),name);
@@ -129,7 +129,7 @@ async function check() {
       {tool:'rename_node',params:{nodeId:frame.id,name:'Bound Card'}},
     ]});
     assert.equal(batch.applied,5);assert.equal(undo,before+1,'mixed batch is one Figma undo step');
-    const variableId=batch.results[1].result.variableId;
+    const variableId=batch.results[1].id;
     assert.equal(variables.get(variableId).valuesByMode['m:1'],144);
     assert.equal(f.boundVariables.width.id,variableId);
     assert.ok((await call('get_variable_defs')).collections.length);
@@ -140,7 +140,7 @@ async function check() {
     const imagePath=path.join(temp,'原始 图片.png');await fs.writeFile(imagePath,png);
     const imageBatch=await call('batch',{ops:[{tool:'import_image',params:{path:imagePath}},{tool:'rename_node',params:{nodeId:'$0',name:'Batch image'}}]});
     assert.equal(imageBatch.applied,2);
-    assert.equal(plugin.nodes.get(imageBatch.results[0].result.nodeId).name,'Batch image');
+    assert.equal(plugin.nodes.get(imageBatch.results[0].id).name,'Batch image');
     const image=await call('import_image',{path:imagePath,name:'Original'});
     assert.equal(plugin.nodes.get(image.nodeId).fills[0].imageHash,'image-hash');
     await call('set_design_image_fill',{nodeId:frame.id,path:imagePath});
@@ -166,7 +166,7 @@ async function check() {
     const invalidBatch=await call('batch',{ops:[{tool:'set_design_image_fill',params:{nodeId:frame.id,filters:{contrast:-2}}}]});
     assert.equal(invalidBatch.ok,false);
     assert.equal(JSON.stringify(f.fills),savedFills);
-    const validBatch=await call('batch',{ops:[{tool:'set_design_image_fill',params:{nodeId:frame.id,index:1,filters:{exposure:1}}}]});
+    const validBatch=await call('batch',{ops:[{tool:'set_design_image_fill',params:{nodeId:frame.id,index:1,filters:{exposure:1}}}], verbose:true});
     assert.equal(validBatch.results[0].result.filters.exposure,1);
     assert.equal(validBatch.results[0].result.filters.contrast,0);
     const editedFills=JSON.stringify(f.fills);

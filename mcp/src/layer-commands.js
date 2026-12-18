@@ -35,7 +35,7 @@ var F2A_LAYER_COMMANDS = {
 // leftovers, and they are the reason a batch is documented as sequential without rollback.
 var F2A_BATCH_COMMANDS = {
   create_frame: true, create_rectangle: true, create_text: true, create_section: true,
-  create_component_instance: true, clone_node: true, delete_node: true, delete_multiple_nodes: true,
+  create_component_instance: true, create_tree: true, clone_node: true, delete_node: true, delete_multiple_nodes: true,
   move_node: true, resize_node: true, set_parent: true, rename_node: true,
   set_fill_color: true, set_stroke_color: true, set_corner_radius: true, set_image_fill: true,
   set_text_content: true, set_multiple_text_contents: true,
@@ -47,6 +47,13 @@ var F2A_BATCH_COMMANDS = {
   batch_rename_nodes: true, set_visible: true, set_locked: true, set_clips_content: true,
   detach_instances: true, expand_containers: true,
   mark_blend_modes: true, clear_blend_modes: true
+};
+
+var F2A_SCENE_CREATE_COMMANDS = {
+  create_frame: true, create_rectangle: true, create_text: true, create_section: true,
+  create_component_instance: true, create_tree: true, clone_node: true,
+  create_ellipse: true, create_shape: true, create_vector: true, create_component: true,
+  create_instance: true, create_text_path: true, import_image: true, import_svg: true
 };
 
 function f2aIds(params, field) {
@@ -704,35 +711,189 @@ function f2aCreatedId(result) {
   return null;
 }
 
+function f2aCompactBatchResult(result, createdId) {
+  var entry = {};
+  if (createdId) entry.id = createdId;
+  if (result && typeof result === 'object') {
+    if (typeof result.name === 'string') entry.name = result.name;
+    if (typeof result.newId === 'string') entry.newId = result.newId;
+    if (typeof result.count === 'number') entry.count = result.count;
+    if (typeof result.added === 'number') entry.added = result.added;
+    if (typeof result.updated === 'number') entry.updated = result.updated;
+    if (typeof result.removed === 'number') entry.removed = result.removed;
+    if (typeof result.appliedOverrides === 'number') entry.appliedOverrides = result.appliedOverrides;
+    if (typeof result.adjusted === 'string') entry.adjusted = result.adjusted;
+    if (result.refs && typeof result.refs === 'object' && Object.keys(result.refs).length) entry.refs = result.refs;
+    if (result.children && typeof result.children === 'object' && !Array.isArray(result.children)) entry.children = result.children;
+    if (Array.isArray(result.skipped) && result.skipped.length) entry.skippedCount = result.skipped.length;
+    if (Array.isArray(result.unmatchedOverrides) && result.unmatchedOverrides.length) entry.unmatchedOverrides = result.unmatchedOverrides;
+  }
+  return entry;
+}
+
+function f2aCollectBatchFonts(ops) {
+  var seen = Object.create(null);
+  var items = [];
+  function add(font, opIndex) {
+    if (!font || !font.family || !font.style) return;
+    var key = font.family + '\0' + font.style;
+    if (seen[key]) return;
+    seen[key] = true;
+    items.push({ font: font, opIndex: opIndex });
+  }
+  function walkTree(spec, opIndex, depth) {
+    if (!spec || typeof spec !== 'object' || Array.isArray(spec) || depth > 64) return;
+    var type = typeof spec.type === 'string' ? spec.type.toUpperCase() : 'FRAME';
+    if (type === 'TEXT' && typeof f2aResolveFont === 'function') {
+      var font = f2aResolveFont(spec);
+      if (font.explicit) add(font, opIndex);
+    }
+    if (Array.isArray(spec.children)) {
+      for (var c = 0; c < spec.children.length; c++) walkTree(spec.children[c], opIndex, depth + 1);
+    }
+  }
+  for (var i = 0; i < ops.length; i++) {
+    var op = ops[i];
+    if (!op || typeof op.tool !== 'string' || !op.params || typeof op.params !== 'object') continue;
+    var p = op.params;
+    if (op.tool === 'create_text' && typeof f2aResolveFont === 'function') {
+      var textFont = f2aResolveFont(p);
+      if (textFont.explicit) add(textFont, i);
+    } else if (op.tool === 'create_tree' && p.tree) {
+      walkTree(p.tree, i, 0);
+    } else if ((op.tool === 'set_text_properties' || op.tool === 'set_text_range') && p.fontName && typeof p.fontName === 'object') {
+      if (typeof p.fontName.family === 'string' && p.fontName.family && typeof p.fontName.style === 'string' && p.fontName.style) {
+        add({ family: p.fontName.family, style: p.fontName.style, explicit: true }, i);
+      }
+    }
+  }
+  return items;
+}
+
+async function f2aPreflightBatchFonts(ops) {
+  if (typeof figma === 'undefined' || typeof figma.loadFontAsync !== 'function' || typeof f2aLoadFont !== 'function') {
+    return null;
+  }
+  var items = f2aCollectBatchFonts(ops);
+  if (!items.length) return null;
+  var outcomes = await Promise.all(items.map(async function (item) {
+    try {
+      await f2aLoadFont(item.font);
+      return null;
+    } catch (err) {
+      return {
+        opIndex: item.opIndex,
+        error: err && err.message ? err.message : String(err)
+      };
+    }
+  }));
+  var first = null;
+  for (var i = 0; i < outcomes.length; i++) {
+    if (outcomes[i] && (!first || outcomes[i].opIndex < first.opIndex)) first = outcomes[i];
+  }
+  return first;
+}
+
+async function f2aCleanupCreatedNodes(ids) {
+  var removed = [];
+  for (var i = ids.length - 1; i >= 0; i--) {
+    try {
+      var node = await figma.getNodeByIdAsync(ids[i]);
+      if (node && !node.removed && typeof node.remove === 'function') {
+        node.remove();
+        removed.push(ids[i]);
+      }
+    } catch (_) {}
+  }
+  return removed;
+}
+
 // Sequential edit pass. Ops run in order and an op can use what an earlier op created ("$N").
-// There is no rollback: Figma's plugin API has no transaction, so a failure keeps what already
-// landed and the result says exactly which ops applied and which one failed.
+// Defaults to compact results (pass verbose:true for full per-op payloads), emits progress
+// keepalives on long batches, pre-validates explicit fonts upfront when stopOnError is true,
+// and optionally removes newly created nodes on failure when cleanupOnError:true is passed.
 async function batchCommand(params) {
   var ops = params && params.ops;
   if (!Array.isArray(ops) || ops.length === 0) throw new Error('ops must be a non-empty array of {tool, params}');
   var stopOnError = params.stopOnError !== false;
-  var created = [], results = [], applied = 0;
+  var verbose = params.verbose === true;
+  var cleanupOnError = params.cleanupOnError === true;
+  var preflightFonts = params.preflightFonts !== false;
+  var commandId = params.commandId;
+
+  if (stopOnError && preflightFonts) {
+    var fontFail = await f2aPreflightBatchFonts(ops);
+    if (fontFail) {
+      var failTool = (ops[fontFail.opIndex] && ops[fontFail.opIndex].tool) || null;
+      return {
+        ok: false,
+        applied: 0,
+        total: ops.length,
+        results: [{ index: fontFail.opIndex, tool: failTool, ok: false, error: fontFail.error }],
+        failedIndex: fontFail.opIndex,
+        error: fontFail.error,
+        rolledBack: true,
+        preflightFailed: true
+      };
+    }
+  }
+
+  var created = [], createdSceneIds = [], results = [], applied = 0;
+  var allAppliedWereCreations = true;
+  var lastProgressAt = Date.now();
+
   for (var i = 0; i < ops.length; i++) {
+    if (commandId && typeof _f2aIsCancelled === 'function' && _f2aIsCancelled(commandId)) {
+      throw new Error('Batch cancelled after timeout');
+    }
+    if (commandId && i > 0 && (i % 10 === 0 || Date.now() - lastProgressAt >= 2000) && typeof figma !== 'undefined' && figma.ui) {
+      figma.ui.postMessage({ type: 'command_progress', commandId: commandId });
+      lastProgressAt = Date.now();
+    }
+
     var op = ops[i] || {};
     var tool = op.tool;
     if (typeof tool !== 'string' || !F2A_BATCH_COMMANDS[tool]) {
       var rejection = { index: i, tool: tool || null, ok: false, error: 'not a batchable write command' };
       results.push(rejection);
-      if (stopOnError) return { ok: false, applied: applied, total: ops.length, results: results, failedIndex: i, error: rejection.error, rolledBack: false };
+      if (stopOnError) {
+        var rejectedOut = { ok: false, applied: applied, total: ops.length, results: results, failedIndex: i, error: rejection.error, rolledBack: false };
+        if (cleanupOnError && createdSceneIds.length) {
+          rejectedOut.cleanedUp = await f2aCleanupCreatedNodes(createdSceneIds);
+          if (allAppliedWereCreations && rejectedOut.cleanedUp.length === createdSceneIds.length) rejectedOut.rolledBack = true;
+        }
+        return rejectedOut;
+      }
       created.push(null);
       continue;
     }
     try {
       var args = f2aSubstitute(op.params || {}, created);
+      if (commandId && tool === 'create_tree' && !args.commandId) args.commandId = commandId;
       var result = await f2aExecute(tool, args);
-      created.push(f2aCreatedId(result));
+      var createdId = f2aCreatedId(result);
+      created.push(createdId);
+      if (F2A_SCENE_CREATE_COMMANDS[tool] && createdId) {
+        createdSceneIds.push(createdId);
+      } else {
+        allAppliedWereCreations = false;
+      }
       applied++;
-      results.push({ index: i, tool: tool, ok: true, result: result });
+      if (verbose) {
+        results.push({ index: i, tool: tool, ok: true, result: result });
+      } else {
+        results.push(Object.assign({ index: i, tool: tool, ok: true }, f2aCompactBatchResult(result, createdId)));
+      }
     } catch (error) {
       var message = error && error.message ? error.message : String(error);
       results.push({ index: i, tool: tool, ok: false, error: message });
       if (stopOnError) {
-        return { ok: false, applied: applied, total: ops.length, results: results, failedIndex: i, error: message, rolledBack: false };
+        var failedOut = { ok: false, applied: applied, total: ops.length, results: results, failedIndex: i, error: message, rolledBack: false };
+        if (cleanupOnError && createdSceneIds.length) {
+          failedOut.cleanedUp = await f2aCleanupCreatedNodes(createdSceneIds);
+          if (allAppliedWereCreations && failedOut.cleanedUp.length === createdSceneIds.length) failedOut.rolledBack = true;
+        }
+        return failedOut;
       }
       created.push(null);
     }
@@ -740,11 +901,14 @@ async function batchCommand(params) {
   return { ok: true, applied: applied, total: ops.length, results: results, rolledBack: false };
 }
 
-// Dispatch: F2A's own commands first, upstream handleCommand otherwise. batchCommand re-enters here
-// so an op may itself be one of these layer commands.
+// Dispatch: F2A's own layer & design commands first, Figwright second, upstream handleCommand last.
+// batchCommand re-enters here so an op may itself be one of these commands.
 async function f2aExecute(command, params) {
   var own = F2A_LAYER_COMMANDS[command];
   if (own) return await own(params || {});
+  if (typeof F2A_DESIGN_COMMANDS !== 'undefined' && Object.prototype.hasOwnProperty.call(F2A_DESIGN_COMMANDS, command)) {
+    return await F2A_DESIGN_COMMANDS[command](params || {});
+  }
   if (Object.prototype.hasOwnProperty.call(figwrightCommands, command)) return await figwrightCommands[command](params || {});
   return await handleCommand(command, params || {});
 }

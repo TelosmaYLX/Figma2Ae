@@ -248,17 +248,20 @@ export function registerLayerTools(server: LooseServer, send: SendCommand): void
 
   server.tool(
     'batch',
-    'Run several write commands in one call, in order. Each op is {tool, params} where tool is any write command (create_frame, move_node, rename_node, reparent_nodes, set_visible, set_layout_mode, ...). An id argument of "$N" means "the node id op N created (0-based)", so one call can create a frame, fill it, and name it. There is NO rollback: Figma has no transaction for plugins, so ops already applied stay applied and the result lists every op with its own result, plus failedIndex and rolledBack:false on failure. Ops are not validated upfront — a bad op fails when it runs. Returns JSON {ok, applied, total, results, failedIndex?, error?}.',
+    'Run several write commands in one call, in order. Each op is {tool, params} where tool is any write command (create_frame, create_text, create_tree, clone_node, move_node, rename_node, reparent_nodes, set_visible, set_layout_mode, ...). An id argument of "$N" means "the node id op N created (0-based)". Defaults to compact results ({index, tool, ok, id?, name?, count?, refs?, children?}) to avoid oversized payloads; pass verbose:true to include the full per-op result object. When stopOnError is true (default), explicit fonts in create_text/create_tree/set_text_properties/set_text_range are pre-loaded in parallel upfront (disable with preflightFonts:false) so missing fonts fail cleanly at applied:0. Pass cleanupOnError:true to automatically remove newly created scene nodes if a later op fails (existing-node edits still cannot be rolled back; rolledBack is true only if all applied ops were cleaned up). Returns JSON {ok, applied, total, results, failedIndex?, error?, rolledBack, cleanedUp?, preflightFailed?}.',
     {
       ops: z
         .array(z.object({tool: z.string(), params: z.record(z.string(), z.unknown()).optional()}))
         .min(1)
         .describe('Ordered write ops'),
-      stopOnError: z.boolean().optional().describe('Stop at the first failure (default true)')
+      stopOnError: z.boolean().optional().describe('Stop at the first failure (default true)'),
+      verbose: z.boolean().optional().describe('Return full per-op result objects instead of compact summaries (default false)'),
+      cleanupOnError: z.boolean().optional().describe('Remove scene nodes created earlier in this batch if an op fails (default false)'),
+      preflightFonts: z.boolean().optional().describe('Pre-validate and load explicit fonts before running ops when stopOnError is true (default true)')
     },
-    async ({ops, stopOnError}: any) => {
+    async ({ops, stopOnError, verbose, cleanupOnError, preflightFonts}: any) => {
       try {
-        return layerJson(await send('batch', {ops, stopOnError}));
+        return layerJson(await send('batch', {ops, stopOnError, verbose, cleanupOnError, preflightFonts}));
       } catch (error) {
         return failed('batch', error);
       }

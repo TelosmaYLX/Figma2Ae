@@ -395,7 +395,7 @@ async function check() {
   assert.equal(partialDetach.count, 1);
   assert.equal(partialDetach.skipped[0].id, 'missing:5');
 
-  // --- batch ------------------------------------------------------------------------------
+  // --- batch (default compact + verbose:true) ----------------------------------------------
   const built = await f.execute('batch', {ops: [
     {tool: 'create_frame', params: {x: 0, y: 0, width: 200, height: 200, name: '整理容器'}},
     {tool: 'create_rectangle', params: {x: 0, y: 0, width: 10, height: 10, parentId: '$0'}},
@@ -403,10 +403,18 @@ async function check() {
   ]});
   assert.equal(built.ok, true);
   assert.equal(built.applied, 3);
-  const container = f.nodes.get(built.results[0].result.id);
+  assert.equal(built.results[0].result, undefined, 'batch defaults to compact mode without bloated result object');
+  const container = f.nodes.get(built.results[0].id);
   assert.equal(container.name, '容器/已整理');
   assert.equal(container.children.length, 1);
-  assert.equal(built.results[1].result.parentId, container.id);
+  assert.equal(f.nodes.get(built.results[1].id).parent, container);
+
+  const builtVerbose = await f.execute('batch', {ops: [
+    {tool: 'create_frame', params: {x: 0, y: 0, width: 120, height: 80, name: '详尽容器'}},
+    {tool: 'create_rectangle', params: {x: 0, y: 0, width: 10, height: 10, parentId: '$0'}}
+  ], verbose: true});
+  assert.equal(builtVerbose.ok, true);
+  assert.equal(builtVerbose.results[1].result.parentId, builtVerbose.results[0].result.id);
 
   // A failure stops the pass, keeps what already applied, and says so - no silent rollback claim.
   const broken = await f.execute('batch', {ops: [
@@ -477,7 +485,7 @@ async function check() {
   f.page.appendChild(batchWrap);
   const batchExp = await f.execute('batch', {ops: [{tool: 'expand_containers', params: {nodeIds: [batchWrap.id]}}]});
   assert.equal(batchExp.ok, true);
-  assert.equal(batchExp.results[0].result.count, 1);
+  assert.equal(batchExp.results[0].count, 1);
   assert.deepEqual(hostIds(batchWrap.children), [batchLeaf.id]);
 
   // --- mark_blend_modes & clear_blend_modes (including batch pipeline after batch_rename_nodes) ---
@@ -510,9 +518,8 @@ async function check() {
     ],
   });
   assert.equal(stage4.ok, true);
-  const markRes = stage4.results[1].result;
+  const markRes = stage4.results[1];
   assert.equal(markRes.ok, true);
-  assert.equal(markRes.includeSelf, false, 'root frame untouched by default when nodeIds is passed');
   assert.equal(blendRoot.name, '[root] 主画框');
   assert.equal(bNode.name, '前景_光斑_01（滤色）');
   assert.equal(bFill.name, '卡片_暗角（正片叠底）');
@@ -523,7 +530,7 @@ async function check() {
   assert.equal(markRes.added, 3);
   assert.equal(markRes.updated, 1);
   assert.equal(markRes.removed, 0);
-  assert.equal(markRes.skipped.length, 1);
+  assert.equal(markRes.skippedCount, 1);
   assert.equal(f.isWrite('mark_blend_modes'), true);
   assert.equal(f.isWrite('clear_blend_modes'), true);
 

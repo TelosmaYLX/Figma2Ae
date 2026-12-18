@@ -44,7 +44,7 @@ description: "面向日常设计工作的 F2A 通用设计技能。通过 F2A MC
 | 需要 | 工具 |
 | --- | --- |
 | 选区或节点的设计上下文（布局、文字、填充、效果、变量、组件覆盖） | `get_design_context`（`nodeId` 省略即选区；`detail`: minimal / compact / full；`depth` 限制层级） |
-| 单个节点完整字段 / 多个节点 | `get_node` / `get_design_nodes`（或 `get_node_info` / `get_nodes_info`） |
+| 单个节点完整 / 轻量字段、多节点 | `get_node`（支持 `compact:true`、`depth`、`fields`）/ `get_design_nodes`（或 `get_node_info` / `get_nodes_info`） |
 | 快速结构概览（id、名称、类型、尺寸、子节点） | `get_metadata`（无参数；大文档首选，便宜） |
 | 搜索图层 | `search_nodes`（按名称片段 / 类型，整页或 `root` 子树，返回 id、深度、父级） |
 | 全部文字节点 | `scan_text_nodes` |
@@ -66,10 +66,10 @@ description: "面向日常设计工作的 F2A 通用设计技能。通过 F2A MC
 | 改外观 | `set_fills`、`set_strokes`、`set_effects`、`set_opacity`、`set_corner_radius`、`set_blend_mode`、`set_complex_stroke`、`set_arc` |
 | 改图片 | `set_image_fill` / `set_design_image_fill`（本地文件 `path` 或 URL，可带 `filters` 调色）、`import_image`、`save_image_fills` |
 | 布局与位置 | `set_auto_layout`、`set_layout_props`、`set_padding`、`set_item_spacing`、`set_axis_align`、`set_layout_mode`、`align_nodes`、`set_constraints`、`move_nodes`、`move_node`、`set_position`、`resize_nodes`、`resize_node`、`set_layout_grids` |
-| 新建 | `create_frame`、`create_rectangle`、`create_ellipse`、`create_text`、`create_shape`、`create_vector`、`import_svg`、`create_component`、`create_instance` |
-| 层级与结构 | `group_nodes`、`ungroup_nodes`、`reparent_nodes`、`reorder_nodes`、`clone_node`、`rename_node`、`batch_rename_nodes`、`delete_node`、`delete_nodes`、`delete_multiple_nodes`、`set_visible`、`set_locked`、`set_clips_content` |
+| 新建 | `create_tree`（声明式建整棵子树，优先）、`create_frame`、`create_rectangle`、`create_ellipse`、`create_text`、`create_shape`、`create_vector`、`import_svg`、`create_component`、`create_instance` |
+| 层级与结构 | `group_nodes`、`ungroup_nodes`、`reparent_nodes`、`reorder_nodes`、`clone_node`（支持 `overrides` 与 `includeChildren`）、`rename_node`、`batch_rename_nodes`、`delete_node`、`delete_nodes`、`delete_multiple_nodes`、`set_visible`、`set_locked`、`set_clips_content` |
 | 样式 / 变量 / 组件 | `apply_style_to_node`、`create_paint_style` / `create_text_style` / `create_effect_style` / `create_grid_style`、`update_paint_style` / `update_text_style` / `update_effect_style`、`bind_variable_to_node`、`bind_variable_to_paint`、`set_variable_value`、`swap_component`、`set_instance_properties`、`combine_as_variants`、`detach_instance` / `detach_instances`、`get_instance_overrides` / `set_instance_overrides` |
-| 批量 | `batch`（顺序执行写命令；`"$N"` 引用第 N 条创建的节点 / 样式 / 变量 ID；失败保留已完成操作并返回 `rolledBack:false`、`failedIndex`） |
+| 批量 | `batch`（顺序执行写命令；`"$N"` 引用第 N 条创建的 ID；默认精简回包，`verbose:true` 展开；前置校验显式字体；可选 `cleanupOnError:true` 清理新建节点） |
 
 **改稿纪律**：
 - `set_fills` / `set_strokes` / `set_effects` 会整体替换该属性列表；先 `get_node` 读原值，保留未提及的属性（不透明度、渐变 stops、可见性等）。

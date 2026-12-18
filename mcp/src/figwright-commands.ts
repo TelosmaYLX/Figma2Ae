@@ -47,7 +47,7 @@ import {createGetMetadataHandler} from '../vendor/figwright/packages/plugin/src/
 import {createGetMotionContextHandler} from '../vendor/figwright/packages/plugin/src/handlers/get-motion-context.js';
 import {createGetMotionStylesHandler} from '../vendor/figwright/packages/plugin/src/handlers/get-motion-styles.js';
 import {createGetNodeMotionHandler} from '../vendor/figwright/packages/plugin/src/handlers/get-node-motion.js';
-import {createGetNodeHandler} from '../vendor/figwright/packages/plugin/src/handlers/get-node.js';
+import {createGetNodeWithOptionsHandler} from './figwright-get-node.js';
 import {createGetNodesInfoHandler} from '../vendor/figwright/packages/plugin/src/handlers/get-nodes-info.js';
 import {createGetPagesHandler} from '../vendor/figwright/packages/plugin/src/handlers/get-pages.js';
 import {createGetReactionsHandler} from '../vendor/figwright/packages/plugin/src/handlers/get-reactions.js';
@@ -159,7 +159,7 @@ export function createFigwrightCommands(figmaApi: typeof figma) {
     get_motion_context: createGetMotionContextHandler(figmaCtx),
     get_motion_styles: createGetMotionStylesHandler(figmaCtx),
     get_node_motion: createGetNodeMotionHandler(figmaCtx),
-    get_node: createGetNodeHandler(figmaCtx),
+    get_node: createGetNodeWithOptionsHandler(figmaCtx),
     get_design_nodes: createGetNodesInfoHandler(figmaCtx),
     get_pages: createGetPagesHandler(figmaCtx),
     get_prototype_reactions: createGetReactionsHandler(figmaCtx),
