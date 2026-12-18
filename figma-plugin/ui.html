@@ -758,8 +758,10 @@
       ignoreHidden: $('ignorehidden').checked, convertMasks: true,
       rasterize: {effects: $('raster-effects').checked, paints: $('raster-paints').checked, imageCrops: $('raster-image-crops').checked,
         masks: $('raster-masks').checked, booleans: $('raster-booleans').checked},
-      mergeBlends: $('mergeblends').checked, outlineTexts: textMode === 'vector', rasterTexts: textMode === 'png',
-      rasterVectorShapes: $('raster-vector-shapes').checked,
+      mergeBlends: $('mergeblends').checked,
+      outlineTexts: target !== 'web' && textMode === 'vector',
+      rasterTexts: target !== 'web' && textMode === 'png',
+      rasterVectorShapes: target !== 'web' && $('raster-vector-shapes').checked,
       rasterAllGroups: $('rasterallgroups').checked, rasterInstances: $('rasterinstances').checked, enableClip: $('enableclip').checked };
   }
   function beginAgentAep(message) {

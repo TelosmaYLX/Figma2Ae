@@ -770,14 +770,15 @@ async function testServerAndUi(packet) {
 
     // Exercise actual figma-plugin/ui.html #export-web + #open-web-preview flow
     const html = fs.readFileSync(path.join(root, 'figma-plugin/ui.html'), 'utf8');
-    const runUi = async (hasWebExport, separate = false) => {
+    const runUi = async (hasWebExport, separate = false, panelOverrides = {}) => {
       const elements = {}, posts = [], requests = [];
       for (const m of html.matchAll(/<[^>]*\bid="([^"]+)"[^>]*>/g)) {
         elements[m[1]] = {checked: /\bchecked\b/.test(m[0]), disabled: /\bdisabled\b/.test(m[0]), hidden: /\bhidden\b/.test(m[0])};
       }
       elements['raster-scale'].value = '1';
       elements['native-image-masks'].value = 'separate';
-      elements['text-mode'].value = 'vector';
+      elements['text-mode'].value = panelOverrides.textMode || 'vector';
+      elements['raster-vector-shapes'].checked = panelOverrides.rasterVectorShapes === true;
       elements['aep-version'].value = '26.0';
       elements['aep-duration'].value = '10';
       elements['aep-fps'].value = '30';
@@ -827,7 +828,16 @@ async function testServerAndUi(packet) {
     const requests = separate.requests.filter(r => r.url.endsWith('/export-web')).map(r => JSON.parse(r.options.body));
     assert.deepEqual(requests.map(r => [r.packet.sourceId, r.packet.pageName, r.batchId, r.more]), [['2:1','登录流程',null,true],['2:2','登录流程','web-1',false]]);
     assert.equal(separate.elements['open-web-preview'].hidden, false);
-    const ok = await runUi(true);
+    const ok = await runUi(true, false, {textMode: 'png', rasterVectorShapes: true});
+    const webShip = ok.posts.find(m => m.type === 'ship-selection');
+    assert.ok(webShip);
+    assert.equal(webShip.outlineTexts, false, 'panel HTML export must ignore AE vector text setting');
+    assert.equal(webShip.rasterTexts, false, 'panel HTML export must ignore AE PNG text setting');
+    assert.equal(webShip.rasterVectorShapes, false, 'panel HTML export must ignore AE raster-vector-shapes setting');
+    const separateShip = separate.posts.find(m => m.type === 'ship-selection');
+    assert.equal(separateShip.outlineTexts, false, 'batch panel HTML export must ignore default AE vector text setting');
+    assert.equal(separateShip.rasterTexts, false);
+    assert.equal(separateShip.rasterVectorShapes, false);
     const exportReq = ok.requests.find(r => r.url.endsWith('/export-web'));
     assert.ok(exportReq);
     assert.equal(JSON.parse(exportReq.options.body).packet.webAnimations, undefined);

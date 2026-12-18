@@ -36,9 +36,17 @@ async function check(htmlParts) {
     page.selection = [];
     assert.equal((await client.tool('export_html', {directory})).isError, true);
     page.selection = [fixture.scene];
+    // Panel AE settings (PNG text + rasterize vector shapes) must not leak into HTML export.
+    plugin.elements['text-mode'].value = 'png';
+    plugin.elements['raster-vector-shapes'].checked = true;
     const web = JSON.parse(result(await client.tool('export_html', {directory})));
     assert.equal(chunks > 0, htmlParts, 'only chunk HTML when the relay advertises htmlParts');
     assert.equal(web.entry, path.join(directory, 'index.html'));
+    assert.equal(web.counts.texts, 1, 'MCP HTML export must keep editable text even if panel text-mode is png');
+    assert.ok(web.counts.shapes >= 3, 'MCP HTML export must keep vector shapes even if panel raster-vector-shapes is checked');
+    const explicitPng = JSON.parse(result(await client.tool('export_html', {directory:path.join(root,'png-text'), textMode:'png'})));
+    assert.equal(explicitPng.counts.texts, 0, 'explicit MCP textMode=png must still rasterize text');
+    assert.ok(explicitPng.counts.shapes >= 3, 'explicit MCP textMode=png must still ignore panel raster-vector-shapes');
     const html = await fs.readFile(web.entry, 'utf8');
     assert.match(html, /data-fit="width"/);
     assert.match(html, /data-layer-name=/);
