@@ -44,6 +44,14 @@ function Test-F2AServerCommandLine([string]$CommandLine, [string]$CanonicalServe
     return $false
 }
 
+function Get-F2AMatchingTrayProcesses([string]$CanonicalTrayPath) {
+    return @(Get-CimInstance Win32_Process -Filter "Name = 'F2A-Tray.exe'" -ErrorAction SilentlyContinue | Where-Object {
+        $exe = $_.ExecutablePath
+        if ([string]::IsNullOrWhiteSpace($exe)) { return $false }
+        try { [IO.Path]::GetFullPath($exe).Equals($CanonicalTrayPath, [StringComparison]::OrdinalIgnoreCase) } catch { $false }
+    } | ForEach-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue })
+}
+
 function Test-F2ASameInstallServiceOnline([string]$ExpectedInstallId, [int]$Port = 7366) {
     try {
         $info = Invoke-RestMethod -Uri ('http://127.0.0.1:' + $Port + '/health') -TimeoutSec 1
@@ -56,6 +64,11 @@ $f2aHasLock = $false
 $f2aSignal = Join-Path $f2aTarget '.f2a-update-aep'
 $f2aSignalled = $false
 $f2aRestartService = $false
+$f2aTrayPath = [IO.Path]::GetFullPath((Join-Path $f2aTarget 'F2A-Tray.exe'))
+$f2aTraySignal = Join-Path $f2aTarget '.f2a-update-tray'
+$f2aTraySignalled = $false
+$f2aRestartTray = $false
+$f2aInstallSucceeded = $false
 try {
     try { $f2aHasLock = $f2aLock.WaitOne(60000) }
     catch [System.Threading.AbandonedMutexException] { $f2aHasLock = $true }
@@ -90,6 +103,24 @@ try {
             $f2aSignalled = $false
         }
         $f2aRestartService = $true
+    }
+
+    $f2aRunningTrays = Get-F2AMatchingTrayProcesses $f2aTrayPath
+    if ($f2aRunningTrays.Count) {
+        [void](New-Item -ItemType Directory -Path $f2aTarget -Force)
+        [IO.File]::WriteAllText($f2aTraySignal, [guid]::NewGuid().ToString('N'))
+        $f2aTraySignalled = $true
+        foreach ($f2aTrayProc in $f2aRunningTrays) {
+            if (-not $f2aTrayProc.WaitForExit(15000)) {
+                try { Stop-Process -Id $f2aTrayProc.Id -Force -ErrorAction SilentlyContinue } catch {}
+                try { [void]$f2aTrayProc.WaitForExit(5000) } catch {}
+            }
+        }
+        if (Test-Path -LiteralPath $f2aTraySignal) {
+            [IO.File]::Delete($f2aTraySignal)
+            $f2aTraySignalled = $false
+        }
+        $f2aRestartTray = $true
     }
 
     $f2aVenv = Join-Path $f2aTarget '.venv-aep\Scripts\python.exe'
@@ -170,15 +201,28 @@ try {
         }
         & (Join-Path $f2aTarget 'scripts\install-aep-launcher.ps1') | Out-Null
     }
+    $f2aInstallSucceeded = $true
 } finally {
     if ($f2aSignalled -and (Test-Path -LiteralPath $f2aSignal)) {
         try { [IO.File]::Delete($f2aSignal) } catch {}
+    }
+    if ($f2aTraySignalled -and (Test-Path -LiteralPath $f2aTraySignal)) {
+        try { [IO.File]::Delete($f2aTraySignal) } catch {}
     }
     if ($f2aHasLock) { $f2aLock.ReleaseMutex() }
     $f2aLock.Dispose()
     if ($f2aRestartService -and (Test-Path -LiteralPath (Join-Path $f2aTarget 'scripts\start-aep-export.ps1') -PathType Leaf)) {
         try { & (Join-Path $f2aTarget 'scripts\start-aep-export.ps1') -Background -NodePath $f2aNode -PythonPath $f2aPython | Out-Null }
         catch { Write-Warning 'Reopen F2A to start the AEP export service.' }
+    }
+    $f2aSkipResidentTray = ($env:F2A_NO_TRAY_LAUNCH -eq '1') -or (-not [string]::IsNullOrWhiteSpace($env:F2A_AUTOSTART_REG_ROOT))
+    $f2aOuterTrayManaged = Test-Path -LiteralPath $f2aTraySignal
+    $f2aShouldLaunchTray = $f2aRestartTray -or ($f2aInstallSucceeded -and (-not $f2aSkipResidentTray) -and (-not $f2aOuterTrayManaged) -and ((-not $Update -and -not $NoAutoStart) -or ($Update -and $f2aAutoStartEnabled)))
+    if ($f2aShouldLaunchTray -and (Test-Path -LiteralPath $f2aTrayPath -PathType Leaf)) {
+        try {
+            $f2aTrayArg = if ($Update) { '--updated' } else { '--autostart' }
+            Start-Process -FilePath $f2aTrayPath -ArgumentList $f2aTrayArg -WorkingDirectory $f2aTarget
+        } catch {}
     }
 }
 
@@ -191,9 +235,9 @@ Write-Host 'AE 扩展已安装'
 Write-Host "  $f2aTarget"
 Write-Host 'AEP 导出已就绪'
 if ($f2aAutoStartEnabled) {
-    Write-Host '导出服务已设为开机自启（可在 AE 面板右上角设置中关闭）'
+    Write-Host '导出服务与系统托盘已设为开机自启（可在托盘或 AE 面板右上角设置中关闭）'
 } else {
-    Write-Host '导出服务未设为开机自启（可在 AE 面板右上角设置中开启）'
+    Write-Host '导出服务未设为开机自启（可在托盘或 AE 面板右上角设置中开启）'
 }
 if ($f2aManifest.skillDirectories.Count) {
     Write-Host ("Skill 已同步到 $($f2aManifest.skillDirectories.Count) 个目录")

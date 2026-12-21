@@ -94,6 +94,10 @@ function Resolve-NodeExe([string]$Root, [string]$ExplicitNode) {
 }
 
 function Build-RunCommand([string]$Root, [string]$ExplicitNode) {
+    $tray = Join-Path $Root 'F2A-Tray.exe'
+    if (Test-Path -LiteralPath $tray -PathType Leaf) {
+        return '"' + $tray + '" --autostart'
+    }
     $launcher = Join-Path $Root 'scripts\autostart-aep.pyw'
     if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) {
         throw ('未找到开机自启脚本：' + $launcher)

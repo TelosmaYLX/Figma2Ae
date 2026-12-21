@@ -105,7 +105,7 @@ function listTools(pkg) {
       'scripts/autostart-aep.pyw', 'scripts/openpencil-export.cjs', 'scripts/install-f2a.ps1', 'scripts/install-files.cjs',
       'scripts/install-mcp.ps1', 'scripts/install-mcp-dsh.cjs', 'scripts/update-f2a.ps1',
       'ae-plugins/FigmaImageGrade.aex', 'ae-plugins/FigmaBackgroundBlur.aex', 'ae-plugins/QuickComp.aex',
-      'ae-plugins/F2APhotoshopLayer.aex', 'F2A-Photoshop-Setup.exe', 'licenses/cursor-talk-to-figma-mcp.txt',
+      'ae-plugins/F2APhotoshopLayer.aex', 'F2A-Photoshop-Setup.exe', 'F2A-Tray.exe', 'licenses/cursor-talk-to-figma-mcp.txt',
       'photoshop/uxp/manifest.json', 'openpencil/start-panel.cmd',
       'skills/f2a-figma-layer-tidy/SKILL.md', 'skills/f2a-motion-production/SKILL.md']) {
       assert.equal((await fsp.stat(path.join(runtime, file))).isFile(), true, 'runtime file missing: ' + file);
@@ -149,7 +149,7 @@ function listTools(pkg) {
       {windowsHide: true, env: installEnv, timeout: 60000});
     const installed = JSON.parse(await fsp.readFile(path.join(installTarget, 'package-manifest.json'), 'utf8'));
     assert.equal(installed.version, version);
-    for (const file of ['client/index.html', 'mcp/server.cjs', 'figma-plugin/code.js', 'scripts/aep/writer.py', 'F2A-Photoshop-Setup.exe']) {
+    for (const file of ['client/index.html', 'mcp/server.cjs', 'figma-plugin/code.js', 'scripts/aep/writer.py', 'F2A-Photoshop-Setup.exe', 'F2A-Tray.exe']) {
       assert.equal((await fsp.stat(path.join(installTarget, file))).size > 0, true, 'not installed: ' + file);
     }
     await assert.rejects(fsp.access(path.join(installTarget, 'skills', 'f2a-general-design')), 'outer skill is not installed by the inner package');

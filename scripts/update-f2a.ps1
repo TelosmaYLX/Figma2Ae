@@ -69,6 +69,14 @@ function Test-MatchesServerCommandLine([string]$CommandLine, [string]$CanonicalS
     return $false
 }
 
+function Get-MatchingTrayProcesses([string]$CanonicalTrayPath) {
+    return @(Get-CimInstance Win32_Process -Filter "Name = 'F2A-Tray.exe'" -ErrorAction SilentlyContinue | Where-Object {
+        $exe = $_.ExecutablePath
+        if ([string]::IsNullOrWhiteSpace($exe)) { return $false }
+        try { [IO.Path]::GetFullPath($exe).Equals($CanonicalTrayPath, [StringComparison]::OrdinalIgnoreCase) } catch { $false }
+    } | ForEach-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue })
+}
+
 function Test-SameInstallServiceOnline([string]$ExpectedInstallId, [int]$Port = 7366) {
     try {
         $info = Invoke-RestMethod -Uri ('http://127.0.0.1:' + $Port + '/health') -TimeoutSec 1
@@ -129,10 +137,14 @@ try {
 
     $stage = Join-Path $stagingParent ('stage-' + [guid]::NewGuid().ToString('N'))
     $signal = Join-Path $target '.f2a-update-aep'
+    $traySignal = Join-Path $target '.f2a-update-tray'
+    $trayPath = [IO.Path]::GetFullPath((Join-Path $target 'F2A-Tray.exe'))
     $launcherLock = New-Object System.Threading.Mutex($false, 'Local\F2A-AEP-Start')
     $hasLock = $false
     $signalled = $false
+    $traySignalled = $false
     $restart = $false
+    $restartTray = $false
     try {
         Add-Type -AssemblyName System.IO.Compression.FileSystem
         [IO.Compression.ZipFile]::ExtractToDirectory($Archive, $stage)
@@ -169,10 +181,23 @@ try {
             }
             $restart = $true
         }
+        $trays = Get-MatchingTrayProcesses $trayPath
+        if ($trays.Count) {
+            [IO.File]::WriteAllText($traySignal, [guid]::NewGuid().ToString('N'))
+            $traySignalled = $true
+            foreach ($trayProc in $trays) {
+                if (-not $trayProc.WaitForExit(15000)) {
+                    try { Stop-Process -Id $trayProc.Id -Force -ErrorAction SilentlyContinue } catch {}
+                    try { [void]$trayProc.WaitForExit(5000) } catch {}
+                }
+            }
+            $restartTray = $true
+        }
         & (Join-Path $source 'scripts\install-f2a.ps1') -InstallDirectory $target -Update
         Write-UpdateStatus 'completed'
     } finally {
         if ($signalled -and (Test-Path -LiteralPath $signal)) { [IO.File]::Delete($signal) }
+        if ($traySignalled -and (Test-Path -LiteralPath $traySignal)) { [IO.File]::Delete($traySignal) }
         if ($hasLock) { $launcherLock.ReleaseMutex() }
         $launcherLock.Dispose()
         if ((Split-Path -Parent $stage) -eq $stagingParent -and (Test-Path -LiteralPath $stage)) {
@@ -181,6 +206,10 @@ try {
         if ($restart) {
             try { & (Join-Path $target 'scripts\start-aep-export.ps1') -Background }
             catch { Write-Warning 'Reopen F2A to start the AEP export service.' }
+        }
+        if ($restartTray -and (Test-Path -LiteralPath $trayPath -PathType Leaf)) {
+            try { Start-Process -FilePath $trayPath -ArgumentList '--updated' -WorkingDirectory $target }
+            catch {}
         }
     }
 } catch {

@@ -15,6 +15,7 @@ const name = 'F2A-Windows-x64';
 const zipName = name + '-v' + version + '.zip';
 const output = path.join(root, 'dist', zipName);
 const photoshopInstaller = 'F2A-Photoshop-Setup.exe';
+const trayExecutable = 'F2A-Tray.exe';
 
 function runtimeFiles(directory) {
   return readdirSync(path.join(root, directory), {withFileTypes: true}).flatMap(entry => {
@@ -110,6 +111,43 @@ async function buildPhotoshopInstaller(target) {
   }
 }
 
+async function buildTrayApp(target) {
+  if (process.platform !== 'win32') throw new Error('Build the F2A tray app on Windows.');
+  const framework = path.join(process.env.SystemRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319');
+  const source = path.join(root, 'tray');
+  const csFile = path.join(source, 'F2ATray.cs');
+  const manifestFile = path.join(source, 'F2ATray.manifest');
+  const identifiers = [path.basename(os.homedir()), os.hostname()];
+  for (const file of [csFile, manifestFile]) {
+    const issues = privacyIssues(await fs.readFile(file), identifiers);
+    if (issues.length) throw new Error('Privacy check failed in ' + path.relative(root, file) + ': ' + issues.join(', '));
+  }
+
+  const staging = await fs.mkdtemp(path.join(os.tmpdir(), 'f2a-tray-build-'));
+  try {
+    const executable = path.join(staging, trayExecutable);
+    try {
+      await run(path.join(framework, 'csc.exe'), [
+        '/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/codepage:65001',
+        '/win32manifest:' + manifestFile, '/out:' + executable,
+        '/reference:System.dll', '/reference:System.Drawing.dll',
+        '/reference:System.Windows.Forms.dll', '/reference:System.Web.Extensions.dll',
+        csFile,
+      ], {windowsHide: true});
+    } catch (error) {
+      throw new Error('Cannot build the F2A tray app: ' + (error.stdout?.trim() || error.stderr?.trim() || error.message));
+    }
+    const data = await fs.readFile(executable);
+    const issues = privacyIssues(data, identifiers);
+    if (issues.length) throw new Error('Privacy check failed in ' + trayExecutable + ': ' + issues.join(', '));
+    await fs.mkdir(path.dirname(target), {recursive: true});
+    await fs.writeFile(target, data);
+    return data;
+  } finally {
+    await fs.rm(staging, {recursive: true, force: true});
+  }
+}
+
 async function stagePackage(target) {
   const identifiers = [path.basename(os.homedir()), os.hostname()];
   const entries = files.map(file => [file, file]);
@@ -136,6 +174,8 @@ async function stagePackage(target) {
   }
   const installer = await buildPhotoshopInstaller(path.join(target, photoshopInstaller));
   manifest.push({path: photoshopInstaller, bytes: installer.length, sha256: createHash('sha256').update(installer).digest('hex')});
+  const tray = await buildTrayApp(path.join(target, trayExecutable));
+  manifest.push({path: trayExecutable, bytes: tray.length, sha256: createHash('sha256').update(tray).digest('hex')});
   await fs.writeFile(path.join(target, 'package-manifest.json'), JSON.stringify({
     name, version, platform: 'win32', arch: 'x64', bundledRuntimes: false,
     requires: {node: '>=20', python: '>=3.11', pythonTkinter: true}, files: manifest,
@@ -181,7 +221,9 @@ async function build(notesFile) {
 if (require.main === module) {
   const job = process.argv[2] === '--photoshop'
     ? buildPhotoshopInstaller(path.join(root, 'dist', photoshopInstaller)).then(() => console.log(path.join(root, 'dist', photoshopInstaller)))
-    : build(process.argv[2]);
+    : (process.argv[2] === '--tray'
+      ? buildTrayApp(path.join(root, 'dist', trayExecutable)).then(() => console.log(path.join(root, 'dist', trayExecutable)))
+      : build(process.argv[2]));
   job.catch(error => {console.error(error.message); process.exitCode = 1;});
 }
-module.exports = {files, skillFiles, privacyIssues, stagePackage, releaseFigmaManifest, photoshopInstaller};
+module.exports = {files, skillFiles, privacyIssues, stagePackage, releaseFigmaManifest, photoshopInstaller, trayExecutable, buildTrayApp};

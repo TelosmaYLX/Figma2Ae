@@ -10,7 +10,7 @@ const {once} = require('node:events');
 const {createHash, randomUUID} = require('node:crypto');
 const {fixture} = require('./direct-aep.cjs');
 const {gradePacket, inspectEffect} = require('./editable-image-grade.cjs');
-const {privacyIssues, photoshopInstaller} = require('../scripts/package-dist.cjs');
+const {privacyIssues, photoshopInstaller, trayExecutable} = require('../scripts/package-dist.cjs');
 const surehand = require('../mcp/vendor/surehand/catalog.json');
 const {version} = require('../version.json');
 const run = promisify(execFile);
@@ -121,6 +121,7 @@ async function check() {
     assert.ok(packaged.includes('client/autostartService.js'));
     assert.ok(packaged.includes('client/settingsPanel.js'));
     assert.ok(packaged.includes(photoshopInstaller));
+    assert.ok(packaged.includes(trayExecutable));
     assert.ok(packaged.includes('mcp/vendor/surehand/LICENSE'));
     assert.ok(packaged.includes('skills/f2a-figma-layer-tidy/SKILL.md'));
     assert.equal(manifest.files.find(file => file.path === 'mcp/vendor/surehand/surehand-ae.mjs')?.sha256, surehand.sha256);
@@ -132,6 +133,10 @@ async function check() {
         for (const entry of manifest.files.filter(entry => /^photoshop\/(uxp|cep)\//.test(entry.path))) {
           assert.ok(data.includes(await fs.readFile(path.join(target, entry.path))), entry.path);
         }
+      } else if (file === trayExecutable) {
+        assert.equal(data.toString('ascii', 0, 2), 'MZ');
+        assert.ok(data.includes('asInvoker'));
+        assert.ok(!data.includes('requireAdministrator'));
       } else {
         assert.doesNotMatch(file, /(?:^|\/)(?:\.git|\.agents|\.venv[^/]*|node_modules|runtime|artifacts|tests|docs)(?:\/|$)|\.(?:exe|dll|pyc|pyo|log|map)$|(?:^|\/)\.env(?:\.|$)/i);
       }
@@ -244,7 +249,7 @@ async function check() {
       {windowsHide: true, env: installEnv});
       const autoStartState = JSON.parse(autoStartOut.stdout.trim());
       assert.equal(autoStartState.enabled, true, 'updating from an older version enables logon auto-start by default');
-      assert.ok(autoStartState.command.includes('autostart-aep.pyw'));
+      assert.ok(autoStartState.command.includes(trayExecutable));
     } finally {
       await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
         'if (Test-Path -LiteralPath $env:F2A_AUTOSTART_REG_ROOT) { Remove-Item -LiteralPath $env:F2A_AUTOSTART_REG_ROOT -Recurse -Force }'],
