@@ -36,6 +36,7 @@ internal static class F2ATrayProgram
         public bool NoLaunchService;
         public bool Probe;
         public string ProbeOutFile;
+        public bool StopServiceOnly;
     }
 
     internal enum TrayState
@@ -57,6 +58,8 @@ internal static class F2ATrayProgram
 
         if (opts.Probe)
             return RunProbe(opts, installId, isWorkspace);
+        if (opts.StopServiceOnly)
+            return StopExportService(opts.InstallDir, opts.Port, installId, 15000) ? 0 : 3;
 
         string mutexName = @"Local\F2A-Tray-" + installId;
         bool createdNew;
@@ -131,6 +134,8 @@ internal static class F2ATrayProgram
                 opts.NoLaunchService = true;
             else if (string.Equals(arg, "--probe", StringComparison.OrdinalIgnoreCase))
                 opts.Probe = true;
+            else if (string.Equals(arg, "--stop-service", StringComparison.OrdinalIgnoreCase))
+                opts.StopServiceOnly = true;
             else if (string.Equals(arg, "--workspace", StringComparison.OrdinalIgnoreCase))
             {
                 opts.Port = WorkspacePort;
@@ -489,6 +494,51 @@ internal static class F2ATrayProgram
         return path;
     }
 
+    internal static bool StopExportService(string installDir, int port, string expectedInstallId, int timeoutMs)
+    {
+        HttpResult before = HttpRequestJson("GET", "http://127.0.0.1:" + port + "/health", 1000);
+        bool online = before.Ok && before.Json != null && string.Equals(GetString(before.Json, "service"), "f2a-aep", StringComparison.Ordinal);
+        if (!online) return true;
+        string runningId = GetString(before.Json, "installId");
+        if (!string.IsNullOrEmpty(runningId) && !string.IsNullOrEmpty(expectedInstallId) &&
+            !string.Equals(runningId, expectedInstallId, StringComparison.OrdinalIgnoreCase))
+        {
+            // Port is served by a different F2A installation; do not stop another install's service.
+            return true;
+        }
+
+        string signalPath = Path.Combine(installDir, ".f2a-update-aep");
+        bool createdSignal = false;
+        try
+        {
+            if (!File.Exists(signalPath))
+            {
+                File.WriteAllText(signalPath, Guid.NewGuid().ToString("N"));
+                createdSignal = true;
+            }
+            DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+            while (DateTime.UtcNow < deadline)
+            {
+                Thread.Sleep(150);
+                HttpResult check = HttpRequestJson("GET", "http://127.0.0.1:" + port + "/health", 800);
+                bool stillUp = check.Ok && check.Json != null && string.Equals(GetString(check.Json, "service"), "f2a-aep", StringComparison.Ordinal);
+                if (!stillUp) return true;
+            }
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+        finally
+        {
+            if (createdSignal)
+            {
+                try { if (File.Exists(signalPath)) File.Delete(signalPath); } catch { }
+            }
+        }
+    }
+
     private static int RunProbe(Options opts, string installId, bool isWorkspace)
     {
         // Verify all four status icons render cleanly and dispose without leaking.
@@ -564,6 +614,7 @@ internal static class F2ATrayProgram
         private string _availableVersion;
         private string _availableNotes;
         private bool _restartingService;
+        private bool _stoppingAndExiting;
         private bool _checkingUpdate;
         private bool _updatingApp;
         private string _updatingTargetVersion;
@@ -614,7 +665,7 @@ internal static class F2ATrayProgram
             _autostartItem.CheckOnClick = false;
             _openLogsItem = new ToolStripMenuItem("打开日志目录", null, OnOpenLogsClicked);
             _openDirItem = new ToolStripMenuItem("打开安装目录", null, OnOpenDirClicked);
-            _exitItem = new ToolStripMenuItem("退出", null, OnExitClicked);
+            _exitItem = new ToolStripMenuItem("停止服务并退出", null, OnExitClicked);
 
             _menu.Items.Add(_statusItem);
             _menu.Items.Add(new ToolStripSeparator());
@@ -1131,7 +1182,37 @@ internal static class F2ATrayProgram
 
         private void OnExitClicked(object sender, EventArgs e)
         {
-            ShutdownTray();
+            if (_stoppingAndExiting) return;
+            if (_updatingApp)
+            {
+                ShowBalloon("F2A 正在更新", "请等待当前更新完成后再退出。", ToolTipIcon.Warning);
+                return;
+            }
+            if (!_serviceOnline)
+            {
+                ShutdownTray();
+                return;
+            }
+            _stoppingAndExiting = true;
+            UpdateUi();
+            int port = _activePort;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                bool stopped = StopExportService(_opts.InstallDir, port, _installId, 15000);
+                RunOnUi(delegate
+                {
+                    if (stopped)
+                    {
+                        ShutdownTray();
+                    }
+                    else
+                    {
+                        _stoppingAndExiting = false;
+                        UpdateUi();
+                        ShowBalloon("无法停止导出服务", "导出任务仍在进行中，请完成后再退出。", ToolTipIcon.Warning);
+                    }
+                });
+            });
         }
 
         private void ShutdownTray()
@@ -1154,7 +1235,13 @@ internal static class F2ATrayProgram
             string statusText;
             string tipText;
 
-            if (_updatingApp)
+            if (_stoppingAndExiting)
+            {
+                state = TrayState.Busy;
+                statusText = verPart + " · 正在停止导出服务…";
+                tipText = verPart + " - 正在停止导出服务";
+            }
+            else if (_updatingApp)
             {
                 state = TrayState.Busy;
                 string tgt = string.IsNullOrEmpty(_updatingTargetVersion) ? "新版" : "v" + _updatingTargetVersion;
@@ -1205,9 +1292,13 @@ internal static class F2ATrayProgram
             }
 
             _restartItem.Text = _serviceOnline ? "重启导出服务" : "启动导出服务";
-            _restartItem.Enabled = !_restartingService && !_updatingApp;
+            _restartItem.Enabled = !_restartingService && !_updatingApp && !_stoppingAndExiting;
 
-            if (_updatingApp)
+            if (_stoppingAndExiting)
+            {
+                _updateItem.Enabled = false;
+            }
+            else if (_updatingApp)
             {
                 _updateItem.Text = "正在更新…";
                 _updateItem.Enabled = false;
@@ -1229,11 +1320,14 @@ internal static class F2ATrayProgram
             }
 
             _autostartItem.Checked = _autostartEnabled;
-            _autostartItem.Enabled = !_autostartBusy && !_isWorkspace;
+            _autostartItem.Enabled = !_autostartBusy && !_isWorkspace && !_stoppingAndExiting;
             if (_autostartBusy) _autostartItem.Text = "开机自启（保存中…）";
             else if (_isWorkspace) _autostartItem.Text = "开机自启（开发版不可用）";
             else if (_autostartDisabledByTm) _autostartItem.Text = "开机自启（任务管理器已禁用）";
             else _autostartItem.Text = "开机自启";
+
+            _exitItem.Enabled = !_stoppingAndExiting && !_updatingApp;
+            _exitItem.Text = _stoppingAndExiting ? "正在停止服务并退出…" : "停止服务并退出";
         }
 
         private static string FirstLine(string text)

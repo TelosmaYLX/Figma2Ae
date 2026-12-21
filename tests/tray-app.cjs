@@ -117,13 +117,33 @@ async function main() {
       assert.equal(exitCode, 0, 'tray must exit with code 0 when .f2a-update-tray is written');
       assert.ok(Date.now() - t0 < 3000, 'tray exited promptly on update signal');
 
-      // Ensure F2A-Tray.exe is completely unlocked and replaceable immediately after exit.
+      // Ensure F2A.exe is completely unlocked and replaceable immediately after exit.
       await fsp.copyFile(trayPath, path.join(scratch, 'copy.exe'));
       await fsp.rename(path.join(scratch, 'copy.exe'), trayPath);
     } finally {
       server.closeAllConnections();
       await new Promise(resolve => server.close(resolve));
     }
+
+    // 4b. Verify F2A.exe --stop-service gracefully stops a running aep-server.cjs and removes .f2a-update-aep.
+    const childPort = 17993;
+    const srvChild = spawn(process.execPath, ['-e',
+      `require(process.argv[1]).start({port:${childPort}, quiet:true, installDir:process.argv[2], updateSignal:process.argv[3]});`,
+      path.join(root, 'scripts/aep-server.cjs'), installDir, path.join(installDir, '.f2a-update-aep'),
+    ], {windowsHide: true, stdio: 'ignore'});
+    spawned.push(srvChild);
+    const srvExitPromise = new Promise(resolve => srvChild.once('exit', code => resolve(code)));
+    for (let i = 0; i < 30; i++) {
+      try {
+        const res = await fetch('http://127.0.0.1:' + childPort + '/health');
+        if (res.ok) break;
+      } catch {}
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+    await run(trayPath, ['--stop-service', '--install-dir', installDir, '--port', String(childPort)], {windowsHide: true, timeout: 10000});
+    const srvCode = await Promise.race([srvExitPromise, new Promise(resolve => setTimeout(() => resolve('TIMEOUT'), 3000))]);
+    assert.equal(srvCode, 0, 'F2A.exe --stop-service must gracefully stop aep-server.cjs');
+    assert.equal(fs.existsSync(path.join(installDir, '.f2a-update-aep')), false, '.f2a-update-aep must be removed after stop');
 
     // 5. Verify PowerShell syntax of update-f2a.ps1 and install-f2a.ps1 after tray hooks.
     for (const script of ['update-f2a.ps1', 'install-f2a.ps1', 'set-autostart.ps1']) {
