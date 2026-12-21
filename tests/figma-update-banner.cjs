@@ -51,6 +51,25 @@ async function verifyUpdateScriptSyntax() {
       if (-not (Test-MatchesServerCommandLine $slashCmd $canonical)) { throw "Failed to match forward-slash cmdline: $slashCmd" }
       if (Test-MatchesServerCommandLine $otherCmd $canonical) { throw "Falsely matched unrelated cmdline" }
     `], {windowsHide: true, env: {...process.env, F2A_SCRIPT: path.join(root, 'scripts/update-f2a.ps1'), F2A_TARGET: target, F2A_INSTALL_ID: expectedInstallId}});
+
+    // Also verify install-f2a.ps1's self-contained residual-service fallback helpers.
+    await run(powershell, ['-NoProfile', '-NonInteractive', '-Command', `
+      $e = $null
+      $ast = [System.Management.Automation.Language.Parser]::ParseFile($env:F2A_INSTALL_SCRIPT, [ref]$null, [ref]$e)
+      if ($e) { $e; exit 1 }
+      foreach ($name in @('Get-F2AInstallId', 'Test-F2AServerCommandLine')) {
+        $fn = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
+        if (-not $fn) { throw "Missing helper in install-f2a.ps1: $name" }
+        Invoke-Expression $fn.Extent.Text
+      }
+      $psId = Get-F2AInstallId $env:F2A_TARGET
+      if ($psId -ne $env:F2A_INSTALL_ID) { throw "install-f2a installId mismatch: $psId vs $($env:F2A_INSTALL_ID)" }
+      $canonical = [IO.Path]::GetFullPath((Join-Path $env:F2A_TARGET 'scripts\\aep-server.cjs'))
+      $shortCmd = 'D:\\Node\\node.exe ' + (Join-Path $env:F2A_TARGET 'scripts\\aep-server.cjs')
+      $slashCmd = '"C:\\Program Files\\nodejs\\node.exe" "' + ((Join-Path $env:F2A_TARGET 'scripts/aep-server.cjs') -replace '\\\\', '/') + '"'
+      if (-not (Test-F2AServerCommandLine $shortCmd $canonical)) { throw "install-f2a failed to match short path cmdline" }
+      if (-not (Test-F2AServerCommandLine $slashCmd $canonical)) { throw "install-f2a failed to match forward-slash cmdline" }
+    `], {windowsHide: true, env: {...process.env, F2A_INSTALL_SCRIPT: path.join(root, 'scripts/install-f2a.ps1'), F2A_TARGET: target, F2A_INSTALL_ID: expectedInstallId}});
   } finally {
     await fsp.rm(scratch, {recursive: true, force: true});
   }

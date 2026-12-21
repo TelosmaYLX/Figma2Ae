@@ -19,13 +19,78 @@ if ($LASTEXITCODE -ne 0) { throw 'Install Node.js 20+ (x64), then run install.cm
 & $f2aPython -c "import sys,struct,tkinter,venv; sys.exit(0 if sys.version_info >= (3,11) and struct.calcsize('P') == 8 else 1)"
 if ($LASTEXITCODE -ne 0) { throw 'Install Python 3.11+ (x64) with pip and Tcl/Tk, then run install.cmd again.' }
 
+function Get-F2AInstallId([string]$Directory) {
+    $canonical = [IO.Path]::GetFullPath($Directory).TrimEnd('\', '/').ToLowerInvariant()
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = [Text.Encoding]::UTF8.GetBytes($canonical)
+        return ([BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()).Substring(0, 16)
+    } finally {
+        $sha.Dispose()
+    }
+}
+
+function Test-F2AServerCommandLine([string]$CommandLine, [string]$CanonicalServerPath) {
+    if ([string]::IsNullOrWhiteSpace($CommandLine)) { return $false }
+    foreach ($match in [regex]::Matches($CommandLine, '"([^"]+)"|(\S+)')) {
+        $token = if ($match.Groups[1].Success) { $match.Groups[1].Value } else { $match.Groups[2].Value }
+        if ($token -notmatch '(?:^|[\\/])aep-server\.cjs$') { continue }
+        try {
+            if ([IO.Path]::GetFullPath($token).Equals($CanonicalServerPath, [StringComparison]::OrdinalIgnoreCase)) {
+                return $true
+            }
+        } catch {}
+    }
+    return $false
+}
+
+function Test-F2ASameInstallServiceOnline([string]$ExpectedInstallId, [int]$Port = 7366) {
+    try {
+        $info = Invoke-RestMethod -Uri ('http://127.0.0.1:' + $Port + '/health') -TimeoutSec 1
+        return $info.service -eq 'f2a-aep' -and $info.installId -eq $ExpectedInstallId
+    } catch { return $false }
+}
+
 $f2aLock = New-Object System.Threading.Mutex($false, 'Local\F2A-AEP-Start')
 $f2aHasLock = $false
+$f2aSignal = Join-Path $f2aTarget '.f2a-update-aep'
+$f2aSignalled = $false
+$f2aRestartService = $false
 try {
     try { $f2aHasLock = $f2aLock.WaitOne(60000) }
     catch [System.Threading.AbandonedMutexException] { $f2aHasLock = $true }
     if (-not $f2aHasLock) { throw 'F2A is already installing or starting. Try again.' }
     if (Test-Path -LiteralPath (Join-Path $f2aTarget '.git')) { throw 'Choose a CEP install directory for the F2A package.' }
+
+    # Fallback for upgrades launched by older update-f2a.ps1 (whose literal regex missed 8.3 short paths
+    # or forward slashes) and manual overwrite installs via install.cmd: drain and stop any lingering
+    # aep-server.cjs for this install before synchronizing files, then restart it in finally.
+    $f2aServerPath = [IO.Path]::GetFullPath((Join-Path $f2aTarget 'scripts\aep-server.cjs'))
+    $f2aInstallId = Get-F2AInstallId $f2aTarget
+    $f2aRunningServices = @(Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" -ErrorAction SilentlyContinue | Where-Object {
+        Test-F2AServerCommandLine $_.CommandLine $f2aServerPath
+    } | ForEach-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue })
+    $f2aMatchedByHealth = (-not $f2aRunningServices.Count) -and (Test-F2ASameInstallServiceOnline $f2aInstallId)
+    if ($f2aRunningServices.Count -or $f2aMatchedByHealth) {
+        [void](New-Item -ItemType Directory -Path $f2aTarget -Force)
+        [IO.File]::WriteAllText($f2aSignal, [guid]::NewGuid().ToString('N'))
+        $f2aSignalled = $true
+        foreach ($f2aService in $f2aRunningServices) {
+            if (-not $f2aService.WaitForExit(60000)) { throw 'Finish the AEP export and retry the update.' }
+        }
+        if ($f2aMatchedByHealth) {
+            $f2aDeadline = [DateTime]::UtcNow.AddSeconds(60)
+            while (Test-F2ASameInstallServiceOnline $f2aInstallId) {
+                if ([DateTime]::UtcNow -ge $f2aDeadline) { throw 'Finish the AEP export and retry the update.' }
+                Start-Sleep -Milliseconds 250
+            }
+        }
+        if (Test-Path -LiteralPath $f2aSignal) {
+            [IO.File]::Delete($f2aSignal)
+            $f2aSignalled = $false
+        }
+        $f2aRestartService = $true
+    }
 
     $f2aVenv = Join-Path $f2aTarget '.venv-aep\Scripts\python.exe'
     [void](New-Item -ItemType Directory -Path $f2aTarget -Force)
@@ -106,8 +171,15 @@ try {
         & (Join-Path $f2aTarget 'scripts\install-aep-launcher.ps1') | Out-Null
     }
 } finally {
+    if ($f2aSignalled -and (Test-Path -LiteralPath $f2aSignal)) {
+        try { [IO.File]::Delete($f2aSignal) } catch {}
+    }
     if ($f2aHasLock) { $f2aLock.ReleaseMutex() }
     $f2aLock.Dispose()
+    if ($f2aRestartService -and (Test-Path -LiteralPath (Join-Path $f2aTarget 'scripts\start-aep-export.ps1') -PathType Leaf)) {
+        try { & (Join-Path $f2aTarget 'scripts\start-aep-export.ps1') -Background -NodePath $f2aNode -PythonPath $f2aPython | Out-Null }
+        catch { Write-Warning 'Reopen F2A to start the AEP export service.' }
+    }
 }
 
 if ($Update) { return }
