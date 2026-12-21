@@ -125,7 +125,7 @@ async function main() {
       await new Promise(resolve => server.close(resolve));
     }
 
-    // 4b. Verify F2A.exe --stop-service gracefully stops a running aep-server.cjs and removes .f2a-update-aep.
+    // 4b. Verify POST /shutdown rejects browser Origin header (403), and F2A.exe --stop-service gracefully stops aep-server.cjs.
     const childPort = 17993;
     const srvChild = spawn(process.execPath, ['-e',
       `require(process.argv[1]).start({port:${childPort}, quiet:true, installDir:process.argv[2], updateSignal:process.argv[3]});`,
@@ -140,10 +140,15 @@ async function main() {
       } catch {}
       await new Promise(resolve => setTimeout(resolve, 100));
     }
+    const crossOrigin = await fetch('http://127.0.0.1:' + childPort + '/shutdown', {
+      method: 'POST',
+      headers: {Origin: 'https://example.com'},
+    });
+    assert.equal(crossOrigin.status, 403, 'POST /shutdown must reject cross-origin browser requests');
     await run(trayPath, ['--stop-service', '--install-dir', installDir, '--port', String(childPort)], {windowsHide: true, timeout: 10000});
     const srvCode = await Promise.race([srvExitPromise, new Promise(resolve => setTimeout(() => resolve('TIMEOUT'), 3000))]);
     assert.equal(srvCode, 0, 'F2A.exe --stop-service must gracefully stop aep-server.cjs');
-    assert.equal(fs.existsSync(path.join(installDir, '.f2a-update-aep')), false, '.f2a-update-aep must be removed after stop');
+    assert.equal(fs.existsSync(path.join(installDir, '.f2a-update-aep')), false, '.f2a-update-aep must not be left behind');
 
     // 5. Verify PowerShell syntax of update-f2a.ps1 and install-f2a.ps1 after tray hooks.
     for (const script of ['update-f2a.ps1', 'install-f2a.ps1', 'set-autostart.ps1']) {

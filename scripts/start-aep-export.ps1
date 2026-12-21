@@ -92,7 +92,19 @@ try {
         $runningPorts = @($aepPorts | Where-Object { Test-AepService $_ })
         if ($runningPorts.Count) {
             $signal = Join-Path $projectRoot '.f2a-update-aep'
-            [IO.File]::WriteAllText($signal, [guid]::NewGuid().ToString('N'))
+            $wroteSignal = $false
+            $fallbackNeeded = $false
+            foreach ($p in $runningPorts) {
+                try {
+                    Invoke-RestMethod -Method Post -Uri ('http://127.0.0.1:' + $p + '/shutdown') -TimeoutSec 2 | Out-Null
+                } catch {
+                    $fallbackNeeded = $true
+                }
+            }
+            if ($fallbackNeeded) {
+                [IO.File]::WriteAllText($signal, [guid]::NewGuid().ToString('N'))
+                $wroteSignal = $true
+            }
             try {
                 $deadline = [DateTime]::UtcNow.AddSeconds(60)
                 do {
@@ -102,7 +114,7 @@ try {
                     Start-Sleep -Milliseconds 250
                 } while ($true)
             } finally {
-                [IO.File]::Delete($signal)
+                if ($wroteSignal -and (Test-Path -LiteralPath $signal)) { [IO.File]::Delete($signal) }
             }
         }
     }

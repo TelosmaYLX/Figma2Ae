@@ -507,11 +507,14 @@ internal static class F2ATrayProgram
             return true;
         }
 
+        // Prefer loopback HTTP /shutdown (works even when installed in read-only Program Files);
+        // fall back to .f2a-update-aep for older aep-server.cjs versions.
+        HttpResult shut = HttpRequestJson("POST", "http://127.0.0.1:" + port + "/shutdown", 2000);
         string signalPath = Path.Combine(installDir, ".f2a-update-aep");
         bool createdSignal = false;
         try
         {
-            if (!File.Exists(signalPath))
+            if (!shut.Ok && !File.Exists(signalPath))
             {
                 File.WriteAllText(signalPath, Guid.NewGuid().ToString("N"));
                 createdSignal = true;

@@ -255,6 +255,27 @@ function start(options = {}) {
       }
       return;
     }
+    if (req.method === 'POST' && pathname === '/shutdown') {
+      // Only native local clients (F2A.exe / PowerShell scripts) may request graceful shutdown;
+      // reject browser/iframe origins so web pages cannot stop the local export service.
+      if (req.headers.origin) {
+        res.writeHead(403, {'Content-Type': 'application/json; charset=utf-8'});
+        res.end(JSON.stringify({error: 'Forbidden'})); return;
+      }
+      res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8', Connection: 'close'});
+      res.end(JSON.stringify({ok: true, installId, shuttingDown: true}));
+      if (!draining && server.listening) {
+        const pending = draining = queue;
+        pending.then(() => {
+          if (draining !== pending) return;
+          if (server.listening) {
+            server.close();
+            if (typeof server.closeIdleConnections === 'function') server.closeIdleConnections();
+          }
+        });
+      }
+      return;
+    }
     if (req.method !== 'POST' || !['/export', '/export-web', '/export-psd', '/send-photoshop', '/open-directory', '/open-file', '/open-preview'].includes(pathname)) { res.writeHead(404); res.end(); return; }
     try {
       const parts = [];
