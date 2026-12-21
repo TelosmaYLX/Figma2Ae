@@ -444,7 +444,7 @@
       }).then(function (st) {
         if (st.installed === targetVersion || (st.state === 'completed' && st.version === targetVersion)) {
           updatingApp = false; availableUpdate = null; updateButton();
-          renderUpdateBanner('done', '已更新到 v' + targetVersion, '请关闭并重新打开本插件生效', {hideAction: true});
+          renderUpdateBanner('done', '已更新到 v' + targetVersion, '请关闭并重新打开本插件生效。如果此弹窗一直存在，请前往任务栏托盘或 AE 中重启服务。', {hideAction: true});
           return;
         }
         if (st.state === 'failed') {
@@ -454,14 +454,14 @@
         }
         if (Date.now() >= deadline) {
           updatingApp = false; updateButton();
-          renderUpdateBanner('error', '更新超时', '请重新打开插件确认是否已完成更新。', {actionText: '重试', notes: notes});
+          renderUpdateBanner('error', '更新超时', '请重新打开插件确认是否已完成更新；如仍异常，请前往任务栏托盘或 AE 中重启服务。', {actionText: '重试', notes: notes});
           return;
         }
         updatePollTimer = setTimeout(tick, 800);
       }).catch(function () {
         if (Date.now() >= deadline) {
           updatingApp = false; updateButton();
-          renderUpdateBanner('error', '导出服务暂未恢复', '请重新打开插件或重启后重试。', {actionText: '重试', notes: notes});
+          renderUpdateBanner('error', '导出服务暂未恢复', '请前往任务栏托盘或 AE 中重启服务后重新打开插件重试。', {actionText: '重试', notes: notes});
           return;
         }
         updatePollTimer = setTimeout(tick, 800);

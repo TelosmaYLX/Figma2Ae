@@ -330,6 +330,7 @@ async function verifyFigmaBannerUi() {
     assert.match(ui.elements['update-banner'].className, /\bis-done\b/);
     assert.equal(ui.elements['update-title'].textContent, '已更新到 v1.4.0');
     assert.match(ui.elements['update-sub'].textContent, /重新打开/);
+    assert.match(ui.elements['update-sub'].textContent, /任务栏托盘或 AE 中重启服务/);
     assert.equal(ui.elements['update-action'].hidden, true);
     assert.equal(ui.elements['export-aep'].disabled, false);
   }
