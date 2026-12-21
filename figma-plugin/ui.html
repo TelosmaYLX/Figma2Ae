@@ -469,6 +469,16 @@
     }
     updatePollTimer = setTimeout(tick, 800);
   }
+  function isNewerVersion(next, current) {
+    if (!next || !current) return false;
+    var a = String(next).trim().split('.').map(Number);
+    var b = String(current).trim().split('.').map(Number);
+    if (a.length !== 3 || b.length !== 3 || a.some(isNaN) || b.some(isNaN)) return String(next).trim() !== String(current).trim();
+    for (var i = 0; i < 3; i++) {
+      if (a[i] !== b[i]) return a[i] > b[i];
+    }
+    return false;
+  }
   function checkForUpdate() {
     if (updatingApp) return;
     fetch('http://127.0.0.1:' + aepPort + '/update/check').then(function (response) {
@@ -476,13 +486,15 @@
       return response.json();
     }).then(function (data) {
       if (!data || !data.canInstall) return;
-      if (data.status && data.status.state === 'installing' && data.status.version) {
+      if (data.status && data.status.state === 'installing' && data.status.version &&
+          (!data.installed || isNewerVersion(data.status.version, data.installed))) {
         updatingApp = true; updateButton();
         renderUpdateBanner('progress', '正在更新到 v' + data.status.version, '正在后台安装并重启导出服务，请稍候…', {actionText: '安装中…', disableAction: true});
         pollUpdateCompletion(data.status.version, data.update && data.update.notes);
         return;
       }
-      if (data.update && data.update.version) {
+      if (data.update && data.update.version &&
+          (!data.installed || isNewerVersion(data.update.version, data.installed))) {
         availableUpdate = data.update;
         renderUpdateBanner('available', '发现新版 v' + data.update.version, '', {
           actionText: '立即更新', notes: data.update.notes

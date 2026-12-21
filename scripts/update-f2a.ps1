@@ -14,6 +14,7 @@ $ErrorActionPreference = 'Stop'
 
 function Write-UpdateStatus([string]$State, [string]$Message = $null) {
     if ([string]::IsNullOrWhiteSpace($StatusFile)) { return }
+    $temp = $null
     try {
         $parent = Split-Path -Parent $StatusFile
         if ($parent) { [void](New-Item -ItemType Directory -Path $parent -Force) }
@@ -26,11 +27,53 @@ function Write-UpdateStatus([string]$State, [string]$Message = $null) {
         $json = $payload | ConvertTo-Json -Compress
         $temp = $StatusFile + '.' + [guid]::NewGuid().ToString('N') + '.tmp'
         [IO.File]::WriteAllText($temp, $json, (New-Object System.Text.UTF8Encoding -ArgumentList $false))
-        if (Test-Path -LiteralPath $StatusFile) {
-            [IO.File]::Delete($StatusFile)
+        for ($attempt = 0; $attempt -lt 8; $attempt++) {
+            try {
+                [IO.File]::Copy($temp, $StatusFile, $true)
+                return
+            } catch {
+                if ($attempt -eq 7) { throw }
+                Start-Sleep -Milliseconds 100
+            }
         }
-        [IO.File]::Move($temp, $StatusFile)
-    } catch {}
+    } catch {
+    } finally {
+        if ($temp -and (Test-Path -LiteralPath $temp)) {
+            try { [IO.File]::Delete($temp) } catch {}
+        }
+    }
+}
+
+function Get-InstallId([string]$Directory) {
+    $canonical = [IO.Path]::GetFullPath($Directory).TrimEnd('\', '/').ToLowerInvariant()
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $bytes = [Text.Encoding]::UTF8.GetBytes($canonical)
+        return ([BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()).Substring(0, 16)
+    } finally {
+        $sha.Dispose()
+    }
+}
+
+function Test-MatchesServerCommandLine([string]$CommandLine, [string]$CanonicalServerPath) {
+    if ([string]::IsNullOrWhiteSpace($CommandLine)) { return $false }
+    foreach ($match in [regex]::Matches($CommandLine, '"([^"]+)"|(\S+)')) {
+        $token = if ($match.Groups[1].Success) { $match.Groups[1].Value } else { $match.Groups[2].Value }
+        if ($token -notmatch '(?:^|[\\/])aep-server\.cjs$') { continue }
+        try {
+            if ([IO.Path]::GetFullPath($token).Equals($CanonicalServerPath, [StringComparison]::OrdinalIgnoreCase)) {
+                return $true
+            }
+        } catch {}
+    }
+    return $false
+}
+
+function Test-SameInstallServiceOnline([string]$ExpectedInstallId, [int]$Port = 7366) {
+    try {
+        $info = Invoke-RestMethod -Uri ('http://127.0.0.1:' + $Port + '/health') -TimeoutSec 1
+        return $info.service -eq 'f2a-aep' -and $info.installId -eq $ExpectedInstallId
+    } catch { return $false }
 }
 
 $target = [IO.Path]::GetFullPath($InstallDirectory)
@@ -68,7 +111,19 @@ try {
         if (-not [string]::IsNullOrWhiteSpace($StatusFile)) { $arguments += ' -StatusFile "' + $StatusFile + '"' }
         $child = Start-Process -FilePath $powershell -ArgumentList $arguments -Verb RunAs -WindowStyle Hidden -Wait -PassThru
         $delegatedToElevated = $true
-        if ($child.ExitCode -ne 0) { throw 'F2A update failed in the administrator installer.' }
+        if ($child.ExitCode -ne 0) {
+            $childRecordedTerminal = $false
+            if (-not [string]::IsNullOrWhiteSpace($StatusFile) -and (Test-Path -LiteralPath $StatusFile)) {
+                try {
+                    $recorded = Get-Content -LiteralPath $StatusFile -Raw | ConvertFrom-Json
+                    if ($recorded.state -eq 'failed' -or $recorded.state -eq 'completed') { $childRecordedTerminal = $true }
+                } catch {}
+            }
+            if (-not $childRecordedTerminal) {
+                Write-UpdateStatus 'failed' 'F2A update failed in the administrator installer.'
+            }
+            throw 'F2A update failed in the administrator installer.'
+        }
         return
     }
 
@@ -93,16 +148,24 @@ try {
             Write-UpdateStatus 'completed'
             return
         }
-        $serverPath = Join-Path $target 'scripts\aep-server.cjs'
-        $serverArgument = '(?:^|[\s"])' + [regex]::Escape($serverPath) + '(?:[\s"]|$)'
+        $serverPath = [IO.Path]::GetFullPath((Join-Path $target 'scripts\aep-server.cjs'))
+        $targetInstallId = Get-InstallId $target
         $services = @(Get-CimInstance Win32_Process -Filter "Name = 'node.exe'" | Where-Object {
-            $_.CommandLine -match $serverArgument
+            Test-MatchesServerCommandLine $_.CommandLine $serverPath
         } | ForEach-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue })
-        if ($services.Count) {
+        $matchedByHealth = (-not $services.Count) -and (Test-SameInstallServiceOnline $targetInstallId)
+        if ($services.Count -or $matchedByHealth) {
             [IO.File]::WriteAllText($signal, [guid]::NewGuid().ToString('N'))
             $signalled = $true
             foreach ($service in $services) {
                 if (-not $service.WaitForExit(60000)) { throw 'Finish the AEP export and retry the update.' }
+            }
+            if ($matchedByHealth) {
+                $deadline = [DateTime]::UtcNow.AddSeconds(60)
+                while (Test-SameInstallServiceOnline $targetInstallId) {
+                    if ([DateTime]::UtcNow -ge $deadline) { throw 'Finish the AEP export and retry the update.' }
+                    Start-Sleep -Milliseconds 250
+                }
             }
             $restart = $true
         }

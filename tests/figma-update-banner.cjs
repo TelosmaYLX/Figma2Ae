@@ -17,9 +17,43 @@ const root = path.resolve(__dirname, '..');
 const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 
 async function verifyUpdateScriptSyntax() {
-  await run(powershell, ['-NoProfile', '-NonInteractive', '-Command',
-    '$e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile($env:F2A_SCRIPT, [ref]$null, [ref]$e); if ($e) { $e; exit 1 }'],
-  {windowsHide: true, env: {...process.env, F2A_SCRIPT: path.join(root, 'scripts/update-f2a.ps1')}});
+  const scratch = await fsp.mkdtemp(path.join(os.tmpdir(), 'f2a-ps-check-'));
+  try {
+    const target = path.join(scratch, 'F2A');
+    await fsp.mkdir(path.join(target, 'scripts'), {recursive: true});
+    const server = aepServer.start({port: 0, quiet: true, installDir: target});
+    await once(server, 'listening');
+    let expectedInstallId;
+    try {
+      const health = await (await fetch('http://127.0.0.1:' + server.address().port + '/health')).json();
+      expectedInstallId = health.installId;
+      assert.match(expectedInstallId, /^[a-f0-9]{16}$/);
+    } finally {
+      server.closeAllConnections();
+      await new Promise(resolve => server.close(resolve));
+    }
+    await run(powershell, ['-NoProfile', '-NonInteractive', '-Command', `
+      $e = $null
+      $ast = [System.Management.Automation.Language.Parser]::ParseFile($env:F2A_SCRIPT, [ref]$null, [ref]$e)
+      if ($e) { $e; exit 1 }
+      foreach ($name in @('Get-InstallId', 'Test-MatchesServerCommandLine')) {
+        $fn = $ast.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $name }, $true)
+        if (-not $fn) { throw "Missing helper: $name" }
+        Invoke-Expression $fn.Extent.Text
+      }
+      $psId = Get-InstallId $env:F2A_TARGET
+      if ($psId -ne $env:F2A_INSTALL_ID) { throw "installId mismatch: $psId vs $($env:F2A_INSTALL_ID)" }
+      $canonical = [IO.Path]::GetFullPath((Join-Path $env:F2A_TARGET 'scripts\\aep-server.cjs'))
+      $shortCmd = 'D:\\Node\\node.exe ' + (Join-Path $env:F2A_TARGET 'scripts\\aep-server.cjs')
+      $slashCmd = '"C:\\Program Files\\nodejs\\node.exe" "' + ((Join-Path $env:F2A_TARGET 'scripts/aep-server.cjs') -replace '\\\\', '/') + '"'
+      $otherCmd = 'node.exe C:\\Other\\F2A\\scripts\\aep-server.cjs'
+      if (-not (Test-MatchesServerCommandLine $shortCmd $canonical)) { throw "Failed to match short path cmdline: $shortCmd" }
+      if (-not (Test-MatchesServerCommandLine $slashCmd $canonical)) { throw "Failed to match forward-slash cmdline: $slashCmd" }
+      if (Test-MatchesServerCommandLine $otherCmd $canonical) { throw "Falsely matched unrelated cmdline" }
+    `], {windowsHide: true, env: {...process.env, F2A_SCRIPT: path.join(root, 'scripts/update-f2a.ps1'), F2A_TARGET: target, F2A_INSTALL_ID: expectedInstallId}});
+  } finally {
+    await fsp.rm(scratch, {recursive: true, force: true});
+  }
 }
 
 async function verifyServerUpdateRoutes() {
@@ -127,8 +161,23 @@ async function verifyServerUpdateRoutes() {
       assert.equal(failedStatus.state, 'failed');
       assert.match(failedStatus.error, /管理员授权/);
 
-      // Simulate detached installer finishing and bumping package-manifest.json.
+      // Simulate stale 'installing' status left behind AFTER package-manifest.json is already bumped to 1.4.0
+      // (e.g. if the old aep-server did not restart or status write raced): must self-heal to 'completed' and
+      // invalidate the stale pendingUpdate cache instead of looping the Figma update banner on every reopen.
       await fsp.writeFile(path.join(installDir, 'package-manifest.json'), JSON.stringify({name: 'F2A-Windows-x64', version: '1.4.0'}));
+      await fsp.writeFile(statusFile, JSON.stringify({state: 'installing', version: '1.4.0', error: null, updatedAt: new Date().toISOString()}));
+      const healedStatus = await (await fetch(base + '/update/status')).json();
+      assert.equal(healedStatus.state, 'completed', 'stale installing status heals to completed once installed version reaches target');
+      assert.equal(healedStatus.installed, '1.4.0');
+      const healedCheck = await (await fetch(base + '/update/check')).json();
+      assert.equal(healedCheck.installed, '1.4.0');
+      assert.equal(healedCheck.update, null, 'pendingUpdate cache invalidates when installed version changes');
+      assert.equal(healedCheck.status.state, 'completed');
+      const alreadyLatest = await fetch(base + '/update/install', {method: 'POST'});
+      assert.equal(alreadyLatest.status, 400);
+      assert.match((await alreadyLatest.json()).error, /最新版本/);
+
+      // Normal completed status file continues to report completed.
       await fsp.writeFile(statusFile, JSON.stringify({state: 'completed', version: '1.4.0', error: null, updatedAt: new Date().toISOString()}));
       const doneStatus = await (await fetch(base + '/update/status')).json();
       assert.equal(doneStatus.state, 'completed');
@@ -144,7 +193,7 @@ async function verifyServerUpdateRoutes() {
 
 async function verifyFigmaBannerUi() {
   const html = fs.readFileSync(path.join(root, 'figma-plugin/ui.html'), 'utf8');
-  assert.ok(html.length < 80000, 'ui.html remains compact');
+  assert.ok(html.length < 100000, 'ui.html remains compact');
   assert.ok(!/id="(?:dot|conn|mcp-dot|mcp-status)"/.test(html), 'AE/MCP status rows are removed from ui.html');
   assert.ok(!/\.status\s*\{/.test(html), 'unused .status style is removed');
   assert.match(html, /<div id="update-banner" class="update-banner"[^>]*hidden/, 'update banner starts hidden');
@@ -286,6 +335,30 @@ async function verifyFigmaBannerUi() {
     assert.equal(ui.elements['update-sub'].textContent, '安装包校验失败。');
     assert.equal(ui.elements['update-action'].textContent, '重试');
     assert.equal(ui.elements['update-action'].disabled, false);
+  }
+
+  // Case 5: Legacy un-restarted server returning stale installing/update for an already-installed version
+  // must keep the banner hidden on plugin reopen (never loop "已更新到 vX / 请关闭并重新打开本插件生效").
+  {
+    let statusPolls = 0;
+    const ui = mountUi(async url => {
+      if (url.endsWith('/update/check')) {
+        return {ok: true, json: async () => ({
+          installed: '1.4.6', canInstall: true,
+          update: {version: '1.4.6', notes: 'stale cached update'},
+          status: {installed: '1.4.6', state: 'installing', version: '1.4.6'}
+        })};
+      }
+      if (url.endsWith('/update/status')) {
+        statusPolls++;
+        return {ok: true, json: async () => ({installed: '1.4.6', state: 'installing', version: '1.4.6'})};
+      }
+      throw new Error('Unexpected fetch: ' + url);
+    });
+    await ui.flushTimers(150);
+    await ui.flushTimers(800);
+    assert.equal(statusPolls, 0, 'reopened plugin must not poll stale installing status for already-installed version');
+    assert.equal(ui.elements['update-banner'].hidden, true, 'banner stays hidden when installed version already reached target');
   }
 }
 

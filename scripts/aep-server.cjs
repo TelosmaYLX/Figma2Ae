@@ -2,12 +2,12 @@
 
 const http = require('node:http');
 const fs = require('node:fs/promises');
-const {existsSync, readFileSync, writeFileSync, mkdirSync, watchFile, unwatchFile} = require('node:fs');
+const {existsSync, readFileSync, writeFileSync, mkdirSync, watchFile, unwatchFile, realpathSync} = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const {execFile, execFileSync, spawn} = require('node:child_process');
 const {promisify} = require('node:util');
-const {randomUUID} = require('node:crypto');
+const {createHash, randomUUID} = require('node:crypto');
 const {statSync} = require('node:fs');
 const {publishAep, chooseDestination, AE_VERSIONS} = require('./export-aep.cjs');
 const run = promisify(execFile);
@@ -69,6 +69,28 @@ function readInstallState(installDir) {
   return {version, canInstall};
 }
 
+function computeInstallId(installDir) {
+  let canonical = path.resolve(installDir);
+  try { canonical = realpathSync.native ? realpathSync.native(canonical) : realpathSync(canonical); } catch {}
+  return createHash('sha256').update(canonical.replace(/[\\/]+$/, '').toLowerCase()).digest('hex').slice(0, 16);
+}
+
+function compareVersions(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return null;
+  const pa = a.trim().split('.').map(Number);
+  const pb = b.trim().split('.').map(Number);
+  if (pa.length !== 3 || pb.length !== 3 || pa.some(Number.isNaN) || pb.some(Number.isNaN)) return null;
+  for (let i = 0; i < 3; i++) {
+    if (pa[i] !== pb[i]) return pa[i] - pb[i];
+  }
+  return 0;
+}
+
+function isVersionAtLeast(installed, target) {
+  const cmp = compareVersions(installed, target);
+  return cmp !== null ? cmp >= 0 : (!!installed && installed === target);
+}
+
 function defaultUpdateStatusFile() {
   const base = process.env.LOCALAPPDATA || os.tmpdir();
   return path.join(base, 'F2A', 'update-status.json');
@@ -76,6 +98,7 @@ function defaultUpdateStatusFile() {
 
 function start(options = {}) {
   const installDir = path.resolve(options.installDir || path.join(__dirname, '..'));
+  const installId = computeInstallId(installDir);
   const updateStatusFile = options.updateStatusFile || defaultUpdateStatusFile();
   const loadUpdater = () => options.updater || require('../client/updateRelease.js');
   const exports = new Map();
@@ -83,6 +106,7 @@ function start(options = {}) {
   let draining = null;
   let pendingUpdate = null;
   let pendingCheckedAt = 0;
+  let pendingCheckedVersion = null;
   let updateRuntime = {state: 'idle', version: null, error: null, updatedAt: null};
 
   function readDiskUpdateStatus() {
@@ -103,6 +127,18 @@ function start(options = {}) {
     if (updateRuntime.state === 'downloading') {
       return {installed: meta.version, canInstall: meta.canInstall, ...updateRuntime};
     }
+    if (updateRuntime.state === 'installing') {
+      const runtimeAgeMs = updateRuntime.updatedAt ? (Date.now() - Date.parse(updateRuntime.updatedAt)) : 0;
+      const runtimeDone = updateRuntime.version && meta.version && isVersionAtLeast(meta.version, updateRuntime.version);
+      if (runtimeDone || (Number.isFinite(runtimeAgeMs) && runtimeAgeMs >= 10 * 60 * 1000)) {
+        const completedVersion = updateRuntime.version;
+        const completedAt = updateRuntime.updatedAt;
+        updateRuntime = {state: 'idle', version: null, error: null, updatedAt: null};
+        if (runtimeDone) {
+          return {installed: meta.version, canInstall: meta.canInstall, state: 'completed', version: completedVersion, error: null, updatedAt: completedAt};
+        }
+      }
+    }
     const disk = readDiskUpdateStatus();
     if (disk && typeof disk.state === 'string') {
       const ageMs = disk.updatedAt ? (Date.now() - Date.parse(disk.updatedAt)) : 0;
@@ -110,10 +146,19 @@ function start(options = {}) {
         return {installed: meta.version, canInstall: meta.canInstall, state: 'completed', version: disk.version || meta.version, error: null, updatedAt: disk.updatedAt || null};
       }
       if (disk.state === 'failed') {
+        if (disk.version && meta.version && isVersionAtLeast(meta.version, disk.version)) {
+          return {installed: meta.version, canInstall: meta.canInstall, state: 'idle', version: null, error: null, updatedAt: null};
+        }
         return {installed: meta.version, canInstall: meta.canInstall, state: 'failed', version: disk.version || null, error: friendlyUpdateError(disk.error), updatedAt: disk.updatedAt || null};
       }
-      if (disk.state === 'installing' && (!Number.isFinite(ageMs) || ageMs < 10 * 60 * 1000)) {
-        return {installed: meta.version, canInstall: meta.canInstall, state: 'installing', version: disk.version || updateRuntime.version, error: null, updatedAt: disk.updatedAt || null};
+      if (disk.state === 'installing') {
+        const targetVersion = disk.version || updateRuntime.version;
+        if (targetVersion && meta.version && isVersionAtLeast(meta.version, targetVersion)) {
+          return {installed: meta.version, canInstall: meta.canInstall, state: 'completed', version: targetVersion, error: null, updatedAt: disk.updatedAt || null};
+        }
+        if (!Number.isFinite(ageMs) || ageMs < 10 * 60 * 1000) {
+          return {installed: meta.version, canInstall: meta.canInstall, state: 'installing', version: targetVersion, error: null, updatedAt: disk.updatedAt || null};
+        }
       }
     }
     return {installed: meta.version, canInstall: meta.canInstall, ...updateRuntime};
@@ -134,7 +179,7 @@ function start(options = {}) {
     if (req.method === 'GET' && pathname === '/health') {
       const meta = readInstallState(installDir);
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.end(JSON.stringify({service: 'f2a-aep', version: 3, appVersion: meta.version, canUpdate: meta.canInstall, updateSupported: true, aeVersions: AE_VERSIONS, preserveImageFilters: true, preserveBackgroundBlur: true, singleLayerLabel: true, webExport: true, webBatch: true, psdExport: true, photoshopInsert: true, openFile: true, draining: !!draining})); return;
+      res.end(JSON.stringify({service: 'f2a-aep', version: 3, installId, appVersion: meta.version, canUpdate: meta.canInstall, updateSupported: true, aeVersions: AE_VERSIONS, preserveImageFilters: true, preserveBackgroundBlur: true, singleLayerLabel: true, webExport: true, webBatch: true, psdExport: true, photoshopInsert: true, openFile: true, draining: !!draining})); return;
     }
     if (req.method === 'GET' && pathname === '/update/status') {
       res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
@@ -148,12 +193,15 @@ function start(options = {}) {
         res.end(JSON.stringify({installed: null, canInstall: false, update: null, status: currentUpdateStatus(meta)})); return;
       }
       try {
-        let update = pendingUpdate;
-        if (force || !pendingCheckedAt || (Date.now() - pendingCheckedAt) > 5 * 60 * 1000) {
+        const staleCache = pendingCheckedVersion !== meta.version || !pendingCheckedAt || (Date.now() - pendingCheckedAt) > 5 * 60 * 1000;
+        let update = staleCache ? null : pendingUpdate;
+        if (force || staleCache) {
           update = await loadUpdater().check(meta.version);
           pendingUpdate = update;
           pendingCheckedAt = Date.now();
+          pendingCheckedVersion = meta.version;
         }
+        if (update && isVersionAtLeast(meta.version, update.version)) update = null;
         res.writeHead(200, {'Content-Type': 'application/json; charset=utf-8'});
         res.end(JSON.stringify({installed: meta.version, canInstall: meta.canInstall, update: update || null, status: currentUpdateStatus(meta)}));
       } catch (error) {
@@ -168,15 +216,20 @@ function start(options = {}) {
         res.writeHead(400, {'Content-Type': 'application/json; charset=utf-8'});
         res.end(JSON.stringify({error: '源码开发版请通过 Git 更新。'})); return;
       }
-      if (draining || updateRuntime.state === 'downloading' || updateRuntime.state === 'installing') {
+      const statusNow = currentUpdateStatus(meta);
+      if (draining || updateRuntime.state === 'downloading' || statusNow.state === 'installing') {
         res.writeHead(409, {'Content-Type': 'application/json; charset=utf-8'});
         res.end(JSON.stringify({error: '正在执行更新，请稍候。'})); return;
       }
       let prepared = null;
       try {
         const updater = loadUpdater();
-        const update = pendingUpdate || await updater.check(meta.version);
-        if (!update) {
+        const cachedValid = pendingCheckedVersion === meta.version && pendingUpdate && !isVersionAtLeast(meta.version, pendingUpdate.version);
+        const update = cachedValid ? pendingUpdate : await updater.check(meta.version);
+        if (!update || isVersionAtLeast(meta.version, update.version)) {
+          pendingUpdate = null;
+          pendingCheckedVersion = meta.version;
+          pendingCheckedAt = Date.now();
           res.writeHead(400, {'Content-Type': 'application/json; charset=utf-8'});
           res.end(JSON.stringify({error: '当前已是最新版本。'})); return;
         }
