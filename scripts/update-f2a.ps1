@@ -70,7 +70,7 @@ function Test-MatchesServerCommandLine([string]$CommandLine, [string]$CanonicalS
 }
 
 function Get-MatchingTrayProcesses([string]$CanonicalTrayPath) {
-    return @(Get-CimInstance Win32_Process -Filter "Name = 'F2A-Tray.exe'" -ErrorAction SilentlyContinue | Where-Object {
+    return @(Get-CimInstance Win32_Process -Filter "Name = 'F2A.exe'" -ErrorAction SilentlyContinue | Where-Object {
         $exe = $_.ExecutablePath
         if ([string]::IsNullOrWhiteSpace($exe)) { return $false }
         try { [IO.Path]::GetFullPath($exe).Equals($CanonicalTrayPath, [StringComparison]::OrdinalIgnoreCase) } catch { $false }
@@ -138,7 +138,7 @@ try {
     $stage = Join-Path $stagingParent ('stage-' + [guid]::NewGuid().ToString('N'))
     $signal = Join-Path $target '.f2a-update-aep'
     $traySignal = Join-Path $target '.f2a-update-tray'
-    $trayPath = [IO.Path]::GetFullPath((Join-Path $target 'F2A-Tray.exe'))
+    $trayPath = [IO.Path]::GetFullPath((Join-Path $target 'F2A.exe'))
     $launcherLock = New-Object System.Threading.Mutex($false, 'Local\F2A-AEP-Start')
     $hasLock = $false
     $signalled = $false

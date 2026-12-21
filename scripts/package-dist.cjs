@@ -15,7 +15,7 @@ const name = 'F2A-Windows-x64';
 const zipName = name + '-v' + version + '.zip';
 const output = path.join(root, 'dist', zipName);
 const photoshopInstaller = 'F2A-Photoshop-Setup.exe';
-const trayExecutable = 'F2A-Tray.exe';
+const trayExecutable = 'F2A.exe';
 
 function runtimeFiles(directory) {
   return readdirSync(path.join(root, directory), {withFileTypes: true}).flatMap(entry => {
@@ -117,8 +117,10 @@ async function buildTrayApp(target) {
   const source = path.join(root, 'tray');
   const csFile = path.join(source, 'F2ATray.cs');
   const manifestFile = path.join(source, 'F2ATray.manifest');
+  const iconFile = path.join(root, 'openpencil', 'favicon.ico');
+  const logoPngFile = path.join(root, 'openpencil', 'icon-256.png');
   const identifiers = [path.basename(os.homedir()), os.hostname()];
-  for (const file of [csFile, manifestFile]) {
+  for (const file of [csFile, manifestFile, iconFile, logoPngFile]) {
     const issues = privacyIssues(await fs.readFile(file), identifiers);
     if (issues.length) throw new Error('Privacy check failed in ' + path.relative(root, file) + ': ' + issues.join(', '));
   }
@@ -129,7 +131,8 @@ async function buildTrayApp(target) {
     try {
       await run(path.join(framework, 'csc.exe'), [
         '/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/codepage:65001',
-        '/win32manifest:' + manifestFile, '/out:' + executable,
+        '/win32manifest:' + manifestFile, '/win32icon:' + iconFile,
+        '/resource:' + logoPngFile + ',f2a-logo.png', '/out:' + executable,
         '/reference:System.dll', '/reference:System.Drawing.dll',
         '/reference:System.Windows.Forms.dll', '/reference:System.Web.Extensions.dll',
         csFile,

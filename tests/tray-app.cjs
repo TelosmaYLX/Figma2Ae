@@ -35,16 +35,28 @@ async function main() {
     await fsp.copyFile(path.join(root, 'scripts/set-autostart.ps1'), path.join(installDir, 'scripts/set-autostart.ps1'));
     await fsp.copyFile(path.join(root, 'scripts/autostart-aep.pyw'), path.join(installDir, 'scripts/autostart-aep.pyw'));
 
-    // 1. Build F2A-Tray.exe and verify PE header, manifest, and privacy scan.
+    // 1. Build F2A.exe and verify PE header, manifest, OpenPencil logo resource, and privacy scan.
     const trayPath = path.join(installDir, trayExecutable);
     const bytes = await buildTrayApp(trayPath);
+    assert.equal(trayExecutable, 'F2A.exe');
     assert.equal(bytes.subarray(0, 2).toString('ascii'), 'MZ');
     assert.ok(bytes.includes('asInvoker'), 'tray exe must run asInvoker (no UAC prompt)');
     assert.ok(bytes.includes('PerMonitorV2'), 'tray exe must declare Per-Monitor V2 DPI awareness');
+    assert.ok(bytes.includes('f2a-logo.png'), 'tray exe must embed the OpenPencil F2A logo');
     assert.ok(!bytes.includes('requireAdministrator'));
     assert.deepEqual(privacyIssues(bytes, [path.basename(os.homedir()), os.hostname()]), []);
 
-    // 2. Verify set-autostart.ps1 prefers F2A-Tray.exe --autostart when present.
+    // 1b. Running F2A.exe from a dist/ subfolder without --install-dir must auto-resolve the parent dir.
+    const distSubdir = path.join(installDir, 'dist');
+    await fsp.mkdir(distSubdir, {recursive: true});
+    const distExe = path.join(distSubdir, trayExecutable);
+    await fsp.copyFile(trayPath, distExe);
+    const autoProbeFile = path.join(scratch, 'auto-probe.json');
+    await run(distExe, ['--probe', '--port', '1', '--probe-out', autoProbeFile], {windowsHide: true, timeout: 10000});
+    const autoProbe = JSON.parse(await fsp.readFile(autoProbeFile, 'utf8'));
+    assert.equal(autoProbe.installDir.toLowerCase(), installDir.toLowerCase(), 'dist/F2A.exe resolves parent installDir');
+
+    // 2. Verify set-autostart.ps1 prefers F2A.exe --autostart when present.
     const synced = await autostartService.sync(installDir, {env: regEnv});
     assert.equal(synced.enabled, true);
     assert.equal(synced.command, '"' + trayPath + '" --autostart');
@@ -120,7 +132,7 @@ async function main() {
       {windowsHide: true, env: {...process.env, F2A_SCRIPT: path.join(root, 'scripts', script)}});
     }
 
-    console.log('PASS: F2A-Tray.exe build (' + bytes.length + ' bytes), privacy/manifest, autostart registration, live /health probe, single-instance mutex, and .f2a-update-tray graceful unlock');
+    console.log('PASS: F2A.exe build (' + bytes.length + ' bytes), OpenPencil logo, parent-dir resolution, privacy/manifest, autostart registration, live /health probe, single-instance mutex, and .f2a-update-tray graceful unlock');
   } finally {
     for (const proc of spawned) {
       if (proc.exitCode === null) {

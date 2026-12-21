@@ -45,7 +45,7 @@ function Test-F2AServerCommandLine([string]$CommandLine, [string]$CanonicalServe
 }
 
 function Get-F2AMatchingTrayProcesses([string]$CanonicalTrayPath) {
-    return @(Get-CimInstance Win32_Process -Filter "Name = 'F2A-Tray.exe'" -ErrorAction SilentlyContinue | Where-Object {
+    return @(Get-CimInstance Win32_Process -Filter "Name = 'F2A.exe'" -ErrorAction SilentlyContinue | Where-Object {
         $exe = $_.ExecutablePath
         if ([string]::IsNullOrWhiteSpace($exe)) { return $false }
         try { [IO.Path]::GetFullPath($exe).Equals($CanonicalTrayPath, [StringComparison]::OrdinalIgnoreCase) } catch { $false }
@@ -64,7 +64,7 @@ $f2aHasLock = $false
 $f2aSignal = Join-Path $f2aTarget '.f2a-update-aep'
 $f2aSignalled = $false
 $f2aRestartService = $false
-$f2aTrayPath = [IO.Path]::GetFullPath((Join-Path $f2aTarget 'F2A-Tray.exe'))
+$f2aTrayPath = [IO.Path]::GetFullPath((Join-Path $f2aTarget 'F2A.exe'))
 $f2aTraySignal = Join-Path $f2aTarget '.f2a-update-tray'
 $f2aTraySignalled = $false
 $f2aRestartTray = $false
@@ -235,9 +235,9 @@ Write-Host 'AE 扩展已安装'
 Write-Host "  $f2aTarget"
 Write-Host 'AEP 导出已就绪'
 if ($f2aAutoStartEnabled) {
-    Write-Host '导出服务与系统托盘已设为开机自启（可在托盘或 AE 面板右上角设置中关闭）'
+    Write-Host '导出服务已设为开机自启（可在右下角 F2A 图标或 AE 面板右上角设置中关闭）'
 } else {
-    Write-Host '导出服务未设为开机自启（可在托盘或 AE 面板右上角设置中开启）'
+    Write-Host '导出服务未设为开机自启（可在右下角 F2A 图标或 AE 面板右上角设置中开启）'
 }
 if ($f2aManifest.skillDirectories.Count) {
     Write-Host ("Skill 已同步到 $($f2aManifest.skillDirectories.Count) 个目录")

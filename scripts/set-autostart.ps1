@@ -94,7 +94,7 @@ function Resolve-NodeExe([string]$Root, [string]$ExplicitNode) {
 }
 
 function Build-RunCommand([string]$Root, [string]$ExplicitNode) {
-    $tray = Join-Path $Root 'F2A-Tray.exe'
+    $tray = Join-Path $Root 'F2A.exe'
     if (Test-Path -LiteralPath $tray -PathType Leaf) {
         return '"' + $tray + '" --autostart'
     }

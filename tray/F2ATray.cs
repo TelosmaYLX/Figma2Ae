@@ -13,8 +13,8 @@ using System.Threading;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
-[assembly: AssemblyTitle("F2A 托盘")]
-[assembly: AssemblyDescription("F2A 本地服务状态监控、开机自启与更新托盘")]
+[assembly: AssemblyTitle("F2A")]
+[assembly: AssemblyDescription("F2A")]
 [assembly: AssemblyProduct("F2A")]
 
 internal static class F2ATrayProgram
@@ -50,14 +50,9 @@ internal static class F2ATrayProgram
     private static int Main(string[] args)
     {
         Options opts = ParseArgs(args);
-        if (string.IsNullOrEmpty(opts.InstallDir))
-            opts.InstallDir = AppDomain.CurrentDomain.BaseDirectory;
-        opts.InstallDir = Path.GetFullPath(opts.InstallDir).TrimEnd('\\', '/');
+        opts.InstallDir = ResolveInstallDir(opts.InstallDir);
 
         bool isWorkspace = Directory.Exists(Path.Combine(opts.InstallDir, ".git"));
-        if (!opts.ExplicitPort)
-            opts.Port = isWorkspace ? WorkspacePort : DefaultPort;
-
         string installId = ComputeInstallId(opts.InstallDir);
 
         if (opts.Probe)
@@ -78,6 +73,47 @@ internal static class F2ATrayProgram
             }
             return 0;
         }
+    }
+
+    internal static string ResolveInstallDir(string explicitDir)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitDir))
+            return Path.GetFullPath(explicitDir).TrimEnd('\\', '/');
+
+        string baseDir = Path.GetFullPath(AppDomain.CurrentDomain.BaseDirectory).TrimEnd('\\', '/');
+        List<string> candidates = new List<string>();
+        candidates.Add(baseDir);
+
+        try
+        {
+            DirectoryInfo parent = Directory.GetParent(baseDir);
+            if (parent != null) candidates.Add(parent.FullName.TrimEnd('\\', '/'));
+        }
+        catch { }
+
+        string appData = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
+        if (!string.IsNullOrEmpty(appData))
+            candidates.Add(Path.Combine(appData, @"Adobe\CEP\extensions\F2A"));
+        string commonX86 = Environment.GetEnvironmentVariable("CommonProgramFiles(x86)");
+        if (!string.IsNullOrEmpty(commonX86))
+            candidates.Add(Path.Combine(commonX86, @"Adobe\CEP\extensions\F2A"));
+        string common = Environment.GetFolderPath(Environment.SpecialFolder.CommonProgramFiles);
+        if (!string.IsNullOrEmpty(common))
+            candidates.Add(Path.Combine(common, @"Adobe\CEP\extensions\F2A"));
+
+        foreach (string dir in candidates)
+        {
+            if (HasInstallScripts(dir))
+                return Path.GetFullPath(dir).TrimEnd('\\', '/');
+        }
+        return baseDir;
+    }
+
+    private static bool HasInstallScripts(string dir)
+    {
+        if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) return false;
+        return File.Exists(Path.Combine(dir, @"scripts\set-autostart.ps1")) ||
+               File.Exists(Path.Combine(dir, @"scripts\aep-server.cjs"));
     }
 
     private static Options ParseArgs(string[] args)
@@ -364,33 +400,46 @@ internal static class F2ATrayProgram
 
     internal static Icon CreateStatusIcon(TrayState state)
     {
-        const int size = 32;
+        int size = Math.Max(32, SystemInformation.SmallIconSize.Width * 2);
         using (Bitmap bmp = new Bitmap(size, size))
         using (Graphics g = Graphics.FromImage(bmp))
         {
             g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.CompositingQuality = CompositingQuality.HighQuality;
             g.Clear(Color.Transparent);
 
-            Color bg = Color.FromArgb(255, 30, 30, 34);
-            Color border = state == TrayState.UpdateAvailable
-                ? Color.FromArgb(255, 245, 158, 11)
-                : Color.FromArgb(255, 167, 139, 250);
-            Color glyph = Color.FromArgb(255, 242, 242, 246);
-
-            using (GraphicsPath card = CreateRoundedRect(new Rectangle(2, 2, 26, 26), 6))
-            using (SolidBrush bgBrush = new SolidBrush(bg))
-            using (Pen borderPen = new Pen(border, 2f))
+            bool drewLogo = false;
+            try
             {
-                g.FillPath(bgBrush, card);
-                g.DrawPath(borderPen, card);
+                using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("f2a-logo.png"))
+                {
+                    if (stream != null)
+                    {
+                        using (Image logo = Image.FromStream(stream))
+                        {
+                            g.DrawImage(logo, new Rectangle(0, 0, size, size));
+                            drewLogo = true;
+                        }
+                    }
+                }
             }
+            catch { }
 
-            // Crisp geometric "F" monogram centered inside the dark badge.
-            using (SolidBrush fg = new SolidBrush(glyph))
+            if (!drewLogo)
             {
-                g.FillRectangle(fg, 9, 8, 3.5f, 14f);
-                g.FillRectangle(fg, 9, 8, 11.5f, 3.3f);
-                g.FillRectangle(fg, 9, 14, 8.8f, 3.0f);
+                Color bg = Color.FromArgb(255, 250, 251, 255);
+                Color fgColor = Color.FromArgb(255, 99, 102, 241);
+                using (GraphicsPath card = CreateRoundedRect(new Rectangle(1, 1, size - 2, size - 2), size / 5))
+                using (SolidBrush bgBrush = new SolidBrush(bg))
+                using (SolidBrush fg = new SolidBrush(fgColor))
+                {
+                    g.FillPath(bgBrush, card);
+                    g.FillRectangle(fg, size * 0.28f, size * 0.22f, size * 0.14f, size * 0.56f);
+                    g.FillRectangle(fg, size * 0.28f, size * 0.22f, size * 0.42f, size * 0.13f);
+                    g.FillRectangle(fg, size * 0.28f, size * 0.46f, size * 0.32f, size * 0.12f);
+                }
             }
 
             Color dot;
@@ -399,12 +448,18 @@ internal static class F2ATrayProgram
             else if (state == TrayState.UpdateAvailable) dot = Color.FromArgb(255, 245, 158, 11);
             else dot = Color.FromArgb(255, 239, 68, 68);
 
-            // Status indicator dot at bottom-right with subtle dark halo for light/dark taskbar contrast.
-            using (SolidBrush halo = new SolidBrush(Color.FromArgb(255, 24, 24, 28)))
+            // Status indicator dot at bottom-right with clean white + subtle dark ring for contrast on any taskbar.
+            float outerD = size * 0.38f;
+            float innerD = size * 0.26f;
+            float outerPos = size - outerD;
+            float innerPos = outerPos + (outerD - innerD) * 0.5f;
+            using (SolidBrush halo = new SolidBrush(Color.FromArgb(255, 255, 255, 255)))
+            using (Pen outerRing = new Pen(Color.FromArgb(90, 15, 23, 42), Math.Max(1f, size / 32f)))
             using (SolidBrush dotBrush = new SolidBrush(dot))
             {
-                g.FillEllipse(halo, 18, 18, 13, 13);
-                g.FillEllipse(dotBrush, 20, 20, 9, 9);
+                g.FillEllipse(halo, outerPos, outerPos, outerD, outerD);
+                g.DrawEllipse(outerRing, outerPos, outerPos, outerD - 0.5f, outerD - 0.5f);
+                g.FillEllipse(dotBrush, innerPos, innerPos, innerD, innerD);
             }
 
             IntPtr hIcon = bmp.GetHicon();
@@ -444,13 +499,26 @@ internal static class F2ATrayProgram
                 if (icon.Width <= 0 || icon.Height <= 0) return 2;
             }
         }
-        HttpResult health = HttpRequestJson("GET", "http://127.0.0.1:" + opts.Port + "/health", 2000);
+        int activePort = opts.Port;
+        HttpResult health = HttpRequestJson("GET", "http://127.0.0.1:" + activePort + "/health", 2000);
+        bool online = health.Ok && health.Json != null && string.Equals(GetString(health.Json, "service"), "f2a-aep", StringComparison.Ordinal);
+        if (!online && isWorkspace && !opts.ExplicitPort && activePort == DefaultPort)
+        {
+            HttpResult wsHealth = HttpRequestJson("GET", "http://127.0.0.1:" + WorkspacePort + "/health", 1500);
+            if (wsHealth.Ok && wsHealth.Json != null && string.Equals(GetString(wsHealth.Json, "service"), "f2a-aep", StringComparison.Ordinal))
+            {
+                health = wsHealth;
+                activePort = WorkspacePort;
+                online = true;
+            }
+        }
         Dictionary<string, object> report = new Dictionary<string, object>();
+        report["installDir"] = opts.InstallDir;
         report["installId"] = installId;
         report["isWorkspace"] = isWorkspace;
-        report["port"] = opts.Port;
+        report["port"] = activePort;
         report["installedVersion"] = ReadInstalledVersion(opts.InstallDir);
-        report["serviceOnline"] = health.Ok && health.Json != null && string.Equals(GetString(health.Json, "service"), "f2a-aep", StringComparison.Ordinal);
+        report["serviceOnline"] = online;
         report["serviceAppVersion"] = health.Json != null ? GetString(health.Json, "appVersion") : null;
         report["serviceInstallId"] = health.Json != null ? GetString(health.Json, "installId") : null;
         report["canUpdate"] = health.Json != null && GetBool(health.Json, "canUpdate");
@@ -487,6 +555,7 @@ internal static class F2ATrayProgram
         private readonly System.Windows.Forms.Timer _updatePollTimer;
         private readonly System.Windows.Forms.Timer _autoCheckTimer;
 
+        private int _activePort;
         private bool _disposed;
         private bool _serviceOnline;
         private bool _serviceDraining;
@@ -510,6 +579,7 @@ internal static class F2ATrayProgram
         public TrayAppContext(Options opts, string installId, bool isWorkspace)
         {
             _opts = opts;
+            _activePort = opts.Port;
             _installId = installId;
             _isWorkspace = isWorkspace;
             _trayExitSignal = Path.Combine(opts.InstallDir, ".f2a-update-tray");
@@ -544,7 +614,7 @@ internal static class F2ATrayProgram
             _autostartItem.CheckOnClick = false;
             _openLogsItem = new ToolStripMenuItem("打开日志目录", null, OnOpenLogsClicked);
             _openDirItem = new ToolStripMenuItem("打开安装目录", null, OnOpenDirClicked);
-            _exitItem = new ToolStripMenuItem("退出托盘", null, OnExitClicked);
+            _exitItem = new ToolStripMenuItem("退出", null, OnExitClicked);
 
             _menu.Items.Add(_statusItem);
             _menu.Items.Add(new ToolStripSeparator());
@@ -595,7 +665,7 @@ internal static class F2ATrayProgram
 
         private string BaseUrl
         {
-            get { return "http://127.0.0.1:" + _opts.Port; }
+            get { return "http://127.0.0.1:" + _activePort; }
         }
 
         private void OnTrayMouseUp(object sender, MouseEventArgs e)
@@ -672,15 +742,28 @@ internal static class F2ATrayProgram
             {
                 try
                 {
-                    HttpResult res = HttpRequestJson("GET", BaseUrl + "/health", 1500);
+                    int probePort = _activePort;
+                    HttpResult res = HttpRequestJson("GET", "http://127.0.0.1:" + probePort + "/health", 1500);
                     bool online = res.Ok && res.Json != null && string.Equals(GetString(res.Json, "service"), "f2a-aep", StringComparison.Ordinal);
+                    if (!online && _isWorkspace && !_opts.ExplicitPort)
+                    {
+                        int altPort = probePort == DefaultPort ? WorkspacePort : DefaultPort;
+                        HttpResult alt = HttpRequestJson("GET", "http://127.0.0.1:" + altPort + "/health", 1500);
+                        if (alt.Ok && alt.Json != null && string.Equals(GetString(alt.Json, "service"), "f2a-aep", StringComparison.Ordinal))
+                        {
+                            res = alt;
+                            probePort = altPort;
+                            online = true;
+                        }
+                    }
                     if (!online && launchIfOffline && !_restartingService && !_updatingApp)
                     {
                         string startScript = Path.Combine(_opts.InstallDir, @"scripts\start-aep-export.ps1");
                         if (File.Exists(startScript))
                         {
                             RunPowerShellFile(startScript, "-Background", 20000);
-                            res = HttpRequestJson("GET", BaseUrl + "/health", 1500);
+                            probePort = _opts.Port;
+                            res = HttpRequestJson("GET", "http://127.0.0.1:" + probePort + "/health", 1500);
                             online = res.Ok && res.Json != null && string.Equals(GetString(res.Json, "service"), "f2a-aep", StringComparison.Ordinal);
                         }
                     }
@@ -691,6 +774,7 @@ internal static class F2ATrayProgram
 
                     RunOnUi(delegate
                     {
+                        _activePort = probePort;
                         _serviceOnline = online;
                         _serviceDraining = draining;
                         _canInstallUpdate = canUpdate;
@@ -904,7 +988,7 @@ internal static class F2ATrayProgram
                         else if (!_notifiedAvailableUpdate)
                         {
                             _notifiedAvailableUpdate = true;
-                            ShowBalloon("发现新版 F2A v" + nextVer, "右键托盘图标点击「更新到 v" + nextVer + "」即可安装。", ToolTipIcon.Info);
+                            ShowBalloon("发现新版 F2A v" + nextVer, "右键 F2A 图标点击「更新到 v" + nextVer + "」即可安装。", ToolTipIcon.Info);
                         }
                     }
                     else
@@ -925,7 +1009,7 @@ internal static class F2ATrayProgram
         private void ConfirmAndInstallUpdate(string targetVersion, string notes)
         {
             string summary = string.IsNullOrWhiteSpace(notes) ? "是否立即下载并更新到 F2A v" + targetVersion + "？" : SummarizeNotes(notes, 480);
-            string body = "发现新版 F2A v" + targetVersion + "。\n\n" + summary + "\n\n更新过程会自动重启本地服务与托盘，是否立即更新？";
+            string body = "发现新版 F2A v" + targetVersion + "。\n\n" + summary + "\n\n更新过程会自动重启本地服务，是否立即更新？";
             DialogResult choice = MessageBox.Show(body, "F2A 更新", MessageBoxButtons.YesNo, MessageBoxIcon.Information);
             if (choice != DialogResult.Yes) return;
 
@@ -1147,6 +1231,7 @@ internal static class F2ATrayProgram
             _autostartItem.Checked = _autostartEnabled;
             _autostartItem.Enabled = !_autostartBusy && !_isWorkspace;
             if (_autostartBusy) _autostartItem.Text = "开机自启（保存中…）";
+            else if (_isWorkspace) _autostartItem.Text = "开机自启（开发版不可用）";
             else if (_autostartDisabledByTm) _autostartItem.Text = "开机自启（任务管理器已禁用）";
             else _autostartItem.Text = "开机自启";
         }
