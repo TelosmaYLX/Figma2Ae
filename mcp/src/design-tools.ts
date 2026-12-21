@@ -33,9 +33,13 @@ const colorSchema = z.union([
   z.string().describe('Hex color (#RGB, #RRGGBB, or #RRGGBBAA)'),
 ]);
 
+// Avoid z.tuple(): MCP SDK serializes Zod v4 via Draft-7 (`items: [...]` + `additionalItems`),
+// which Draft 2020-12 / OpenAI tool schema validators reject because `items` must be an object/boolean.
+const cornerRadiiArraySchema = z.array(z.number().min(0)).length(4);
+
 const cornerRadiusSchema = z.union([
   z.number().min(0),
-  z.tuple([z.number().min(0), z.number().min(0), z.number().min(0), z.number().min(0)]),
+  cornerRadiiArraySchema,
   z.object({
     topLeft: z.number().min(0).optional(),
     topRight: z.number().min(0).optional(),
@@ -219,7 +223,7 @@ export function registerDesignTools(server: LooseServer, send: SendCommand): voi
       nodeId: z.string().describe('The ID of the node to modify'),
       radius: z.union([
         z.number().min(0),
-        z.tuple([z.number().min(0), z.number().min(0), z.number().min(0), z.number().min(0)]),
+        cornerRadiiArraySchema,
       ]).optional().describe('Corner radius value or [topLeft, topRight, bottomRight, bottomLeft]'),
       corners: z.array(z.boolean()).length(4).optional().describe('Optional array of 4 booleans [topLeft, topRight, bottomRight, bottomLeft] selecting corners to round'),
       topLeftRadius: z.number().min(0).optional().describe('Optional explicit top-left radius'),

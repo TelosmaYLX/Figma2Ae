@@ -114,6 +114,36 @@ async function check() {
     for(const name of ['group_nodes','ungroup_nodes','reorder_nodes','reparent_nodes','batch_rename_nodes','set_visible','set_locked','set_clips_content','search_nodes','detach_instances','batch']){
       assert.ok(tools.some(tool=>tool.name===name),'missing tool '+name);
     }
+    // Every advertised tool schema must be valid under Draft 2020-12 / strict LLM function validators
+    // (in particular, `items` must be a schema object/boolean, never a Draft-7 tuple array).
+    (function assertCompatibleSchemas(list) {
+      function walk(node, pointer, toolName) {
+        if (typeof node === 'boolean' || node === null || typeof node !== 'object') return;
+        assert.ok(!Array.isArray(node), `${toolName}${pointer}: schema node must be object or boolean`);
+        assert.equal('additionalItems' in node, false, `${toolName}${pointer}: Draft-7 additionalItems is invalid in Draft 2020-12`);
+        if ('items' in node) {
+          const validItems = typeof node.items === 'boolean' || (node.items !== null && typeof node.items === 'object' && !Array.isArray(node.items));
+          assert.ok(validItems, `${toolName}${pointer}/items must be a boolean or object schema, not a tuple array`);
+          walk(node.items, `${pointer}/items`, toolName);
+        }
+        if (node.type === 'array') assert.ok('items' in node, `${toolName}${pointer}: array schema missing items`);
+        if ('exclusiveMinimum' in node) assert.equal(typeof node.exclusiveMinimum, 'number', `${toolName}${pointer}/exclusiveMinimum must be number`);
+        if ('exclusiveMaximum' in node) assert.equal(typeof node.exclusiveMaximum, 'number', `${toolName}${pointer}/exclusiveMaximum must be number`);
+        if (node.properties && typeof node.properties === 'object') {
+          for (const [key, value] of Object.entries(node.properties)) walk(value, `${pointer}/properties/${key}`, toolName);
+        }
+        if (node.additionalProperties && typeof node.additionalProperties === 'object') walk(node.additionalProperties, `${pointer}/additionalProperties`, toolName);
+        if (node.propertyNames && typeof node.propertyNames === 'object') walk(node.propertyNames, `${pointer}/propertyNames`, toolName);
+        for (const combiner of ['anyOf', 'oneOf', 'allOf', 'prefixItems']) {
+          if (Array.isArray(node[combiner])) node[combiner].forEach((branch, index) => walk(branch, `${pointer}/${combiner}/${index}`, toolName));
+        }
+        if (node.not && typeof node.not === 'object') walk(node.not, `${pointer}/not`, toolName);
+      }
+      for (const tool of list) {
+        assert.equal(tool.inputSchema?.type, 'object', `${tool.name}: top-level inputSchema must have type "object"`);
+        walk(tool.inputSchema, '', tool.name);
+      }
+    })(tools);
     assert.deepEqual(JSON.parse(result(await client.tool('get_f2a_status'))),{sessions:[]});
     assert.match(result(await client.tool('get_selection')),/打开 F2A/);
 

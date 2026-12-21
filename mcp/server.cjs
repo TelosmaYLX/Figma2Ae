@@ -37605,9 +37605,10 @@ var colorSchema = external_exports.union([
   rgbaSchema,
   external_exports.string().describe("Hex color (#RGB, #RRGGBB, or #RRGGBBAA)")
 ]);
+var cornerRadiiArraySchema = external_exports.array(external_exports.number().min(0)).length(4);
 var cornerRadiusSchema = external_exports.union([
   external_exports.number().min(0),
-  external_exports.tuple([external_exports.number().min(0), external_exports.number().min(0), external_exports.number().min(0), external_exports.number().min(0)]),
+  cornerRadiiArraySchema,
   external_exports.object({
     topLeft: external_exports.number().min(0).optional(),
     topRight: external_exports.number().min(0).optional(),
@@ -37785,7 +37786,7 @@ function registerDesignTools(server2, send2) {
       nodeId: external_exports.string().describe("The ID of the node to modify"),
       radius: external_exports.union([
         external_exports.number().min(0),
-        external_exports.tuple([external_exports.number().min(0), external_exports.number().min(0), external_exports.number().min(0), external_exports.number().min(0)])
+        cornerRadiiArraySchema
       ]).optional().describe("Corner radius value or [topLeft, topRight, bottomRight, bottomLeft]"),
       corners: external_exports.array(external_exports.boolean()).length(4).optional().describe("Optional array of 4 booleans [topLeft, topRight, bottomRight, bottomLeft] selecting corners to round"),
       topLeftRadius: external_exports.number().min(0).optional().describe("Optional explicit top-left radius"),
